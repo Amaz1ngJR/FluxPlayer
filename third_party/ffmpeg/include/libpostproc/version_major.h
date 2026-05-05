@@ -1,7 +1,7 @@
 /*
- * This file is part of FFmpeg.
+ * Version macros.
  *
- * Copyright (c) 2025 Zhao Zhili <quinkblack@foxmail.com>
+ * This file is part of FFmpeg.
  *
  * FFmpeg is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -18,17 +18,14 @@
  * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
  */
 
-#ifndef AVUTIL_HWCONTEXT_OH_H
-#define AVUTIL_HWCONTEXT_OH_H
+#ifndef POSTPROC_VERSION_MAJOR_H
+#define POSTPROC_VERSION_MAJOR_H
 
 /**
- * OpenHarmony codec device
+ * @file
+ * Libpostproc version macros
  */
-typedef struct AVOHCodecDeviceContext {
-    /**
-     * Pointer to OHNativeWindow
-     */
-    void *native_window;
-} AVOHCodecDeviceContext;
 
-#endif /* AVUTIL_HWCONTEXT_OH_H */
+#define LIBPOSTPROC_VERSION_MAJOR  58
+
+#endif /* POSTPROC_VERSION_MAJOR_H */
