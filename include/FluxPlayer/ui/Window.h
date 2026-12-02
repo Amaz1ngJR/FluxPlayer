@@ -76,6 +76,18 @@ public:
     void setResizeCallback(ResizeCallback callback);
 
     /**
+     * @brief 设置窗口宽高比约束
+     * @param numerator,denominator 目标比例（如 16:9 传 16,9）；任一 <= 0 表示取消约束
+     *
+     * 约束只在窗口模式生效，全屏与最大化时自动跳过：那两种状态下尺寸由系统决定，
+     * 强行回写会与系统窗口管理打架。设定后由 framebuffer 回调在拖动时修正尺寸。
+     */
+    void setAspectConstraint(int numerator, int denominator);
+
+    /** @brief 取消宽高比约束 */
+    void clearAspectConstraint();
+
+    /**
      * @brief 获取当前窗口宽度
      * @return 宽度（像素）
      */
@@ -129,6 +141,9 @@ private:
     int m_windowedHeight;           ///< 进入全屏前的窗口高度
     std::string m_title;            ///< 窗口标题
     bool m_fullscreen;              ///< 是否处于全屏模式
+    /// 宽高比约束的分子/分母；任一为 0 表示无约束
+    int m_aspectNumerator = 0;
+    int m_aspectDenominator = 0;
 
     KeyCallback m_keyCallback;      ///< 用户设置的键盘事件回调
     ResizeCallback m_resizeCallback;///< 用户设置的窗口尺寸变化回调

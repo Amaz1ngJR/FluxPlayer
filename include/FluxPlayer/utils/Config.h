@@ -53,6 +53,28 @@ public:
         std::string skinId = "cyberpunk-neon";
         /// 是否监听激活皮肤目录变更并热加载。
         bool skinHotReload = true;
+
+        // ==================== 画面处理 ====================
+        /// 画质档位：off / standard / high / custom。off 表示退回单 pass 直出。
+        std::string picturePreset = "standard";
+        /// 视频显示比例模式：fit / fill / stretch / pixel。
+        std::string aspectMode = "fit";
+        /// 缩放滤波：bilinear / bicubic / lanczos3。
+        std::string pictureScaler = "lanczos3";
+        /// 拖动窗口时是否锁定视频宽高比。
+        bool lockAspectOnResize = true;
+        /// HDR（PQ / HLG）片源是否做色调映射。
+        bool hdrToneMap = true;
+        /// HDR 映射后保留的峰值亮度（nits）。
+        double targetPeakNits = 200.0;
+        /// 色温（K），6500 表示不改变。
+        double colorTemperature = 6500.0;
+        /// 输出 gamma，2.2 表示不改变。
+        double pictureGamma = 2.2;
+        /// 饱和度倍率，1.0 表示不改变。
+        double pictureSaturation = 1.0;
+        /// 去色带抖动强度，单位 LSB；0 关闭。
+        double pictureDither = 1.0;
     };
 
     static Config& getInstance();

@@ -308,6 +308,15 @@ public:
     float getBrightness() const { return brightness_.load(); }
 
     /**
+     * @brief 从配置快照读取画面处理参数并下发给渲染器
+     *
+     * 渲染线程直接消费渲染器内的缓存，不逐帧读 Config（那会变成每帧加锁）。
+     * 因此配置变化后必须显式调用一次：设置面板改动时由 Controller 触发，
+     * 渲染器重建后由内部触发。
+     */
+    void applyPictureSettings();
+
+    /**
      * 设置静音
      */
     void setMute(bool mute);

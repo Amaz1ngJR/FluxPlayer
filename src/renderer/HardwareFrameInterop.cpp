@@ -17,6 +17,7 @@
 
 #include <windows.h>
 #include <d3d11.h>
+#include <d3dcompiler.h>
 #include <dxgi.h>
 
 extern "C" {
@@ -164,7 +165,7 @@ public:
     }
 
     const char* zeroCopyMode() const override {
-        return "D3D11 Video Processor -> GPU Copy -> WGL/GL";
+        return "D3D11 NV12/P010 -> GPU Y/UV packing -> WGL/GL";
     }
 
     bool initialize(AVHWDeviceType deviceType,
@@ -200,7 +201,7 @@ public:
         }
 
         // FFmpeg 的解码线程也会访问同一个 immediate/video context。
-        // 复用 hwcontext_d3d11va 提供的递归锁，确保解码提交和 VideoProcessorBlt
+        // 复用 hwcontext_d3d11va 提供的递归锁，确保解码提交和 GPU copy/draw
         // 不会跨线程同时修改 D3D11 context 状态。
         m_deviceLock = d3dDeviceContext->lock;
         m_deviceUnlock = d3dDeviceContext->unlock;
@@ -215,18 +216,7 @@ public:
         }
         LOG_INFO("D3D11 hardware adapter: " + m_deviceName);
 
-        HRESULT result = m_device->QueryInterface(
-            IID_ID3D11VideoDevice, reinterpret_cast<void**>(&m_videoDevice));
-        if (FAILED(result)) {
-            LOG_WARN("ID3D11VideoDevice is unavailable: " + hresultToString(result));
-            destroy();
-            return false;
-        }
-
-        result = m_deviceContext->QueryInterface(
-            IID_ID3D11VideoContext, reinterpret_cast<void**>(&m_videoContext));
-        if (FAILED(result)) {
-            LOG_WARN("ID3D11VideoContext is unavailable: " + hresultToString(result));
+        if (!createPackingPipeline()) {
             destroy();
             return false;
         }
@@ -251,8 +241,7 @@ public:
             LOG_INFO("D3D11 interop output texture creation deferred until the first frame");
         }
 
-        LOG_INFO("D3D11VA zero-copy path enabled: decoder surface -> "
-                 "D3D11 Video Processor -> GPU copy -> WGL renderbuffer -> OpenGL texture");
+        LOG_INFO("D3D11VA zero-copy path enabled: " + std::string(zeroCopyMode()));
         return true;
     }
 
@@ -283,95 +272,30 @@ public:
             }
         }
 
-        D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC inputDesc{};
-        inputDesc.ViewDimension = D3D11_VPIV_DIMENSION_TEXTURE2D;
-        inputDesc.Texture2D.MipSlice = 0;
-        inputDesc.Texture2D.ArraySlice = arraySlice;
-
-        ID3D11VideoProcessorInputView* inputView = nullptr;
-        HRESULT result = m_videoDevice->CreateVideoProcessorInputView(
-            inputTexture, m_enumerator, &inputDesc, &inputView);
-        if (FAILED(result)) {
-            LOG_ERROR("Failed to create D3D11 video input view: " + hresultToString(result));
+        D3D11_TEXTURE2D_DESC inputDesc{};
+        inputTexture->GetDesc(&inputDesc);
+        if (arraySlice >= inputDesc.ArraySize ||
+            static_cast<UINT>(frame->width) > inputDesc.Width ||
+            static_cast<UINT>(frame->height) > inputDesc.Height ||
+            !ensureSamplingTexture(inputDesc)) {
             return false;
         }
 
-        const RECT sourceRect{0, 0, frame->width, frame->height};
-        const RECT targetRect{0, 0, m_width, m_height};
+        // 解码表面可能只有 DECODER bind 标志，不能直接创建 shader view。
+        // 在同一个 GPU 上复制当前 array slice，再将 Y/UV 打包到 WGL 共享纹理。
         if (m_deviceLock) {
             m_deviceLock(m_deviceLockContext);
         }
-
-        m_videoContext->VideoProcessorSetStreamFrameFormat(
-            m_processor, 0, D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE);
-        m_videoContext->VideoProcessorSetStreamSourceRect(m_processor, 0, TRUE, &sourceRect);
-        m_videoContext->VideoProcessorSetStreamDestRect(m_processor, 0, TRUE, &targetRect);
-        m_videoContext->VideoProcessorSetOutputTargetRect(m_processor, TRUE, &targetRect);
-        m_videoContext->VideoProcessorSetStreamAutoProcessingMode(m_processor, 0, FALSE);
-        m_videoContext->VideoProcessorSetOutputAlphaFillMode(
-            m_processor, D3D11_VIDEO_PROCESSOR_ALPHA_FILL_MODE_OPAQUE, 0);
-
-        // Video Processor 在 GPU 内完成 YUV->RGBA。色彩空间元数据通过 D3D11
-        // 传入，OpenGL 侧只做 RGBA 采样，避免再次转换或读取像素。
-        D3D11_VIDEO_PROCESSOR_COLOR_SPACE inputColor{};
-        inputColor.YCbCr_Matrix =
-            (frame->colorspace == AVCOL_SPC_BT709 ||
-             frame->colorspace == AVCOL_SPC_BT2020_NCL ||
-             frame->colorspace == AVCOL_SPC_BT2020_CL) ? 1 : 0;
-        inputColor.Nominal_Range =
-            frame->color_range == AVCOL_RANGE_JPEG ? 2 : 1;
-        m_videoContext->VideoProcessorSetStreamColorSpace(
-            m_processor, 0, &inputColor);
-
-        D3D11_VIDEO_PROCESSOR_COLOR_SPACE outputColor{};
-        outputColor.RGB_Range = 0;
-        outputColor.Nominal_Range = 2;
-        m_videoContext->VideoProcessorSetOutputColorSpace(m_processor, &outputColor);
-
-        D3D11_VIDEO_PROCESSOR_STREAM stream{};
-        stream.Enable = TRUE;
-        stream.InputFrameOrField = m_frameIndex;
-        stream.pInputSurface = inputView;
-        result = m_videoContext->VideoProcessorBlt(
-            m_processor, m_outputView, m_frameIndex, 1, &stream);
-        ++m_frameIndex;
-
-        // VideoProcessor 运行在视频引擎上。不要把它的输出纹理直接注册给 WGL：
-        // 部分 NVIDIA 驱动无法正确同步“视频引擎输出 + OpenGL 采样”，表现为黑屏，
-        // 注销资源时还可能在 nvwgf2umx.dll 内访问冲突。Blt 成功后先用 D3D11
-        // graphics context 拷贝到专用互操作纹理，让 WGL 只接触普通 CopyResource
-        // 目标。该拷贝完全在 GPU 内完成，不创建 staging resource，也不映射 CPU。
-        if (SUCCEEDED(result)) {
-            m_deviceContext->CopyResource(m_interopTexture, m_outputTexture);
-        }
-
-        // Flush 只提交 GPU 命令，不会等待或下载像素。随后 WGL lock 在驱动内部
-        // 建立 D3D11 CopyResource 写入与 OpenGL framebuffer blit 之间的同步。
+        m_deviceContext->CopySubresourceRegion(
+            m_samplingTexture, 0, 0, 0, 0, inputTexture,
+            D3D11CalcSubresource(0, arraySlice, inputDesc.MipLevels), nullptr);
+        m_deviceContext->ExecuteCommandList(m_packCommands, TRUE);
         m_deviceContext->Flush();
         if (m_deviceUnlock) {
             m_deviceUnlock(m_deviceLockContext);
         }
 
-        releaseCom(inputView);
-        if (FAILED(result)) {
-            LOG_ERROR("D3D11 VideoProcessorBlt failed: " + hresultToString(result));
-            return false;
-        }
-
-        if (!copyInteropRenderbufferToTexture()) {
-            return false;
-        }
-
-        binding.layout = HardwareTextureLayout::RGBA2D;
-        binding.textureTarget = GL_TEXTURE_2D;
-        binding.textureRGBA = m_glTexture;
-        binding.textureY = 0;
-        binding.textureUV = 0;
-        binding.width = m_width;
-        binding.height = m_height;
-        binding.uvWidth = 0;
-        binding.uvHeight = 0;
-        return true;
+        return copyInteropRenderbufferToTexture() && beginCachedFrame(binding);
     }
 
     bool beginCachedFrame(HardwareTextureBinding& binding) override {
@@ -381,15 +305,14 @@ public:
 
         // 每个新帧已经在 beginFrame() 中从共享 renderbuffer 拷贝到普通 GL 纹理。
         // 暂停或等待下一帧时直接复用该纹理，不再重新锁定 D3D11 资源。
-        binding.layout = HardwareTextureLayout::RGBA2D;
+        binding.layout = HardwareTextureLayout::PackedYuv2D;
         binding.textureTarget = GL_TEXTURE_2D;
-        binding.textureRGBA = m_glTexture;
-        binding.textureY = 0;
-        binding.textureUV = 0;
+        binding.textureY = m_glTexture;
+        binding.textureUV = m_glTexture;
         binding.width = m_width;
         binding.height = m_height;
-        binding.uvWidth = 0;
-        binding.uvHeight = 0;
+        binding.uvWidth = (m_width + 1) / 2;
+        binding.uvHeight = (m_height + 1) / 2;
         return true;
     }
 
@@ -400,95 +323,146 @@ public:
     }
 
 private:
+    bool createPackingPipeline() {
+        // R 保存全分辨率 Y；G/B 的左上色度区域保存原始 U/V。
+        // 不放大色度、不转换矩阵、不改变 P010 在 16-bit UNORM 中的编码。
+        static constexpr char source[] = R"(
+            Texture2D<float> yPlane : register(t0);
+            Texture2D<float2> uvPlane : register(t1);
+            float4 vertexMain(uint id : SV_VertexID) : SV_Position {
+                return float4(id == 1 ? 3.0 : -1.0, id == 2 ? -3.0 : 1.0, 0.0, 1.0);
+            }
+            float4 pixelMain(float4 pos : SV_Position) : SV_Target {
+                int2 xy = int2(pos.xy);
+                uint w, h;
+                uvPlane.GetDimensions(w, h);
+                float2 uv = float2(0.0, 0.0);
+                if (xy.x < int(w) && xy.y < int(h)) {
+                    uv = uvPlane.Load(int3(xy, 0));
+                }
+                return float4(yPlane.Load(int3(xy, 0)), uv, 1.0);
+            }
+        )";
+        auto compile = [&](const char* entry, const char* profile, ID3DBlob** bytecode) {
+            ID3DBlob* errors = nullptr;
+            const HRESULT result = D3DCompile(source, sizeof(source) - 1, nullptr,
+                nullptr, nullptr, entry, profile, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0,
+                bytecode, &errors);
+            if (FAILED(result)) {
+                LOG_WARN("D3D11 YUV packing shader compilation failed: " +
+                         (errors ? std::string(static_cast<const char*>(errors->GetBufferPointer()))
+                                 : hresultToString(result)));
+            }
+            releaseCom(errors);
+            return result;
+        };
+
+        ID3DBlob* vertex = nullptr;
+        ID3DBlob* pixel = nullptr;
+        HRESULT result = compile("vertexMain", "vs_4_0", &vertex);
+        if (SUCCEEDED(result)) result = compile("pixelMain", "ps_4_0", &pixel);
+        if (SUCCEEDED(result)) {
+            result = m_device->CreateVertexShader(vertex->GetBufferPointer(), vertex->GetBufferSize(),
+                                                   nullptr, &m_packVertex);
+        }
+        if (SUCCEEDED(result)) {
+            result = m_device->CreatePixelShader(pixel->GetBufferPointer(), pixel->GetBufferSize(),
+                                                  nullptr, &m_packPixel);
+        }
+        releaseCom(vertex);
+        releaseCom(pixel);
+        if (SUCCEEDED(result)) result = m_device->CreateDeferredContext(0, &m_packContext);
+        if (FAILED(result)) LOG_WARN("D3D11 YUV packing pipeline unavailable: " + hresultToString(result));
+        return SUCCEEDED(result);
+    }
+
+    bool ensureSamplingTexture(const D3D11_TEXTURE2D_DESC& source) {
+        if (m_packCommands && source.Width == m_samplingWidth &&
+            source.Height == m_samplingHeight && source.Format == m_samplingFormat) {
+            return true;
+        }
+        if (source.Format != DXGI_FORMAT_NV12 && source.Format != DXGI_FORMAT_P010) {
+            LOG_ERROR("Unsupported D3D11 decode surface format: " + std::to_string(source.Format));
+            return false;
+        }
+        releaseCom(m_packCommands);
+        releaseCom(m_samplingTexture);
+
+        D3D11_TEXTURE2D_DESC desc{};
+        desc.Width = source.Width;
+        desc.Height = source.Height;
+        desc.MipLevels = 1;
+        desc.ArraySize = 1;
+        desc.Format = source.Format;
+        desc.SampleDesc.Count = 1;
+        desc.Usage = D3D11_USAGE_DEFAULT;
+        desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        HRESULT result = m_device->CreateTexture2D(&desc, nullptr, &m_samplingTexture);
+
+        const bool p010 = desc.Format == DXGI_FORMAT_P010;
+        D3D11_SHADER_RESOURCE_VIEW_DESC view{};
+        view.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+        view.Texture2D.MipLevels = 1;
+        ID3D11ShaderResourceView* planes[2]{};
+        if (SUCCEEDED(result)) {
+            view.Format = p010 ? DXGI_FORMAT_R16_UNORM : DXGI_FORMAT_R8_UNORM;
+            result = m_device->CreateShaderResourceView(m_samplingTexture, &view, &planes[0]);
+        }
+        if (SUCCEEDED(result)) {
+            view.Format = p010 ? DXGI_FORMAT_R16G16_UNORM : DXGI_FORMAT_R8G8_UNORM;
+            result = m_device->CreateShaderResourceView(m_samplingTexture, &view, &planes[1]);
+        }
+        if (SUCCEEDED(result)) {
+            const D3D11_VIEWPORT viewport{0.0f, 0.0f, static_cast<float>(m_width),
+                                           static_cast<float>(m_height), 0.0f, 1.0f};
+            m_packContext->ClearState();
+            m_packContext->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            m_packContext->RSSetViewports(1, &viewport);
+            m_packContext->OMSetRenderTargets(1, &m_outputView, nullptr);
+            m_packContext->VSSetShader(m_packVertex, nullptr, 0);
+            m_packContext->PSSetShader(m_packPixel, nullptr, 0);
+            m_packContext->PSSetShaderResources(0, 2, planes);
+            m_packContext->Draw(3, 0);
+            result = m_packContext->FinishCommandList(FALSE, &m_packCommands);
+        }
+        releaseCom(planes[0]);
+        releaseCom(planes[1]);
+        if (FAILED(result)) {
+            LOG_ERROR("Failed to create D3D11 Y/UV plane views or commands: " + hresultToString(result));
+            releaseCom(m_samplingTexture);
+            return false;
+        }
+        m_samplingWidth = desc.Width;
+        m_samplingHeight = desc.Height;
+        m_samplingFormat = desc.Format;
+        return true;
+    }
+
     bool createOutputResources(int width, int height) {
         releaseOutputResources();
-
-        D3D11_VIDEO_PROCESSOR_CONTENT_DESC contentDesc{};
-        contentDesc.InputFrameFormat = D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE;
-        // 某些驱动会接受 0/0 帧率的 enumerator，却在 VideoProcessorBlt 时持续
-        // 输出黑帧。这里使用稳定的名义帧率；当前只做逐帧颜色转换/缩放，不依赖
-        // Video Processor 的帧率转换，所以该值不会改变播放器的实际播放速度。
-        contentDesc.InputFrameRate.Numerator = 60;
-        contentDesc.InputFrameRate.Denominator = 1;
-        contentDesc.InputWidth = static_cast<UINT>(width);
-        contentDesc.InputHeight = static_cast<UINT>(height);
-        contentDesc.OutputFrameRate.Numerator = 60;
-        contentDesc.OutputFrameRate.Denominator = 1;
-        contentDesc.OutputWidth = static_cast<UINT>(width);
-        contentDesc.OutputHeight = static_cast<UINT>(height);
-        contentDesc.Usage = D3D11_VIDEO_USAGE_PLAYBACK_NORMAL;
-
-        HRESULT result =
-            m_videoDevice->CreateVideoProcessorEnumerator(&contentDesc, &m_enumerator);
-        if (FAILED(result)) {
-            LOG_WARN("Failed to create D3D11 video processor enumerator: " +
-                     hresultToString(result));
-            return false;
-        }
-
-        UINT formatFlags = 0;
-        result = m_enumerator->CheckVideoProcessorFormat(
-            DXGI_FORMAT_B8G8R8A8_UNORM, &formatFlags);
-        if (FAILED(result) ||
-            !(formatFlags & D3D11_VIDEO_PROCESSOR_FORMAT_SUPPORT_OUTPUT)) {
-            LOG_WARN("D3D11 video processor cannot output BGRA8");
-            releaseOutputResources();
-            return false;
-        }
-
-        result = m_videoDevice->CreateVideoProcessor(m_enumerator, 0, &m_processor);
-        if (FAILED(result)) {
-            LOG_WARN("Failed to create D3D11 video processor: " +
-                     hresultToString(result));
-            releaseOutputResources();
-            return false;
-        }
+        if (!m_wglDevice) return false;
 
         D3D11_TEXTURE2D_DESC textureDesc{};
         textureDesc.Width = static_cast<UINT>(width);
         textureDesc.Height = static_cast<UINT>(height);
         textureDesc.MipLevels = 1;
         textureDesc.ArraySize = 1;
-        textureDesc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        textureDesc.Format = DXGI_FORMAT_R16G16B16A16_UNORM;
         textureDesc.SampleDesc.Count = 1;
         textureDesc.Usage = D3D11_USAGE_DEFAULT;
-        textureDesc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+        textureDesc.BindFlags = D3D11_BIND_RENDER_TARGET;
 
-        result = m_device->CreateTexture2D(&textureDesc, nullptr, &m_outputTexture);
+        HRESULT result = m_device->CreateTexture2D(&textureDesc, nullptr, &m_interopTexture);
+        if (SUCCEEDED(result)) {
+            result = m_device->CreateRenderTargetView(m_interopTexture, nullptr, &m_outputView);
+        }
         if (FAILED(result)) {
-            LOG_WARN("Failed to create D3D11 interop output texture: " +
-                     hresultToString(result));
+            LOG_WARN("Failed to create D3D11 YUV interop render target: " + hresultToString(result));
             releaseOutputResources();
             return false;
         }
 
-        D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC outputDesc{};
-        outputDesc.ViewDimension = D3D11_VPOV_DIMENSION_TEXTURE2D;
-        outputDesc.Texture2D.MipSlice = 0;
-        result = m_videoDevice->CreateVideoProcessorOutputView(
-            m_outputTexture, m_enumerator, &outputDesc, &m_outputView);
-        if (FAILED(result)) {
-            LOG_WARN("Failed to create D3D11 video output view: " +
-                     hresultToString(result));
-            releaseOutputResources();
-            return false;
-        }
-
-        // 互操作纹理与 VideoProcessor 输出纹理格式/尺寸一致，但不挂接 output view。
-        // 它只作为 CopyResource 目标以及 WGL 共享源，隔离 D3D11 视频引擎状态。
-        D3D11_TEXTURE2D_DESC interopTextureDesc = textureDesc;
-        interopTextureDesc.BindFlags =
-            D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
-        result = m_device->CreateTexture2D(
-            &interopTextureDesc, nullptr, &m_interopTexture);
-        if (FAILED(result)) {
-            LOG_WARN("Failed to create isolated D3D11 interop texture: " +
-                     hresultToString(result));
-            releaseOutputResources();
-            return false;
-        }
-
-        // D3D11 VideoProcessor 的输出是 render target。WGL_NV_DX_interop2 规范
+        // 输出纹理是 render target。WGL_NV_DX_interop2 规范
         // 建议将这类资源注册为 GL_RENDERBUFFER：显卡控制面板可能对 render target
         // 强制应用不同的采样状态，若直接注册为 GL_TEXTURE_2D，GL 目标类型与底层
         // D3D 资源不一致时结果未定义，NVIDIA 驱动上会表现为黑屏甚至注销时崩溃。
@@ -518,12 +492,12 @@ private:
         glTexImage2D(
             GL_TEXTURE_2D,
             0,
-            GL_RGBA8,
+            GL_RGBA16,
             width,
             height,
             0,
             GL_RGBA,
-            GL_UNSIGNED_BYTE,
+            GL_UNSIGNED_SHORT,
             nullptr);
         glBindTexture(GL_TEXTURE_2D, 0);
 
@@ -547,6 +521,16 @@ private:
             GL_RENDERBUFFER,
             m_glInteropRenderbuffer);
         const GLenum readStatus = glCheckFramebufferStatus(GL_READ_FRAMEBUFFER);
+        GLint channelBits[3]{};
+        if (readStatus == GL_FRAMEBUFFER_COMPLETE) {
+            constexpr GLenum sizes[] = {GL_FRAMEBUFFER_ATTACHMENT_RED_SIZE,
+                                        GL_FRAMEBUFFER_ATTACHMENT_GREEN_SIZE,
+                                        GL_FRAMEBUFFER_ATTACHMENT_BLUE_SIZE};
+            for (int i = 0; i < 3; ++i) {
+                glGetFramebufferAttachmentParameteriv(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                                                       sizes[i], &channelBits[i]);
+            }
+        }
 
         glBindFramebuffer(GL_DRAW_FRAMEBUFFER, m_textureDrawFramebuffer);
         glFramebufferTexture2D(
@@ -563,8 +547,9 @@ private:
 
         if (readStatus != GL_FRAMEBUFFER_COMPLETE ||
             drawStatus != GL_FRAMEBUFFER_COMPLETE ||
+            channelBits[0] < 16 || channelBits[1] < 16 || channelBits[2] < 16 ||
             !unlockSucceeded) {
-            LOG_WARN("D3D11/OpenGL interop framebuffer is incomplete");
+            LOG_WARN("D3D11/OpenGL interop requires a complete 16-bit framebuffer");
             releaseOutputResources();
             return false;
         }
@@ -572,7 +557,6 @@ private:
         m_width = width;
         m_height = height;
         m_hasFrame = false;
-        m_frameIndex = 0;
         return true;
     }
 
@@ -626,11 +610,14 @@ private:
 
         glBindFramebuffer(GL_READ_FRAMEBUFFER, m_interopReadFramebuffer);
         glBindFramebuffer(GL_DRAW_FRAMEBUFFER, m_textureDrawFramebuffer);
+        const bool restoreScissor = glIsEnabled(GL_SCISSOR_TEST) == GL_TRUE;
+        if (restoreScissor) glDisable(GL_SCISSOR_TEST);
         glBlitFramebuffer(
             0, 0, m_width, m_height,
             0, 0, m_width, m_height,
             GL_COLOR_BUFFER_BIT,
             GL_NEAREST);
+        if (restoreScissor) glEnable(GL_SCISSOR_TEST);
         const GLenum glError = glGetError();
 
         glBindFramebuffer(GL_READ_FRAMEBUFFER, previousReadFramebuffer);
@@ -666,18 +653,16 @@ private:
         m_interopReadFramebuffer = 0;
         m_textureDrawFramebuffer = 0;
         m_outputView = nullptr;
-        m_outputTexture = nullptr;
         m_interopTexture = nullptr;
-        m_processor = nullptr;
-        m_enumerator = nullptr;
         m_locked = false;
         m_hasFrame = false;
         m_width = 0;
         m_height = 0;
-        m_frameIndex = 0;
     }
 
     void releaseOutputResources() {
+        releaseCom(m_packCommands);
+        releaseCom(m_samplingTexture);
         // WGL 扩展函数和所有 GL 删除操作都只能在创建这些对象的上下文当前时调用。
         // 正常 Player::cleanup() 会先恢复该上下文；这里再次防御，避免窗口/上下文
         // 已提前销毁时把失效句柄传给显卡驱动并触发访问冲突。
@@ -727,13 +712,9 @@ private:
         }
         releaseCom(m_outputView);
         releaseCom(m_interopTexture);
-        releaseCom(m_outputTexture);
-        releaseCom(m_processor);
-        releaseCom(m_enumerator);
         m_hasFrame = false;
         m_width = 0;
         m_height = 0;
-        m_frameIndex = 0;
         if (hasCreationContext) {
             LOG_INFO("D3D11/OpenGL interop resources released");
         }
@@ -752,8 +733,9 @@ private:
             }
             m_wglDevice = nullptr;
         }
-        releaseCom(m_videoContext);
-        releaseCom(m_videoDevice);
+        releaseCom(m_packContext);
+        releaseCom(m_packVertex);
+        releaseCom(m_packPixel);
         releaseCom(m_deviceContext);
         releaseCom(m_device);
         m_glContext = nullptr;
@@ -768,13 +750,16 @@ private:
 
     ID3D11Device* m_device = nullptr;
     ID3D11DeviceContext* m_deviceContext = nullptr;
-    ID3D11VideoDevice* m_videoDevice = nullptr;
-    ID3D11VideoContext* m_videoContext = nullptr;
-    ID3D11VideoProcessorEnumerator* m_enumerator = nullptr;
-    ID3D11VideoProcessor* m_processor = nullptr;
-    ID3D11Texture2D* m_outputTexture = nullptr;
+    ID3D11DeviceContext* m_packContext = nullptr;
+    ID3D11VertexShader* m_packVertex = nullptr;
+    ID3D11PixelShader* m_packPixel = nullptr;
+    ID3D11CommandList* m_packCommands = nullptr;
+    ID3D11Texture2D* m_samplingTexture = nullptr;
+    UINT m_samplingWidth = 0;
+    UINT m_samplingHeight = 0;
+    DXGI_FORMAT m_samplingFormat = DXGI_FORMAT_UNKNOWN;
     ID3D11Texture2D* m_interopTexture = nullptr;
-    ID3D11VideoProcessorOutputView* m_outputView = nullptr;
+    ID3D11RenderTargetView* m_outputView = nullptr;
 
     HANDLE m_wglDevice = nullptr;
     HANDLE m_wglObject = nullptr;
@@ -785,7 +770,6 @@ private:
     GLuint m_glTexture = 0;
     int m_width = 0;
     int m_height = 0;
-    UINT m_frameIndex = 0;
     bool m_locked = false;
     bool m_hasFrame = false;
     void (*m_deviceLock)(void*) = nullptr;
@@ -1010,7 +994,6 @@ private:
     static void fillBinding(const Slot& slot, HardwareTextureBinding& binding) {
         binding.layout = HardwareTextureLayout::NV12Rectangle;
         binding.textureTarget = GL_TEXTURE_RECTANGLE;
-        binding.textureRGBA = 0;
         binding.textureY = slot.textureY;
         binding.textureUV = slot.textureUV;
         binding.width = slot.width;

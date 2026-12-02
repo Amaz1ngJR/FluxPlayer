@@ -1087,30 +1087,15 @@ void Player::renderVideoFrame(double& lastFrameTime) {
             // 渲染帧
             renderer_->clear(0.0f, 0.0f, 0.0f, 1.0f);
             AVFrame* avFrame = frame->getAVFrame();
-            // 提取色彩空间元数据，用于着色器选择正确的 YUV→RGB 转换矩阵
-            // 常量值与 video.frag 中 colorSpace uniform 的约定一致
-            constexpr int kColorSpaceBT601  = 0;
-            constexpr int kColorSpaceBT709  = 1;
-            constexpr int kColorSpaceBT2020 = 2;
-            constexpr int kMinHDWidth = 1280;  // HD 起始宽度，用于启发式判断色彩空间
-
-            int colorSpace = kColorSpaceBT601;
-            if (avFrame->colorspace == AVCOL_SPC_BT709) {
-                colorSpace = kColorSpaceBT709;
-            } else if (avFrame->colorspace == AVCOL_SPC_BT2020_NCL ||
-                       avFrame->colorspace == AVCOL_SPC_BT2020_CL) {
-                colorSpace = kColorSpaceBT2020;
-            } else if (avFrame->colorspace == AVCOL_SPC_UNSPECIFIED ||
-                       avFrame->colorspace == AVCOL_SPC_RESERVED) {
-                // 未指定时按分辨率启发式选择：HD 及以上用 BT.709
-                colorSpace = (avFrame->width >= kMinHDWidth) ? kColorSpaceBT709 : kColorSpaceBT601;
-            }
-            int fullRange = (avFrame->color_range == AVCOL_RANGE_JPEG) ? 1 : 0;
+            // 完整色彩描述：矩阵、量化范围、传递函数（PQ/HLG）、原色。
+            // 传递函数与原色是 HDR 能否正确的关键：缺了它们，PQ 码值会被当 SDR
+            // 直接截断，高光整片压成纯白——这是旧版本最明显的画质问题。
+            const ColorInfo colorInfo = resolveColorInfo(avFrame, nullptr, avFrame->width);
 
             // 将完整 AVFrame 交给渲染器。硬件帧的 data[] 是原生 GPU 句柄，
             // 不能按 CPU plane 解引用；GLRenderer 会按像素格式分派到
             // D3D11/WGL 或 VideoToolbox/IOSurface 的零 CPU 拷贝路径。
-            if (renderer_->renderFrame(avFrame, colorSpace, fullRange)) {
+            if (renderer_->renderFrame(avFrame, colorInfo)) {
                 // 只有画面真正提交后才推进最后渲染 PTS，避免互操作异常时
                 // 进度条继续前进而画面停在旧帧。
                 lastRenderedPTS_.store(framePTS);
@@ -1326,6 +1311,32 @@ void Player::setBrightness(float brightness) {
     brightness_.store(clamped, std::memory_order_relaxed);
     // Controller 与 OpenGL 渲染都在主线程；这里不跨线程调用 GL，只更新 renderer 缓存。
     if (renderer_) renderer_->setBrightness(clamped);
+}
+
+void Player::applyPictureSettings() {
+    const auto settings = Config::getInstance().get();
+    PictureSettings picture;
+    parsePicturePreset(settings.picturePreset.c_str(), picture.preset);
+    parseViewportMode(settings.aspectMode.c_str(), picture.aspectMode);
+    parseScalerKind(settings.pictureScaler.c_str(), picture.scaler);
+    picture.lockAspectOnResize = settings.lockAspectOnResize;
+    picture.hdrToneMap = settings.hdrToneMap;
+    picture.targetPeakNits = static_cast<float>(settings.targetPeakNits);
+    picture.colorTemperature = static_cast<float>(settings.colorTemperature);
+    picture.gamma = static_cast<float>(settings.pictureGamma);
+    picture.saturation = static_cast<float>(settings.pictureSaturation);
+    picture.dither = static_cast<float>(settings.pictureDither);
+    if (renderer_) renderer_->setPictureSettings(picture);
+
+    // 窗口比例锁定与渲染无关，但同样来自这一份配置：视频尺寸未知时先取消约束，
+    // 否则会拿 0/0 去约束窗口。
+    if (window_) {
+        if (picture.lockAspectOnResize && !audioOnly_ && videoWidth_ > 0 && videoHeight_ > 0) {
+            window_->setAspectConstraint(videoWidth_, videoHeight_);
+        } else {
+            window_->clearAspectConstraint();
+        }
+    }
 }
 
 void Player::setVolume(float volume) {
@@ -1796,6 +1807,9 @@ bool Player::initRenderer() {
         return false;
     }
     renderer_->setBrightness(brightness_.load(std::memory_order_relaxed));
+    // 比例模式与去色带依赖这份缓存；漏掉这一句会让设置面板的改动在
+    // 换片重建渲染器后悄悄退回默认值。
+    applyPictureSettings();
 
     if (videoDecoder_ && videoDecoder_->isHWAccelActive()) {
         const AVHWDeviceType deviceType = videoDecoder_->getHWDeviceType();

@@ -2,7 +2,7 @@
 cmake_minimum_required(VERSION 3.16)
 
 # 声明项目名称、版本，启用 C 和 C++ 两种语言
-project(FluxPlayer VERSION 0.9.8 LANGUAGES C CXX)
+project(FluxPlayer VERSION 0.9.9 LANGUAGES C CXX)
 
 # macOS 上需要 Objective-C++ 才能编译 WebLogin_mac.mm（WKWebView 桥接层）
 if(APPLE)
@@ -328,6 +328,7 @@ elseif(WIN32)
         ole32       # COM 组件
         comdlg32    # 文件对话框
         d3d11       # D3D11VA 硬件解码
+        d3dcompiler # NV12/P010 GPU 采样着色器
         dxgi        # DXGI 设备枚举
         shell32     # SHGetFolderPath（应用数据目录）
         advapi32    # 私有临时文件的 Windows 安全描述符

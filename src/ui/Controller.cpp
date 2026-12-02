@@ -551,7 +551,8 @@ Controller::provideLuaData(const std::string& name) const {
                             {"type", entry.type == SettingType::Boolean ? "bool" :
                                      entry.type == SettingType::Integer ? "int" :
                                      entry.type == SettingType::Number  ? "number" :
-                                     entry.type == SettingType::Option  ? "option" : "text"},
+                                     entry.type == SettingType::Option  ? "option" :
+                                     entry.type == SettingType::Action  ? "action" : "text"},
                             {"group", entry.group},
                             {"section", entry.section ? entry.section : ""},
                             {"value", entry.read ? entry.read() : std::string{}},
@@ -757,6 +758,15 @@ void Controller::handleLuaAction(
             // 面板显隐同时驱动运行时开关，否则设置里打开了当前会话也看不到
             showMediaInfo_ = Config::getInstance().get().showMediaInfo;
             showStats_ = Config::getInstance().get().showStats;
+        } else if (key->second == "picturePreset" || key->second == "aspectMode" ||
+                   key->second == "pictureScaler" || key->second == "pictureDither" ||
+                   key->second == "lockAspectOnResize" || key->second == "hdrToneMap" ||
+                   key->second == "targetPeakNits" || key->second == "colorTemperature" ||
+                   key->second == "pictureGamma" || key->second == "pictureSaturation" ||
+                   key->second == "pictureReset") {
+            // 画质项落到 Config 后还要同步给渲染器：渲染线程逐帧只读渲染器缓存，
+            // 不会自己回查配置，漏掉这一步会表现为「设置改了但画面没变」。
+            player_.applyPictureSettings();
         }
     } else if (action == "browsePath") {
         // 路径选择框归 C++：tinyfd 是宿主能力。弹哪种选择器由 Schema 的 pathKind 决定，

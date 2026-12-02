@@ -5,7 +5,7 @@
 add_rules("mode.debug", "mode.release")
 
 -- ===== 版本号（需与 CMakeLists.txt 的 project VERSION 保持同步） =====
-local version = "0.9.8"
+local version = "0.9.9"
 
 -- 项目基本信息
 set_project("FluxPlayer")
@@ -336,6 +336,12 @@ target("FluxPlayer")
     -- 这条规则同时覆盖 Windows 与 macOS，保证两套零拷贝后端的构建行为一致。
     add_files("src/renderer/HardwareFrameInterop.cpp", {unity_ignored = true})
     add_files("src/renderer/Shader.cpp", {unity_ignored = true})
+    -- 渲染管线新增文件同样不参与 unity 合并：它们的匿名命名空间里各有小工具函数，
+    -- 与下方的界面文件合并后容易出现同名常量冲突，单独编译更稳定。
+    add_files("src/renderer/DisplayGeometry.cpp", {unity_ignored = true})
+    add_files("src/renderer/PictureSettings.cpp", {unity_ignored = true})
+    add_files("src/renderer/RenderTarget.cpp", {unity_ignored = true})
+    add_files("src/renderer/VideoPipeline.cpp", {unity_ignored = true})
     add_files("src/ui/Window.cpp", {unity_ignored = true})
     add_files("src/ui/HomeScreen.cpp", {unity_ignored = true})
     -- MergeScreen 同样 include <glad/glad.h> + GLFW + ImGui，需单独编译
@@ -390,7 +396,7 @@ target("FluxPlayer")
         -- shell32 对应 Config 中的 SHGetFolderPath；uuid 提供 IID_IUnknown 等 COM IID。
         -- 两个库均在 CMake 主目标中显式链接，避免依赖第三方 target 的传递链接顺序。
         add_syslinks("opengl32", "gdi32", "winmm", "ole32", "comdlg32",
-                     "d3d11", "dxgi", "shell32", "uuid", "advapi32")
+                     "d3d11", "d3dcompiler", "dxgi", "shell32", "uuid", "advapi32")
 
         -- CMake 在 Windows 使用 add_executable(... WIN32)，MinGW 会传入 -mwindows。
         -- xmake 也显式使用 GUI 子系统，避免双击 xmake 产物时额外弹出控制台窗口。
