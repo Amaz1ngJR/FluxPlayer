@@ -17,12 +17,11 @@ namespace FluxPlayer {
 /**
  * @brief 硬件帧映射后供 GLRenderer 使用的纹理布局
  *
- * Windows 的 D3D11 Video Processor 会在 GPU 内把 NV12/P010 转为 RGBA，
- * OpenGL 只采样一张二维纹理。macOS 则直接把 IOSurface 的 Y/UV 两个 plane
- * 映射为矩形纹理，由现有 YUV 着色器完成色彩转换。
+ * Windows 用 GPU 将 Y/UV 无损打包到一张二维纹理；macOS 将 IOSurface 的
+ * 两个 plane 映射为矩形纹理。两端均把原始码值交给 YUV Resolve。
  */
 enum class HardwareTextureLayout {
-    RGBA2D,
+    PackedYuv2D,
     NV12Rectangle
 };
 
@@ -33,9 +32,8 @@ enum class HardwareTextureLayout {
  * HardwareFrameInterop，GLRenderer 只能在 beginFrame()/endFrame() 之间使用。
  */
 struct HardwareTextureBinding {
-    HardwareTextureLayout layout = HardwareTextureLayout::RGBA2D;
+    HardwareTextureLayout layout = HardwareTextureLayout::PackedYuv2D;
     unsigned int textureTarget = 0;
-    unsigned int textureRGBA = 0;
     unsigned int textureY = 0;
     unsigned int textureUV = 0;
     int width = 0;

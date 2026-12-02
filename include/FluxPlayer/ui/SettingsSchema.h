@@ -27,7 +27,10 @@ enum class SettingType {
     Text,      ///< 原样字符串
     /// 枚举选项：值域固定，皮肤渲染成下拉（对应旧版的 ImGui::Combo）。
     /// 选项由 options 提供，value 必须是其中之一，否则视为非法。
-    Option
+    Option,
+    /// 动作类：皮肤渲染成按钮，点击时 value 固定为 "1"，由 write 执行一次性副作用。
+    /// read 只需返回空串——它没有「当前值」的概念，不参与界面回显。
+    Action
 };
 
 /**

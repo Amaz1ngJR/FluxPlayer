@@ -1,5 +1,7 @@
 #include "FluxPlayer/utils/Config.h"
 #include "FluxPlayer/utils/AtomicFile.h"
+#include "FluxPlayer/renderer/DisplayGeometry.h"
+#include "FluxPlayer/renderer/PictureSettings.h"
 #include "FluxPlayer/utils/SettingsParsing.h"
 #include "FluxPlayer/utils/Logger.h"
 #include <sstream>
@@ -154,7 +156,9 @@ bool applyIniSetting(Settings& s, const std::string& key, const std::string& val
         {"screenshotFlash", &Settings::screenshotFlash}, {"screenshotFlashEnabled", &Settings::screenshotFlash},
         {"subtitleEnabled", &Settings::subtitleEnabled}, {"aiSubtitlesEnabled", &Settings::aiSubtitlesEnabled},
         {"aiSubtitleGpu", &Settings::aiSubtitleGpu}, {"frameInterpolation", &Settings::frameInterpolation},
-        {"proxyEnabled", &Settings::proxyEnabled}, {"skinHotReload", &Settings::skinHotReload}
+        {"proxyEnabled", &Settings::proxyEnabled}, {"skinHotReload", &Settings::skinHotReload},
+        {"lockAspectOnResize", &Settings::lockAspectOnResize},
+        {"hdrToneMap", &Settings::hdrToneMap}
     };
     for (const auto& [name, field] : flags) if (key == name) return parseBool(value, s.*field);
 
@@ -188,6 +192,41 @@ bool applyIniSetting(Settings& s, const std::string& key, const std::string& val
     else if (key == "aiSubtitleModel") s.aiSubtitleModel = value;
     else if (key == "httpProxy") s.httpProxy = value;
     else if (key == "socksProxy") s.socksProxy = value;
+    else if (key == "picturePreset") {
+        // 只接受已知档位并写回规范名：手写 "FIT" 之类的大小写不该落进配置，
+        // 否则 save() 会把它原样写回去，UI 里出现两个看起来一样的选项。
+        PicturePreset preset = PicturePreset::Standard;
+        if (!parsePicturePreset(value.c_str(), preset)) return false;
+        s.picturePreset = picturePresetName(preset);
+    } else if (key == "aspectMode") {
+        ViewportMode mode = ViewportMode::Fit;
+        if (!parseViewportMode(value.c_str(), mode)) return false;
+        s.aspectMode = viewportModeName(mode);
+    } else if (key == "pictureScaler") {
+        ScalerKind kind = ScalerKind::Lanczos3;
+        if (!parseScalerKind(value.c_str(), kind)) return false;
+        s.pictureScaler = scalerKindName(kind);
+    } else if (key == "pictureDither") {
+        double parsed = 0.0;
+        if (!parseClampedDouble(value, 0.0, 2.0, parsed)) return false;
+        s.pictureDither = parsed;
+    } else if (key == "targetPeakNits") {
+        double parsed = 0.0;
+        if (!parseClampedDouble(value, 80.0, 400.0, parsed)) return false;
+        s.targetPeakNits = parsed;
+    } else if (key == "colorTemperature") {
+        double parsed = 0.0;
+        if (!parseClampedDouble(value, 4000.0, 10000.0, parsed)) return false;
+        s.colorTemperature = parsed;
+    } else if (key == "pictureGamma") {
+        double parsed = 0.0;
+        if (!parseClampedDouble(value, 1.8, 2.8, parsed)) return false;
+        s.pictureGamma = parsed;
+    } else if (key == "pictureSaturation") {
+        double parsed = 0.0;
+        if (!parseClampedDouble(value, 0.0, 2.0, parsed)) return false;
+        s.pictureSaturation = parsed;
+    }
     return true;
 }
 } // namespace
@@ -327,6 +366,49 @@ bool Config::save() {
     file << "# 取值：true / false\n";
     file << "# 默认：true\n";
     file << "frameInterpolation=" << (settings_.frameInterpolation ? "true" : "false") << "\n";
+
+    file << "\n[Picture]\n";
+    file << "# 说明：画质档位；off 退回单 pass 直出，画面与旧版本逐像素一致\n";
+    file << "# 取值：off / standard / high / custom\n";
+    file << "# 默认：standard\n";
+    file << "picturePreset=" << settings_.picturePreset << "\n";
+    file << "# 说明：视频显示比例模式\n";
+    file << "# 取值：fit（等比留黑边）/ fill（等比裁切）/ stretch（拉伸）/ pixel（整数倍 1:1）\n";
+    file << "# 默认：fit\n";
+    file << "# 变更说明：v0.9.8 及之前等效 stretch；升级后默认 fit（几何正确）\n";
+    file << "aspectMode=" << settings_.aspectMode << "\n";
+    file << "# 说明：缩放滤波（仅在显示尺寸与视频尺寸不一致时生效）\n";
+    file << "# 取值：bilinear（驱动双线性）/ bicubic / lanczos3\n";
+    file << "# 默认：lanczos3\n";
+    file << "pictureScaler=" << settings_.pictureScaler << "\n";
+    file << "# 说明：拖动窗口时是否锁定视频宽高比（全屏与最大化时不生效）\n";
+    file << "# 取值：true / false\n";
+    file << "# 默认：true\n";
+    file << "lockAspectOnResize=" << (settings_.lockAspectOnResize ? "true" : "false") << "\n";
+    file << "# 说明：HDR（PQ / HLG）片源是否做色调映射；关闭则按 SDR 直接截断（旧行为）\n";
+    file << "# 取值：true / false\n";
+    file << "# 默认：true\n";
+    file << "hdrToneMap=" << (settings_.hdrToneMap ? "true" : "false") << "\n";
+    file << "# 说明：HDR 映射后保留的峰值亮度\n";
+    file << "# 取值：80 ~ 400（nits）\n";
+    file << "# 默认：200\n";
+    file << "targetPeakNits=" << settings_.targetPeakNits << "\n";
+    file << "# 说明：色温偏移，6500 为不改变画面\n";
+    file << "# 取值：4000 ~ 10000（K）\n";
+    file << "# 默认：6500\n";
+    file << "colorTemperature=" << settings_.colorTemperature << "\n";
+    file << "# 说明：输出 gamma，2.2 为不改变画面\n";
+    file << "# 取值：1.8 ~ 2.8\n";
+    file << "# 默认：2.2\n";
+    file << "pictureGamma=" << settings_.pictureGamma << "\n";
+    file << "# 说明：饱和度倍率，1.0 为不改变画面\n";
+    file << "# 取值：0.0 ~ 2.0\n";
+    file << "# 默认：1.0\n";
+    file << "pictureSaturation=" << settings_.pictureSaturation << "\n";
+    file << "# 说明：去色带抖动强度，按 LSB 计；0 关闭\n";
+    file << "# 取值：0.0 ~ 2.0\n";
+    file << "# 默认：1.0\n";
+    file << "pictureDither=" << settings_.pictureDither << "\n";
 
     file << "\n[Proxy]\n";
     file << "# 说明：是否启用网络代理（用于访问需要代理的流媒体）\n";

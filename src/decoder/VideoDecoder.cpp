@@ -24,6 +24,29 @@ namespace {
 // 零拷贝 AVFrame 引用保留余量。
 constexpr int kHardwareDecodeThreadCount = 8;
 
+int swsMatrix(AVColorSpace space) {
+    switch (space) {
+    case AVCOL_SPC_BT709: return SWS_CS_ITU709;
+    case AVCOL_SPC_FCC: return SWS_CS_FCC;
+    case AVCOL_SPC_SMPTE240M: return SWS_CS_SMPTE240M;
+    case AVCOL_SPC_BT2020_NCL:
+    case AVCOL_SPC_BT2020_CL: return SWS_CS_BT2020;
+    default: return SWS_CS_DEFAULT;
+    }
+}
+
+bool isFullRangeInput(const AVFrame& frame, AVPixelFormat format, bool rgb) {
+    // 旧的 YUVJ 像素格式本身就表示全范围，即使帧没有额外的 range 标签。
+    switch (format) {
+    case AV_PIX_FMT_YUVJ420P:
+    case AV_PIX_FMT_YUVJ422P:
+    case AV_PIX_FMT_YUVJ444P:
+    case AV_PIX_FMT_YUVJ440P:
+    case AV_PIX_FMT_YUVJ411P: return true;
+    default: return rgb || frame.color_range == AVCOL_RANGE_JPEG;
+    }
+}
+
 } // namespace
 
 /**
@@ -72,7 +95,6 @@ VideoDecoder::VideoDecoder()
     , m_width(0)
     , m_height(0)
     , m_pixelFormat(AV_PIX_FMT_NONE)
-    , m_lastSwsFormat(AV_PIX_FMT_NONE)
     , m_savedCodecParams(nullptr)
     , m_hwFailCount(0)
     , m_missingPtsCount(0) {
@@ -441,6 +463,18 @@ bool VideoDecoder::prepareFrame(AVFrame* srcFrame, Frame& dstFrame) {
         return false;
     }
 
+    // 帧上的显式标记优先；仅容器/流提供标记时，在像素转换之前补齐。
+    if (m_savedCodecParams) {
+        if (srcFrame->colorspace == AVCOL_SPC_UNSPECIFIED)
+            srcFrame->colorspace = m_savedCodecParams->color_space;
+        if (srcFrame->color_range == AVCOL_RANGE_UNSPECIFIED)
+            srcFrame->color_range = m_savedCodecParams->color_range;
+        if (srcFrame->color_primaries == AVCOL_PRI_UNSPECIFIED)
+            srcFrame->color_primaries = m_savedCodecParams->color_primaries;
+        if (srcFrame->color_trc == AVCOL_TRC_UNSPECIFIED)
+            srcFrame->color_trc = m_savedCodecParams->color_trc;
+    }
+
     AVFrame* frameToProcess = srcFrame;
     const AVPixelFormat fmt = static_cast<AVPixelFormat>(srcFrame->format);
 
@@ -461,27 +495,27 @@ bool VideoDecoder::prepareFrame(AVFrame* srcFrame, Frame& dstFrame) {
             return false;
         }
     } else {
-        // 回退路径：sws_scale 转 YUV420P
-        if (m_swsCtx && processFmt != m_lastSwsFormat) {
-            sws_freeContext(m_swsCtx);
-            m_swsCtx = nullptr;
+        // 回退路径转换为 YUV420P。尺寸或格式变化时重建上下文。
+        m_swsCtx = sws_getCachedContext(
+            m_swsCtx, frameToProcess->width, frameToProcess->height, processFmt,
+            frameToProcess->width, frameToProcess->height, AV_PIX_FMT_YUV420P,
+            SWS_BILINEAR, nullptr, nullptr, nullptr);
+        if (!m_swsCtx) {
+            LOG_ERROR("Failed to create SwsContext for format conversion");
+            return false;
         }
 
-        if (!m_swsCtx) {
-            LOG_DEBUG("Creating SwsContext for pixel format conversion");
-            const char* srcFmtName = av_get_pix_fmt_name(processFmt);
-            LOG_DEBUG("Source format: " + std::string(srcFmtName ? srcFmtName : "unknown"));
-
-            m_swsCtx = sws_getContext(
-                frameToProcess->width, frameToProcess->height, processFmt,
-                frameToProcess->width, frameToProcess->height, AV_PIX_FMT_YUV420P,
-                SWS_BILINEAR, nullptr, nullptr, nullptr);
-
-            if (!m_swsCtx) {
-                LOG_ERROR("Failed to create SwsContext for format conversion");
-                return false;
-            }
-            m_lastSwsFormat = processFmt;
+        const AVPixFmtDescriptor* descriptor = av_pix_fmt_desc_get(processFmt);
+        const bool rgb = descriptor && (descriptor->flags & (AV_PIX_FMT_FLAG_RGB | AV_PIX_FMT_FLAG_PAL));
+        const AVColorSpace matrix = rgb ? AVCOL_SPC_SMPTE170M : frameToProcess->colorspace;
+        const int* coefficients = sws_getCoefficients(swsMatrix(matrix));
+        // 保持输入范围：swscale 的部分同尺寸位深转换路径不做范围变换。
+        const int fullRange = isFullRangeInput(*frameToProcess, processFmt, rgb) ? 1 : 0;
+        constexpr int kUnity = 1 << 16;
+        if (sws_setColorspaceDetails(m_swsCtx, coefficients, fullRange,
+                                     coefficients, fullRange, 0, kUnity, kUnity) < 0) {
+            LOG_ERROR("Failed to set color range for pixel format conversion");
+            return false;
         }
 
         if (!dst->data[0]) {
@@ -498,6 +532,12 @@ bool VideoDecoder::prepareFrame(AVFrame* srcFrame, Frame& dstFrame) {
             LOG_ERROR("sws_scale failed");
             return false;
         }
+
+        // 矩阵和范围应描述转换后的像素；转换不改变原色和传递函数（如 PQ/HLG）。
+        dst->colorspace = matrix;
+        dst->color_range = fullRange ? AVCOL_RANGE_JPEG : AVCOL_RANGE_MPEG;
+        dst->color_primaries = frameToProcess->color_primaries;
+        dst->color_trc = frameToProcess->color_trc;
     }
 
     // 时间戳始终从原始源帧读取

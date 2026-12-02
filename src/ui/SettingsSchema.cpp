@@ -8,6 +8,8 @@
 
 #include "FluxPlayer/ui/SettingsSchema.h"
 
+#include "FluxPlayer/renderer/DisplayGeometry.h"
+#include "FluxPlayer/renderer/PictureSettings.h"
 #include "FluxPlayer/ui/SkinManager.h"
 #include "FluxPlayer/utils/Config.h"
 #include "FluxPlayer/utils/Logger.h"
@@ -361,6 +363,154 @@ bool skinHotReload_write(const std::string& value) {
     return true;
 }
 
+// ── Picture ──
+//
+// 画质项的写入只负责落盘；让当前会话立即生效由 Controller 在 configChanged 分派里
+// 调用 Player::applyPictureSettings() 完成——Schema 不认识 Player，反向依赖会形成环。
+
+const SettingOption kPresetOptions[] = {
+    {"off", "Off (original)"}, {"standard", "Standard"}, {"high", "High"}, {"custom", "Custom"},
+};
+std::string picturePreset_read() { return Config::getInstance().read(&Config::Settings::picturePreset); }
+bool picturePreset_write(const std::string& value) {
+    PicturePreset preset = PicturePreset::Standard;
+    if (!parsePicturePreset(value.c_str(), preset)) return false;
+    Config::getInstance().set(&Config::Settings::picturePreset,
+                              std::string(picturePresetName(preset)));
+    persist();
+    return true;
+}
+
+const SettingOption kAspectOptions[] = {
+    {"fit", "Fit (letterbox)"}, {"fill", "Fill (crop)"},
+    {"stretch", "Stretch"},     {"pixel", "1:1 Pixel"},
+};
+std::string aspectMode_read() { return Config::getInstance().read(&Config::Settings::aspectMode); }
+bool aspectMode_write(const std::string& value) {
+    ViewportMode mode = ViewportMode::Fit;
+    if (!parseViewportMode(value.c_str(), mode)) return false;
+    Config::getInstance().set(&Config::Settings::aspectMode,
+                              std::string(viewportModeName(mode)));
+    persist();
+    return true;
+}
+
+const SettingOption kScalerOptions[] = {
+    {"bilinear", "Bilinear (fast)"}, {"bicubic", "Bicubic"},
+    {"lanczos3", "Lanczos3 (sharpest)"},
+};
+std::string scaler_read() { return Config::getInstance().read(&Config::Settings::pictureScaler); }
+bool scaler_write(const std::string& value) {
+    ScalerKind kind = ScalerKind::Lanczos3;
+    if (!parseScalerKind(value.c_str(), kind)) return false;
+    Config::getInstance().set(&Config::Settings::pictureScaler,
+                              std::string(scalerKindName(kind)));
+    persist();
+    return true;
+}
+
+std::string lockAspect_read() { return boolText(Config::getInstance().read(&Config::Settings::lockAspectOnResize)); }
+bool lockAspect_write(const std::string& value) {
+    bool enabled = false;
+    if (!parseBool(value, enabled)) return false;
+    Config::getInstance().set(&Config::Settings::lockAspectOnResize, enabled);
+    persist();
+    return true;
+}
+
+std::string hdrToneMap_read() { return boolText(Config::getInstance().read(&Config::Settings::hdrToneMap)); }
+bool hdrToneMap_write(const std::string& value) {
+    bool enabled = false;
+    if (!parseBool(value, enabled)) return false;
+    Config::getInstance().set(&Config::Settings::hdrToneMap, enabled);
+    persist();
+    return true;
+}
+
+std::string targetPeak_read() {
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "%g",
+                  Config::getInstance().read(&Config::Settings::targetPeakNits));
+    return buf;
+}
+bool targetPeak_write(const std::string& value) {
+    double nits = 200.0;
+    if (!parseClampedDouble(value, 80.0, 400.0, nits)) return false;
+    Config::getInstance().set(&Config::Settings::targetPeakNits, nits);
+    persist();
+    return true;
+}
+
+std::string pictureDither_read() {
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "%g",
+                  Config::getInstance().read(&Config::Settings::pictureDither));
+    return buf;
+}
+bool pictureDither_write(const std::string& value) {
+    double dither = 0.0;
+    if (!parseClampedDouble(value, 0.0, 2.0, dither)) return false;
+    Config::getInstance().set(&Config::Settings::pictureDither, dither);
+    persist();
+    return true;
+}
+
+std::string colorTemp_read() {
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "%g",
+                  Config::getInstance().read(&Config::Settings::colorTemperature));
+    return buf;
+}
+bool colorTemp_write(const std::string& value) {
+    double kelvin = 6500.0;
+    if (!parseClampedDouble(value, 4000.0, 10000.0, kelvin)) return false;
+    Config::getInstance().set(&Config::Settings::colorTemperature, kelvin);
+    persist();
+    return true;
+}
+
+std::string gamma_read() {
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "%g",
+                  Config::getInstance().read(&Config::Settings::pictureGamma));
+    return buf;
+}
+bool gamma_write(const std::string& value) {
+    double gamma = 2.2;
+    if (!parseClampedDouble(value, 1.8, 2.8, gamma)) return false;
+    Config::getInstance().set(&Config::Settings::pictureGamma, gamma);
+    persist();
+    return true;
+}
+
+std::string saturation_read() {
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "%g",
+                  Config::getInstance().read(&Config::Settings::pictureSaturation));
+    return buf;
+}
+bool saturation_write(const std::string& value) {
+    double saturation = 1.0;
+    if (!parseClampedDouble(value, 0.0, 2.0, saturation)) return false;
+    Config::getInstance().set(&Config::Settings::pictureSaturation, saturation);
+    persist();
+    return true;
+}
+
+std::string pictureReset_read() { return {}; }
+bool pictureReset_write(const std::string& value) {
+    // 动作型设置：value 没有语义，点击即重置三项调色参数到中性值。
+    // 只重置色温/gamma/饱和度，不动比例、缩放、HDR 等其他画面设置——
+    // 「恢复默认」在这种面板里必须范围可预期，顺手全清会让用户丢掉别的配置。
+    (void)value;
+    auto& config = Config::getInstance();
+    config.set(&Config::Settings::colorTemperature, 6500.0);
+    config.set(&Config::Settings::pictureGamma, 2.2);
+    config.set(&Config::Settings::pictureSaturation, 1.0);
+    persist();
+    return true;
+}
+
 // ─── 注册表 ────────────────────────────────────────────────────────────────
 
 const SettingEntry kSettings[] = {
@@ -427,6 +577,34 @@ const SettingEntry kSettings[] = {
                           nullptr, 0, 0.62, PathKind::File, "*.log", "Select Log File"},
     {"tcpLogPort",        "TCP Log Port",          SettingType::Integer, "logging", "LOGGING", 9999, kTcpLogPortMin, kTcpLogPortMax, true, tcpLogPort_read, tcpLogPort_write, "Requires restart.",
                           nullptr, 0, 0.62},
+
+    // ── PICTURE ───────────────────────────────────────────────────────────
+    {"picturePreset",     "Quality Preset",        SettingType::Option,  "picture", "PICTURE / COLOR", 0, 0, 0, false,
+                          picturePreset_read, picturePreset_write, "Off matches the previous version pixel for pixel.",
+                          kPresetOptions, sizeof(kPresetOptions)/sizeof(kPresetOptions[0]), 0.55},
+    {"aspectMode",        "Aspect",                SettingType::Option,  "picture", "PICTURE / GEOMETRY", 0, 0, 0, false,
+                          aspectMode_read, aspectMode_write, "Fit keeps the whole frame; fill crops to fill the screen.",
+                          kAspectOptions, sizeof(kAspectOptions)/sizeof(kAspectOptions[0]), 0.55},
+    {"pictureScaler",     "Scaler",                SettingType::Option,  "picture", "PICTURE / GEOMETRY", 0, 0, 0, false,
+                          scaler_read, scaler_write, "Only used when the display size differs from the video size.",
+                          kScalerOptions, sizeof(kScalerOptions)/sizeof(kScalerOptions[0]), 0.55},
+    {"lockAspectOnResize","Lock Aspect on Resize", SettingType::Boolean, "picture", "PICTURE / GEOMETRY", 0, 0, 0, false,
+                          lockAspect_read, lockAspect_write, "Keeps the window at the video aspect while dragging (windowed only)."},
+    {"hdrToneMap",        "HDR Tone Mapping",      SettingType::Boolean, "picture", "PICTURE / HDR", 0, 0, 0, false,
+                          hdrToneMap_read, hdrToneMap_write, "Maps PQ/HLG highlights instead of clipping them to white."},
+    {"targetPeakNits",    "HDR Peak (nits)",       SettingType::Number,  "picture", "PICTURE / HDR", 200.0, 80.0, 400.0, false,
+                          targetPeak_read, targetPeak_write, "Lower keeps more highlight detail; higher looks punchier."},
+    {"pictureDither",     "Deband Dither",         SettingType::Number,  "picture", "PICTURE / COLOR", 1.0, 0.0, 2.0, false,
+                          pictureDither_read, pictureDither_write, "Removes banding in smooth gradients; 0 disables.",
+                          nullptr, 0, 0.55},
+    {"colorTemperature",  "Color Temperature (K)", SettingType::Number,  "picture", "PICTURE / COLOR", 6500, 4000, 10000, false,
+                          colorTemp_read, colorTemp_write, "6500 is neutral; lower is warmer, higher is cooler.", nullptr, 0, 0.55},
+    {"pictureGamma",      "Gamma",                 SettingType::Number,  "picture", "PICTURE / COLOR", 2.2, 1.8, 2.8, false,
+                          gamma_read, gamma_write, "2.2 is neutral.", nullptr, 0, 0.55},
+    {"pictureSaturation", "Saturation",            SettingType::Number,  "picture", "PICTURE / COLOR", 1.0, 0.0, 2.0, false,
+                          saturation_read, saturation_write, "1.0 is neutral; luma preserving.", nullptr, 0, 0.55},
+    {"pictureReset",      "Reset Color Adjustments", SettingType::Action, "picture", "PICTURE / COLOR", 0, 0, 0, false,
+                          pictureReset_read, pictureReset_write, "Restores 6500 K, gamma 2.2 and saturation 1.0."},
 
     // ── APPEARANCE ────────────────────────────────────────────────────────
     {"skinId",            "Skin",                  SettingType::Text,    "appearance", "APPEARANCE / SKINS", 0, 0, 0, false, skinId_read, skinId_write, nullptr},

@@ -30,7 +30,12 @@
 
 - 🎬 支持主流视频格式（MP4、MKV、AVI、FLV、MOV 等）
 - 🌐 支持网络流播放（RTSP、RTMP、HTTP、HLS）；Demuxer 已接入停止中断与 open/probe/read/seek 分阶段预算，RTMP 探测使用独立 30 秒预算，保留 FFmpeg 已成功返回的探测结果；OpeningScreen 的输入打开/探测已后台化，画质候选支持 latest-wins 与取消，DASH 管道写端使用可取消的非阻塞等待。
-- 🖥️ OpenGL YUV→RGB GPU 渲染，自适应 BT.601/BT.709/BT.2020 色彩空间 + TV/PC 量化范围
+- 🖥️ OpenGL YUV→RGB GPU 渲染，自适应 BT.601/BT.709/BT.2020 色彩空间 + TV/PC 量化范围；离屏合成管线支持去色带抖动（RGBA16F 中间靶面，不支持时自动退 8-bit）
+- 🖼️ 显示比例模式：fit（等比留黑边，默认）/ fill（等比裁切）/ stretch（拉伸）/ pixel（整数倍 1:1），窗口尺寸与帧缓冲比例不一致时不再非等比拉伸；拖动窗口可按视频比例锁定
+- 🔍 可分离缩放滤波：Lanczos3（默认）/ Bicubic / Bilinear，按缩放比自适应 tap 数，设置面板可实时切换
+- 🌈 HDR 色彩管理：识别 PQ(ST 2084) / HLG 与 BT.2020 原色，线性光下做色域映射与肩部色调映射，高光不再被截成纯白；矩阵与量化范围由 CPU 算好传入，着色器无分支
+  - Windows D3D11VA 与 macOS VideoToolbox 都将 NV12/P010 原始码值交给 YUV 色彩处理，不因 PQ/HLG 标记关闭硬解。
+- 🎛️ 画面调节：色温（4000~10000K）、输出 gamma、保亮度饱和度，默认全为恒等；三项均为默认值时整段跳过，不付额外开销
 - 🔊 跨平台音频输出（macOS AudioToolbox / Windows WinMM / Linux ALSA）；音频初始化失败时有视频则提示并禁用音频播放分支，继续以外部时钟播放，录制保留源音轨；纯音频无法输出则报错，播放进度与相对 Seek 使用音频时钟，不套用视频位置回退。
 - 🔊 Seek 清设备缓存确认成功后才发布新目标；普通暂停保留待播 PCM，不支持保留式暂停的 ALSA 设备明确报错，不隐式 drop。画质安装期 Pause/Resume 归事务串行执行，Worker 只发布恢复意图。音频覆盖区间耗尽后冻结主时钟，包括高倍速欠载。
 - 🎛️ Lua 皮肤驱动的控制界面（播放控制、进度条、音量、媒体信息、统计面板、设置面板）；默认 `cyberpunk-neon` 设置面板按窗口尺寸统一缩放字号、布局和点击区域，全屏与退出全屏保持一致
@@ -38,7 +43,7 @@
 - ⏱️ 音视频同步（自适应主时钟：有音频用音频时钟、无音频退回外部时钟），音频时钟回调间隙实时插值消除阶梯跳变
 - 🚀 FFmpeg 多线程解码；软件 YUV420P 帧跳过不必要的 sws_scale 后直接上传 OpenGL
 - ⚡ 硬件加速解码（macOS VideoToolbox / Windows D3D11VA），默认开启；原生互操作不可用时在播放线程启动前重建为软件解码器
-- 🎯 端到端零 CPU 拷贝渲染：Windows 使用 D3D11 Video Processor + GPU Copy + WGL/OpenGL，macOS 使用 VideoToolbox + IOSurface/CGL，全程不执行 `av_hwframe_transfer_data`
+- 🎯 端到端零 CPU 拷贝渲染：Windows 使用 D3D11 GPU 码值打包 + WGL/OpenGL，macOS 使用 VideoToolbox + IOSurface/CGL，全程不执行 `av_hwframe_transfer_data`
 - 📡 RTSP/RTMP/HLS 实时流 PTS 回绕检测与自动重校准，断流指数退避重试
 - 🌊 网络流自适应缓冲：解耦的 PacketQueue（serial 序号 + 字节/时长背压）+ 环形帧队列（对标 ffplay），本地 4 帧 / 网络 8 帧，预缓冲 5 帧起播
 - ☀️ 播放器亮度控制：底栏亮度按钮位于设置左侧，点击后向上展开垂直滑条（0.25x~2.0x）；亮度在 GPU shader 中应用，软件帧与硬件零拷贝帧均无需 CPU 像素处理
@@ -1143,7 +1148,7 @@ ffmpeg -re -stream_loop -1 -i test.mp4 -c copy -f flv rtmp://localhost:1935/stre
 - macOS: VideoToolbox（Apple Silicon / Intel Mac 专用媒体引擎）
 - Windows: D3D11VA（Intel/AMD/NVIDIA 通用的 DirectX 11 视频解码）
 - 硬件 `AVFrame` 通过 `av_frame_ref()` 保留原生 GPU surface 到渲染线程，全程不调用 `av_hwframe_transfer_data()`
-- Windows：D3D11 Video Processor 完成 GPU 色彩转换，`CopyResource` 隔离视频引擎输出，再经 WGL 共享到 OpenGL
+- Windows：在 GPU 将 NV12/P010 的 Y/UV 码值打包到 16-bit UNORM 纹理，经 WGL 共享到 OpenGL，再做 YUV 色彩转换
 - macOS：IOSurface-backed CVPixelBuffer 直接映射为 CGL 矩形纹理，并用双槽与 GPU fence 管理生命周期
 - 原生互操作初始化失败时，在 worker 启动前重建为软件解码器，避免 GPU→CPU→GPU 伪零拷贝
 - 按 `S` 可查看当前后端、实际设备、零拷贝状态和互操作路径

@@ -116,7 +116,6 @@ private:
 
     // ==================== 硬件加速 ====================
     AVBufferRef*  m_hwDeviceCtx;    ///< 硬件设备上下文，null = 软件解码
-    AVPixelFormat m_lastSwsFormat;  ///< 上次 sws_scale 的源格式，用于检测格式变化
 
     // ==================== 硬件降级 ====================
     /// 保存原始参数供降级重建使用，由 init() 填充，close() 释放

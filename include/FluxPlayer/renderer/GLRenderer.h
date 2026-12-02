@@ -5,8 +5,12 @@
 
 #pragma once
 
+#include "ColorInfo.h"
+#include "DisplayGeometry.h"
 #include "HardwareFrameInterop.h"
+#include "PictureSettings.h"
 #include "Shader.h"
+#include "VideoPipeline.h"
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -88,6 +92,15 @@ public:
     void setBrightness(float brightness);
     float brightness() const { return m_brightness; }
 
+    /**
+     * @brief 更新画面处理参数（比例模式、去色带强度、画质档位）
+     *
+     * 只在主线程调用；仅写 CPU 侧缓存，下一次渲染生效，不触碰任何 GL 对象。
+     * 与亮度一致，不修改解码帧，因此软件上传与硬件零拷贝路径都不会增加 CPU 拷贝。
+     */
+    void setPictureSettings(const PictureSettings& settings);
+    const PictureSettings& pictureSettings() const { return m_picture; }
+
     /** @brief 销毁渲染器，释放所有 OpenGL 资源（VAO/VBO/纹理） */
     void destroy();
 
@@ -98,6 +111,14 @@ public:
      * CPU plane 上传。硬件帧互操作失败时返回 false，绝不偷偷执行 GPU->CPU 下载。
      */
     bool renderFrame(const AVFrame* frame, int colorSpace = 0, int fullRange = 0);
+
+    /**
+     * @brief 渲染一个完整 AVFrame，并携带完整色彩描述
+     *
+     * 与上面重载的区别：色彩描述包含传递函数（PQ/HLG）与原色，决定是否走 HDR
+     * 色调映射与色域映射。上面那个重载只描述矩阵与量化范围，等价于「SDR」。
+     */
+    bool renderFrame(const AVFrame* frame, const ColorInfo& colorInfo);
 
     /**
      * @brief 渲染一帧视频数据（支持 YUV420P 和 NV12 两种格式）
@@ -115,6 +136,11 @@ public:
                      int yPitch, int uPitch, int vPitch,
                      bool isNV12 = false,
                      int colorSpace = 0, int fullRange = 0);
+
+    /// 同上，但接受完整色彩描述
+    void renderFrame(uint8_t* yData, uint8_t* uData, uint8_t* vData,
+                     int yPitch, int uPitch, int vPitch,
+                     bool isNV12, const ColorInfo& colorInfo);
 
     /**
      * @brief 设置 NV12 渲染是否使用 UV 解交错模式
@@ -187,6 +213,35 @@ private:
     void setupQuad();
 
     /**
+     * @brief 一帧合成的上下文快照（离屏或直出）
+     *
+     * fbWidth/fbHeight 在 beginComposite() 内部读取一次并保存：进入离屏 pass 后
+     * 视口会被改成源尺寸，之后再也无法从 GL 状态反查帧缓冲大小。
+     */
+    struct CompositeScope {
+        bool offscreen = false;
+        int srcWidth = 0;
+        int srcHeight = 0;
+        int fbWidth = 0;
+        int fbHeight = 0;
+    };
+
+    /**
+     * @brief 开始一帧合成：按需绑定离屏靶面，否则按比例设置直出视口
+     * @param srcWidth,srcHeight 本帧源画面尺寸（视频帧、封面图或静态图的尺寸）
+     * @param transform 截图动画；nullptr 表示正常播放
+     *
+     * 返回后调用方把源画面画进「当前绑定目标」即可，由 endComposite() 负责呈现。
+     */
+    CompositeScope beginComposite(int srcWidth, int srcHeight,
+                                  const FrameTransform* transform);
+
+    /**
+     * @brief 结束一帧合成：离屏时呈现并按几何缩放，直出时恢复视口
+     */
+    void endComposite(const CompositeScope& scope, const FrameTransform* transform);
+
+    /**
      * @brief 将 YUV 数据上传到 GPU 纹理，处理 pitch 与宽度不一致的对齐问题
      * @param yData, uData, vData YUV 三平面数据指针
      * @param yPitch, uPitch, vPitch 各平面的行跨度
@@ -210,12 +265,32 @@ private:
 
     /** @brief 绘制 beginFrame() 返回的原生 GPU 纹理，不接触 CPU 像素 */
     void drawHardwareBinding(const HardwareTextureBinding& binding,
-                             int colorSpace,
-                             int fullRange);
+                             const ColorInfo& colorInfo);
+
+    /**
+     * @brief 写入 Resolve 阶段的色彩 uniform
+     *
+     * 把「矩阵系数 / 量化范围 / 传递函数 / 色域 / 色调映射」一次性铺到着色器。
+     * 集中在这里的原因：三处绘制路径（软件帧、硬件帧、缓存重绘）共用同一套
+     * uniform，任何一处漏设都会表现为「某种来源的片子颜色不对」。
+     */
+    void applyResolveUniforms(Shader& shader, const ColorInfo& colorInfo) const;
+    void applyGradeUniforms(Shader& shader) const;
 
     std::unique_ptr<Shader> m_shader;   ///< YUV→RGB 转换着色器程序
     std::unique_ptr<Shader> m_hardwareYuvShader; ///< macOS 矩形 NV12 纹理着色器
     std::unique_ptr<HardwareFrameInterop> m_hardwareInterop; ///< 平台原生 GPU 互操作
+    /// 离屏合成与呈现管线；初始化失败时为 nullptr，渲染退回单 pass 直出
+    std::unique_ptr<VideoPipeline> m_pipeline;
+    /// 画面处理参数；只读缓存，由 Player 注入
+    PictureSettings m_picture;
+    /// 渲染帧计数，用于让去色带抖动在时间上错位
+    unsigned m_frameIndex = 0;
+    /// 静态封面图尺寸：纯音频模式下比例模式要按图片尺寸计算，而非视频尺寸
+    int m_staticImageWidth = 0;
+    int m_staticImageHeight = 0;
+    /// 上一次已记录的显示矩形，用于几何变化时打印一次日志（黑边问题靠它定位）
+    DisplayRect m_lastLoggedRect;
 
     unsigned int m_VAO;       ///< 全屏四边形的顶点数组对象
     unsigned int m_VBO;       ///< 全屏四边形的顶点缓冲对象
@@ -237,10 +312,8 @@ private:
     /// 上一次渲染使用的着色器模式（true = NV12 GL_RG8, false = YUV420P/NV12 解交错）
     bool m_lastIsNV12Shader = false;
 
-    /// 上一次渲染的色彩空间（用于 renderCachedFrame 复用）
-    int m_lastColorSpace = 0;
-    /// 上一次渲染的量化范围（用于 renderCachedFrame 复用）
-    int m_lastFullRange = 0;
+    /// 上一次渲染的完整色彩描述（用于 renderCachedFrame 复用）
+    ColorInfo m_lastColorInfo;
 
     /// 上一次画面来自硬件互操作纹理，缓存重绘时必须重新取得跨 API 访问权
     bool m_lastFrameWasHardware = false;

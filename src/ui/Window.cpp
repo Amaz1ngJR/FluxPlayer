@@ -14,6 +14,7 @@
 #include <glad/glad.h>
 #include <GLFW/glfw3.h>
 #include <algorithm>
+#include <numeric>
 #include <utility>
 
 namespace FluxPlayer {
@@ -159,6 +160,8 @@ void Window::destroy() {
         LOG_DEBUG("Destroying GLFW window");
         glfwDestroyWindow(m_window);
         m_window = nullptr;
+        m_aspectNumerator = 0;
+        m_aspectDenominator = 0;
     }
     // 注意: glfwTerminate() 已移至 main() 统一调用，
     // 避免 HomeScreen 销毁窗口后 Player 无法创建新窗口
@@ -184,6 +187,30 @@ void Window::setKeyCallback(KeyCallback callback) {
 
 void Window::setResizeCallback(ResizeCallback callback) {
     m_resizeCallback = callback;
+}
+
+void Window::setAspectConstraint(int numerator, int denominator) {
+    if (numerator <= 0 || denominator <= 0) {
+        clearAspectConstraint();
+        return;
+    }
+    if (!m_window) return;
+
+    const int divisor = std::gcd(numerator, denominator);
+    numerator /= divisor;
+    denominator /= divisor;
+    if (numerator == m_aspectNumerator && denominator == m_aspectDenominator) return;
+
+    m_aspectNumerator = numerator;
+    m_aspectDenominator = denominator;
+    glfwSetWindowAspectRatio(m_window, numerator, denominator);
+}
+
+void Window::clearAspectConstraint() {
+    if (m_aspectNumerator == 0) return;
+    m_aspectNumerator = 0;
+    m_aspectDenominator = 0;
+    if (m_window) glfwSetWindowAspectRatio(m_window, GLFW_DONT_CARE, GLFW_DONT_CARE);
 }
 
 /**

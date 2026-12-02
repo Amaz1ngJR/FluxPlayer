@@ -105,8 +105,8 @@ bool GLRenderer::init(int videoWidth, int videoHeight) {
     m_shader->setInt("texU", 1);  // U 平面绑定到纹理单元 1（NV12 模式下为 UV 纹理）
     m_shader->setInt("texV", 2);  // V 平面绑定到纹理单元 2
     m_shader->setInt("isNV12", 0);  // 默认 YUV420P 模式
-    m_shader->setInt("colorSpace", 0);  // 默认 BT.601
-    m_shader->setInt("fullRange", 0);   // 默认 TV/limited range
+    // 色彩相关 uniform（矩阵 / 范围 / 传递函数 / 色域）由 applyResolveUniforms
+    // 在每次绘制前统一写入；这里不再设默认值，避免两处默认值不一致。
     m_shader->unuse();
     LOG_DEBUG("Shader uniforms set successfully");
 
@@ -167,6 +167,13 @@ bool GLRenderer::init(int videoWidth, int videoHeight) {
 
     glBindTexture(GL_TEXTURE_2D, 0);
 
+    // 离屏合成管线：失败不影响播放，内部会记录一次警告并退回单 pass 直出。
+    m_pipeline = std::make_unique<VideoPipeline>();
+    if (!m_pipeline->init(exeDir + "/shaders")) {
+        LOG_WARN("VideoPipeline init failed, rendering falls back to direct single pass");
+        m_pipeline.reset();
+    }
+
     LOG_INFO("GLRenderer initialized successfully");
     return true;
 }
@@ -183,22 +190,9 @@ bool GLRenderer::initHardwareInterop(AVHWDeviceType deviceType,
         return false;
     }
 
-    const std::string exeDir = getExeDir();
-    if (deviceType == AV_HWDEVICE_TYPE_D3D11VA) {
-        // D3D11 Video Processor 已经在 GPU 内完成 YUV->BGRA，OpenGL 只需
-        // 使用 RGBA 直通着色器采样共享纹理。
-        if (!m_rgbaShader) {
-            m_rgbaShader = std::make_unique<Shader>();
-            if (!m_rgbaShader->loadFromFile(exeDir + "/shaders/image.vert",
-                                             exeDir + "/shaders/image.frag")) {
-                LOG_ERROR("Failed to load D3D11 interop RGBA shader");
-                return false;
-            }
-            m_rgbaShader->use();
-            m_rgbaShader->setInt("texRGBA", 0);
-            m_rgbaShader->unuse();
-        }
-    } else if (deviceType == AV_HWDEVICE_TYPE_VIDEOTOOLBOX) {
+    // Windows 二维纹理沿用软件帧的 YUV Resolve 程序。
+    if (deviceType == AV_HWDEVICE_TYPE_VIDEOTOOLBOX) {
+        const std::string exeDir = getExeDir();
         // CGLTexImageIOSurface2D 导出的 plane 是 GL_TEXTURE_RECTANGLE，
         // 必须使用 sampler2DRect，不能套用普通 sampler2D 着色器。
         m_hardwareYuvShader = std::make_unique<Shader>();
@@ -223,6 +217,12 @@ bool GLRenderer::initHardwareInterop(AVHWDeviceType deviceType,
  */
 void GLRenderer::destroy() {
     LOG_DEBUG("Destroying GLRenderer resources");
+
+    // 管线持有 FBO / 纹理 / VAO，必须在普通纹理和上下文销毁前释放。
+    if (m_pipeline) {
+        m_pipeline->destroy();
+        m_pipeline.reset();
+    }
 
     // 平台互操作对象持有 WGL 注册对象、IOSurface AVFrame 引用和 GL fence，
     // 必须在普通纹理及当前 OpenGL 上下文销毁前先释放。
@@ -262,9 +262,77 @@ void GLRenderer::destroy() {
     LOG_DEBUG("GLRenderer resources destroyed");
 }
 
+namespace {
+
+/// 着色器里 trcKind 的取值，与 video.frag / video_rect.frag 的约定一致
+int trcKindValue(TransferFunc trc) {
+    switch (trc) {
+    case TransferFunc::Pq:  return 1;
+    case TransferFunc::Hlg: return 2;
+    case TransferFunc::Sdr:
+    default:                return 0;
+    }
+}
+
+const char* matrixName(ColorMatrix matrix) {
+    switch (matrix) {
+    case ColorMatrix::Bt601:  return "bt601";
+    case ColorMatrix::Bt709:  return "bt709";
+    case ColorMatrix::Bt2020: return "bt2020";
+    }
+    return "bt709";
+}
+
+const char* trcName(TransferFunc trc) {
+    switch (trc) {
+    case TransferFunc::Pq:  return "pq";
+    case TransferFunc::Hlg: return "hlg";
+    case TransferFunc::Sdr:
+    default:                return "sdr";
+    }
+}
+
+const char* primariesName(ColorPrimaries primaries) {
+    switch (primaries) {
+    case ColorPrimaries::Bt709:       return "bt709";
+    case ColorPrimaries::Bt2020:      return "bt2020";
+    case ColorPrimaries::DciP3:       return "p3";
+    case ColorPrimaries::Unspecified: return "unspecified";
+    }
+    return "bt709";
+}
+
+} // namespace
+
 bool GLRenderer::renderFrame(const AVFrame* frame, int colorSpace, int fullRange) {
+    // 旧接口只描述矩阵与量化范围，等价于「SDR + 分辨率启发式」。
+    // 走新接口可以让调用方少一次拆包/重组的往返。
+    ColorInfo info;
+    info.matrix = (colorSpace == 2) ? ColorMatrix::Bt2020
+                                    : (colorSpace == 1 ? ColorMatrix::Bt709 : ColorMatrix::Bt601);
+    info.fullRange = (fullRange != 0);
+    if (frame) {
+        info = resolveColorInfo(frame, nullptr, frame->width);
+    }
+    return renderFrame(frame, info);
+}
+
+bool GLRenderer::renderFrame(const AVFrame* frame, const ColorInfo& colorInfo) {
     if (!frame) {
         return false;
+    }
+
+    // 色彩描述变化时记一条：判断「这片子为什么发灰」时，先看这里的 trc/primaries
+    // 是不是解码器真正给出的值，而不是渲染器算错的。
+    if (colorInfo.trc != m_lastColorInfo.trc ||
+        colorInfo.primaries != m_lastColorInfo.primaries ||
+        colorInfo.matrix != m_lastColorInfo.matrix ||
+        colorInfo.fullRange != m_lastColorInfo.fullRange) {
+        LOG_INFO(std::string("Color: matrix=") + matrixName(colorInfo.matrix) +
+                 " trc=" + trcName(colorInfo.trc) +
+                 " primaries=" + primariesName(colorInfo.primaries) +
+                 " range=" + (colorInfo.fullRange ? "full" : "limited") +
+                 " peak=" + std::to_string(static_cast<int>(colorInfo.peakNits)) + "nits");
     }
 
     const auto format = static_cast<AVPixelFormat>(frame->format);
@@ -285,13 +353,14 @@ bool GLRenderer::renderFrame(const AVFrame* frame, int colorSpace, int fullRange
             return false;
         }
 
-        drawHardwareBinding(binding, colorSpace, fullRange);
+        const CompositeScope scope = beginComposite(m_videoWidth, m_videoHeight, nullptr);
+        drawHardwareBinding(binding, colorInfo);
+        endComposite(scope, nullptr);
         m_hardwareInterop->endFrame();
 
         m_hasValidTexture = true;
         m_lastFrameWasHardware = true;
-        m_lastColorSpace = colorSpace;
-        m_lastFullRange = fullRange;
+        m_lastColorInfo = colorInfo;
         return true;
     }
 
@@ -310,8 +379,7 @@ bool GLRenderer::renderFrame(const AVFrame* frame, int colorSpace, int fullRange
         frame->linesize[1],
         frame->linesize[2],
         isNV12,
-        colorSpace,
-        fullRange);
+        colorInfo);
     return true;
 }
 
@@ -328,6 +396,16 @@ bool GLRenderer::renderFrame(const AVFrame* frame, int colorSpace, int fullRange
 void GLRenderer::renderFrame(uint8_t* yData, uint8_t* uData, uint8_t* vData,
                               int yPitch, int uPitch, int vPitch,
                               bool isNV12, int colorSpace, int fullRange) {
+    ColorInfo info;
+    info.matrix = (colorSpace == 2) ? ColorMatrix::Bt2020
+                                    : (colorSpace == 1 ? ColorMatrix::Bt709 : ColorMatrix::Bt601);
+    info.fullRange = (fullRange != 0);
+    renderFrame(yData, uData, vData, yPitch, uPitch, vPitch, isNV12, info);
+}
+
+void GLRenderer::renderFrame(uint8_t* yData, uint8_t* uData, uint8_t* vData,
+                              int yPitch, int uPitch, int vPitch,
+                              bool isNV12, const ColorInfo& colorInfo) {
     // 步骤1：根据像素格式选择对应的纹理上传路径
     if (isNV12) {
         updateNV12Textures(yData, uData, yPitch, uPitch);
@@ -340,6 +418,8 @@ void GLRenderer::renderFrame(uint8_t* yData, uint8_t* uData, uint8_t* vData,
     // NV12 GL_RG8 模式下 UV 数据在 m_textureUV 中，需要 shader 区分采样方式
     bool useNV12Shader = isNV12 && !m_nv12Deinterleave && uPitch % 2 == 0;
 
+    const CompositeScope scope = beginComposite(m_videoWidth, m_videoHeight, nullptr);
+
     glActiveTexture(GL_TEXTURE0);  // 纹理单元 0：Y 平面（亮度）
     glBindTexture(GL_TEXTURE_2D, m_textureY);
     glActiveTexture(GL_TEXTURE1);  // 纹理单元 1：U 平面 或 NV12 UV 纹理
@@ -348,22 +428,21 @@ void GLRenderer::renderFrame(uint8_t* yData, uint8_t* uData, uint8_t* vData,
     glBindTexture(GL_TEXTURE_2D, m_textureV);
 
     // 步骤3：使用着色器程序并绘制全屏四边形
-    // 片段着色器对每个像素进行 YUV→RGB (BT.709) 转换
     m_shader->use();
     m_shader->setInt("isNV12", useNV12Shader ? 1 : 0);
-    m_shader->setInt("colorSpace", colorSpace);
-    m_shader->setInt("fullRange", fullRange);
+    applyResolveUniforms(*m_shader, colorInfo);
     m_shader->setFloat("brightness", m_brightness);
     glBindVertexArray(m_VAO);
     glDrawArrays(GL_TRIANGLES, 0, 6);  // 绘制 6 个顶点（2 个三角形）
     glBindVertexArray(0);
     m_shader->unuse();
 
+    endComposite(scope, nullptr);
+
     // 纹理数据已上传，标记 GPU 侧帧有效（暂停时可复用）
     m_hasValidTexture = true;
     m_lastIsNV12Shader = useNV12Shader;
-    m_lastColorSpace = colorSpace;
-    m_lastFullRange = fullRange;
+    m_lastColorInfo = colorInfo;
     m_lastFrameWasHardware = false;
 }
 
@@ -372,48 +451,126 @@ void GLRenderer::setBrightness(float brightness) {
     m_brightness = std::clamp(brightness, 0.25f, 2.0f);
 }
 
-void GLRenderer::drawHardwareBinding(const HardwareTextureBinding& binding,
-                                     int colorSpace,
-                                     int fullRange) {
-    if (binding.layout == HardwareTextureLayout::RGBA2D) {
-        glActiveTexture(GL_TEXTURE0);
-        glBindTexture(binding.textureTarget, binding.textureRGBA);
-        m_rgbaShader->use();
-        m_rgbaShader->setFloat("brightness", m_brightness);
-        glBindVertexArray(m_VAO);
-        glDrawArrays(GL_TRIANGLES, 0, 6);
-        glBindVertexArray(0);
-        m_rgbaShader->unuse();
-        glBindTexture(binding.textureTarget, 0);
-        return;
-    }
+void GLRenderer::setPictureSettings(const PictureSettings& settings) {
+    const bool gradeChanged =
+        settings.effectiveGrade() != m_picture.effectiveGrade() ||
+        settings.colorTemperature != m_picture.colorTemperature ||
+        settings.gamma != m_picture.gamma ||
+        settings.saturation != m_picture.saturation;
+    const bool hdrChanged = settings.effectiveHdrToneMap() != m_picture.effectiveHdrToneMap() ||
+                            settings.targetPeakNits != m_picture.targetPeakNits;
 
+    m_picture = settings;
+
+    // 只在真正变化时记一条：调参时能确认配置确实送达渲染器，
+    // 而不是对着没生效的滑块怀疑人生。
+    if (gradeChanged) {
+        LOG_INFO("Grade: temp=" + std::to_string(static_cast<int>(settings.colorTemperature)) +
+                 "K gamma=" + std::to_string(settings.gamma) +
+                 " saturation=" + std::to_string(settings.saturation) +
+                 (settings.effectiveGrade() ? "" : " (neutral, skipped)"));
+    }
+    if (hdrChanged) {
+        LOG_INFO(std::string("HDR tone mapping: ") +
+                 (settings.effectiveHdrToneMap() ? "on" : "off") +
+                 " peak=" + std::to_string(static_cast<int>(settings.targetPeakNits)) + "nits");
+    }
+}
+
+void GLRenderer::drawHardwareBinding(const HardwareTextureBinding& binding,
+                                     const ColorInfo& colorInfo) {
+    const bool packed = binding.layout == HardwareTextureLayout::PackedYuv2D;
+    Shader& shader = packed ? *m_shader : *m_hardwareYuvShader;
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(binding.textureTarget, binding.textureY);
     glActiveTexture(GL_TEXTURE1);
     glBindTexture(binding.textureTarget, binding.textureUV);
 
-    m_hardwareYuvShader->use();
-    m_hardwareYuvShader->setInt("colorSpace", colorSpace);
-    m_hardwareYuvShader->setInt("fullRange", fullRange);
-    m_hardwareYuvShader->setFloat("brightness", m_brightness);
-    m_hardwareYuvShader->setVec2(
-        "textureSizeY",
-        static_cast<float>(binding.width),
-        static_cast<float>(binding.height));
-    m_hardwareYuvShader->setVec2(
-        "textureSizeUV",
-        static_cast<float>(binding.uvWidth),
-        static_cast<float>(binding.uvHeight));
+    shader.use();
+    applyResolveUniforms(shader, colorInfo);
+    shader.setFloat("brightness", m_brightness);
+    const float uvWidth = static_cast<float>(binding.uvWidth);
+    const float uvHeight = static_cast<float>(binding.uvHeight);
+    if (packed) {
+        shader.setInt("isNV12", 1);
+        shader.setFloat("alpha", 1.0f);
+        shader.setVec2("packedUVSize", uvWidth, uvHeight);
+        shader.setVec2("chromaTexel", 1.0f / uvWidth, 1.0f / uvHeight);
+    } else {
+        shader.setVec2("textureSizeY", static_cast<float>(binding.width),
+                       static_cast<float>(binding.height));
+        shader.setVec2("textureSizeUV", uvWidth, uvHeight);
+    }
     glBindVertexArray(m_VAO);
     glDrawArrays(GL_TRIANGLES, 0, 6);
     glBindVertexArray(0);
-    m_hardwareYuvShader->unuse();
+    if (packed) shader.setVec2("packedUVSize", 0.0f, 0.0f);
+    shader.unuse();
 
     glActiveTexture(GL_TEXTURE1);
     glBindTexture(binding.textureTarget, 0);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(binding.textureTarget, 0);
+}
+
+void GLRenderer::applyResolveUniforms(Shader& shader, const ColorInfo& colorInfo) const {
+    float rows[9];
+    yuvMatrixRows(colorInfo.matrix, rows);
+    shader.setVec3("rowR", rows[0], rows[1], rows[2]);
+    shader.setVec3("rowG", rows[3], rows[4], rows[5]);
+    shader.setVec3("rowB", rows[6], rows[7], rows[8]);
+
+    // 量化范围常数与旧实现完全一致：16-235 / 16-240 的线性伸展。
+    constexpr float kLimitedYScale = 255.0f / 219.0f;
+    constexpr float kLimitedYBias  = -16.0f / 255.0f;
+    constexpr float kLimitedUvScale = 255.0f / 224.0f;
+    shader.setFloat("yScale", colorInfo.fullRange ? 1.0f : kLimitedYScale);
+    shader.setFloat("yBias", colorInfo.fullRange ? 0.0f : kLimitedYBias);
+    shader.setFloat("uvScale", colorInfo.fullRange ? 1.0f : kLimitedUvScale);
+
+    // HDR 只在开启映射时生效：preset=off 必须回到「PQ 当 SDR 直接截断」的旧行为。
+    const int trcKind = trcKindValue(colorInfo.trc);
+    const bool hdrEnabled = trcKind != 0 && m_picture.effectiveHdrToneMap();
+    shader.setInt("trcKind", hdrEnabled ? trcKind : 0);
+    shader.setFloat("targetPeakNits", m_picture.targetPeakNits);
+    shader.setFloat("outputGamma", 2.2f);
+
+    // BT.2020 → BT.709：只在线性光下做，且仅在源原色是 2020 时启用。
+    // 系数是标准原色三角形的线性变换，不做感知压缩（超色域分量靠 clamp 兜底）。
+    const bool gamut = hdrEnabled && colorInfo.needsGamutMap();
+    shader.setInt("gamutMap", gamut ? 1 : 0);
+    shader.setVec3("gamutR", 1.6605f, -0.5876f, -0.0728f);
+    shader.setVec3("gamutG", -0.1246f, 1.1329f, -0.0083f);
+    shader.setVec3("gamutB", -0.0182f, -0.1006f, 1.1187f);
+
+    shader.setInt("chromaSharp", m_picture.effectiveChromaSharp() ? 1 : 0);
+
+    applyGradeUniforms(shader);
+
+    // 4:2:0 色度平面是亮度的一半（奇数尺寸向上取整），步长按色度尺寸算。
+    const int chromaWidth = std::max(1, (m_videoWidth + 1) / 2);
+    const int chromaHeight = std::max(1, (m_videoHeight + 1) / 2);
+    shader.setVec2("chromaTexel", 1.0f / static_cast<float>(chromaWidth),
+                   1.0f / static_cast<float>(chromaHeight));
+}
+
+void GLRenderer::applyGradeUniforms(Shader& shader) const {
+    // Grade：三项都是恒等时整段跳过，避免为一次恒等 pow 付全屏代价。
+    const bool grade = m_picture.effectiveGrade();
+    shader.setInt("gradeEnabled", grade ? 1 : 0);
+    if (grade) {
+        float gains[3];
+        temperatureGains(m_picture.colorTemperature, gains);
+        shader.setVec3("tempGain", gains[0], gains[1], gains[2]);
+        // 源已按 2.2 编码，改 gamma 等价于「先解码再按目标曲线编码」，
+        // 指数直接合成为 2.2/目标值；2.2 时指数为 1，画面不变。
+        shader.setFloat("gammaExponent", 2.2f / std::max(m_picture.gamma, 0.1f));
+        shader.setFloat("saturation", m_picture.saturation);
+    } else {
+        shader.setVec3("tempGain", 1.0f, 1.0f, 1.0f);
+        shader.setFloat("gammaExponent", 1.0f);
+        shader.setFloat("saturation", 1.0f);
+    }
 }
 
 /**
@@ -427,7 +584,9 @@ void GLRenderer::renderCachedFrame() {
     if (m_lastFrameWasHardware && m_hardwareInterop) {
         HardwareTextureBinding binding;
         if (m_hardwareInterop->beginCachedFrame(binding)) {
-            drawHardwareBinding(binding, m_lastColorSpace, m_lastFullRange);
+            const CompositeScope scope = beginComposite(m_videoWidth, m_videoHeight, nullptr);
+            drawHardwareBinding(binding, m_lastColorInfo);
+            endComposite(scope, nullptr);
             m_hardwareInterop->endFrame();
         }
         return;
@@ -435,6 +594,8 @@ void GLRenderer::renderCachedFrame() {
 
     // 纯音频模式：使用 RGBA 直通着色器渲染封面图
     if (m_staticImageUploaded && m_rgbaShader) {
+        const CompositeScope scope =
+            beginComposite(m_staticImageWidth, m_staticImageHeight, nullptr);
         glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D, m_textureRGBA);
         m_rgbaShader->use();
@@ -443,8 +604,11 @@ void GLRenderer::renderCachedFrame() {
         glDrawArrays(GL_TRIANGLES, 0, 6);
         glBindVertexArray(0);
         m_rgbaShader->unuse();
+        endComposite(scope, nullptr);
         return;
     }
+
+    const CompositeScope scope = beginComposite(m_videoWidth, m_videoHeight, nullptr);
 
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, m_textureY);
@@ -455,72 +619,60 @@ void GLRenderer::renderCachedFrame() {
 
     m_shader->use();
     m_shader->setInt("isNV12", m_lastIsNV12Shader ? 1 : 0);
-    m_shader->setInt("colorSpace", m_lastColorSpace);
-    m_shader->setInt("fullRange", m_lastFullRange);
+    applyResolveUniforms(*m_shader, m_lastColorInfo);
     m_shader->setFloat("brightness", m_brightness);
     m_shader->setFloat("alpha", 1.0f);  // 正常渲染：完全不透明
     glBindVertexArray(m_VAO);
     glDrawArrays(GL_TRIANGLES, 0, 6);
     glBindVertexArray(0);
     m_shader->unuse();
+
+    endComposite(scope, nullptr);
 }
 
 void GLRenderer::renderCachedFrameWithTransform(float scale, float offsetX, float offsetY, float alpha) {
     if (!m_hasValidTexture) return;
 
-    // 保存当前 OpenGL 状态
-    GLint oldViewport[4];
-    glGetIntegerv(GL_VIEWPORT, oldViewport);
-
-    int windowWidth = oldViewport[2];
-    int windowHeight = oldViewport[3];
-
-    // 启用混合模式以支持 alpha 透明度
-    glEnable(GL_BLEND);
-    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-
-    // 计算缩放后的尺寸
-    int scaledWidth = static_cast<int>(windowWidth * scale);
-    int scaledHeight = static_cast<int>(windowHeight * scale);
-
-    // 计算偏移后的位置
-    int xPos = static_cast<int>(offsetX * (windowWidth - scaledWidth));
-    int yPos = static_cast<int>(offsetY * (windowHeight - scaledHeight));
-
-    // 设置视口为缩放后的区域
-    glViewport(xPos, yPos, scaledWidth, scaledHeight);
+    // 截图动画交给合成出口统一处理：几何、裁切、抖动都在同一处，
+    // 不再直接改视口（改视口会让离屏 pass 的分辨率假设和抖动坐标一起错位）。
+    FrameTransform transform;
+    transform.scale = scale;
+    transform.offsetX = offsetX;
+    transform.offsetY = offsetY;
+    transform.alpha = alpha;
 
     // 硬件加速渲染
     if (m_lastFrameWasHardware && m_hardwareInterop) {
         HardwareTextureBinding binding;
         if (m_hardwareInterop->beginCachedFrame(binding)) {
-            drawHardwareBinding(binding, m_lastColorSpace, m_lastFullRange);
+            const CompositeScope scope = beginComposite(m_videoWidth, m_videoHeight, &transform);
+            drawHardwareBinding(binding, m_lastColorInfo);
+            endComposite(scope, &transform);
             m_hardwareInterop->endFrame();
         }
-        // 恢复视口并返回
-        glViewport(oldViewport[0], oldViewport[1], oldViewport[2], oldViewport[3]);
-        glDisable(GL_BLEND);
         return;
     }
 
     // 纯音频模式：使用 RGBA 直通着色器渲染封面图
     if (m_staticImageUploaded && m_rgbaShader) {
+        const CompositeScope scope =
+            beginComposite(m_staticImageWidth, m_staticImageHeight, &transform);
         glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D, m_textureRGBA);
         m_rgbaShader->use();
         m_rgbaShader->setFloat("brightness", m_brightness);
-        m_rgbaShader->setFloat("alpha", alpha);  // 设置透明度
+        m_rgbaShader->setFloat("alpha", transform.alpha);
         glBindVertexArray(m_VAO);
         glDrawArrays(GL_TRIANGLES, 0, 6);
         glBindVertexArray(0);
         m_rgbaShader->unuse();
-        // 恢复视口
-        glViewport(oldViewport[0], oldViewport[1], oldViewport[2], oldViewport[3]);
-        glDisable(GL_BLEND);
+        endComposite(scope, &transform);
         return;
     }
 
     // YUV 渲染
+    const CompositeScope scope = beginComposite(m_videoWidth, m_videoHeight, &transform);
+
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, m_textureY);
     glActiveTexture(GL_TEXTURE1);
@@ -530,18 +682,15 @@ void GLRenderer::renderCachedFrameWithTransform(float scale, float offsetX, floa
 
     m_shader->use();
     m_shader->setInt("isNV12", m_lastIsNV12Shader ? 1 : 0);
-    m_shader->setInt("colorSpace", m_lastColorSpace);
-    m_shader->setInt("fullRange", m_lastFullRange);
+    applyResolveUniforms(*m_shader, m_lastColorInfo);
     m_shader->setFloat("brightness", m_brightness);
-    m_shader->setFloat("alpha", alpha);  // 设置透明度
+    m_shader->setFloat("alpha", transform.alpha);
     glBindVertexArray(m_VAO);
     glDrawArrays(GL_TRIANGLES, 0, 6);
     glBindVertexArray(0);
     m_shader->unuse();
 
-    // 恢复原始视口
-    glViewport(oldViewport[0], oldViewport[1], oldViewport[2], oldViewport[3]);
-    glDisable(GL_BLEND);
+    endComposite(scope, &transform);
 }
 
 /**
@@ -581,10 +730,13 @@ void GLRenderer::renderStaticImage(const uint8_t* rgbaData, int width, int heigh
         m_staticImageUploaded = true;
         m_hasValidTexture = true;
         m_lastFrameWasHardware = false;
+        m_staticImageWidth = width;
+        m_staticImageHeight = height;
         LOG_INFO("Static RGBA image uploaded: " + std::to_string(width) + "x" + std::to_string(height));
     }
 
     // 渲染（首次或后续调用均执行）
+    const CompositeScope scope = beginComposite(width, height, nullptr);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, m_textureRGBA);
     m_rgbaShader->use();
@@ -593,6 +745,97 @@ void GLRenderer::renderStaticImage(const uint8_t* rgbaData, int width, int heigh
     glDrawArrays(GL_TRIANGLES, 0, 6);
     glBindVertexArray(0);
     m_rgbaShader->unuse();
+    endComposite(scope, nullptr);
+}
+
+GLRenderer::CompositeScope GLRenderer::beginComposite(int srcWidth, int srcHeight,
+                                                     const FrameTransform* transform) {
+    CompositeScope scope;
+    scope.srcWidth = srcWidth;
+    scope.srcHeight = srcHeight;
+
+    // 帧缓冲尺寸必须在进入离屏 pass 之前抓取：beginSource() 会把视口改成源尺寸，
+    // 之后再也无法从 GL 状态反查帧缓冲大小。
+    //
+    // 这里读取 GL_VIEWPORT 依赖「进入渲染器时视口等于整帧缓冲」这一不变量：
+    // Window 的 framebuffer size 回调与 ImGui OpenGL3 后端都会把它设成帧缓冲尺寸。
+    // 若将来引入局部视口绘制（分屏、画中画），必须改为显式传入帧缓冲尺寸。
+    GLint viewport[4] = {0, 0, 0, 0};
+    glGetIntegerv(GL_VIEWPORT, viewport);
+    scope.fbWidth = viewport[2] > 0 ? viewport[2] : srcWidth;
+    scope.fbHeight = viewport[3] > 0 ? viewport[3] : srcHeight;
+
+    if (m_pipeline && m_pipeline->ready() && srcWidth > 0 && srcHeight > 0) {
+        scope.offscreen = m_pipeline->beginSource(srcWidth, srcHeight);
+    }
+
+    if (scope.offscreen) {
+        return scope;
+    }
+
+    // 直出回退：视口只能缩放、不能裁切画面内容，因此 Fill 在此退化为 Fit。
+    const ViewportMode mode = m_picture.aspectMode == ViewportMode::Fill
+                                  ? ViewportMode::Fit
+                                  : m_picture.aspectMode;
+    DisplayGeometry geometry = computeDisplayGeometry(mode, srcWidth, srcHeight,
+                                                      scope.fbWidth, scope.fbHeight);
+    if (transform) {
+        geometry.rect = applyFrameTransform(geometry.rect, transform->scale,
+                                            transform->offsetX, transform->offsetY,
+                                            scope.fbWidth, scope.fbHeight);
+    }
+    if (geometry.rect.w <= 0 || geometry.rect.h <= 0) {
+        glViewport(0, 0, scope.fbWidth, scope.fbHeight);
+        return scope;
+    }
+
+    // 半透明只在截图动画期间需要；正常播放关闭混合，省一次读改写。
+    if (transform && transform->alpha < 1.0f) {
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    }
+    glViewport(geometry.rect.x, geometry.rect.y, geometry.rect.w, geometry.rect.h);
+    return scope;
+}
+
+void GLRenderer::endComposite(const CompositeScope& scope, const FrameTransform* transform) {
+    if (scope.offscreen) {
+        PresentParams params;
+        params.geometry = computeDisplayGeometry(m_picture.aspectMode, scope.srcWidth,
+                                                scope.srcHeight, scope.fbWidth,
+                                                scope.fbHeight);
+        // 几何变化时记一条：出现黑边时先看这行，能直接区分「比例模式算出的矩形」
+        // 与「源/帧缓冲尺寸」哪个不对，不必靠截图猜。
+        const DisplayRect& rect = params.geometry.rect;
+        if (rect.x != m_lastLoggedRect.x || rect.y != m_lastLoggedRect.y ||
+            rect.w != m_lastLoggedRect.w || rect.h != m_lastLoggedRect.h) {
+            LOG_INFO(std::string("Display geometry: mode=") +
+                     (m_picture.aspectMode == ViewportMode::Fill ? "fill" :
+                      m_picture.aspectMode == ViewportMode::Stretch ? "stretch" :
+                      m_picture.aspectMode == ViewportMode::Pixel ? "pixel" : "fit") +
+                     " src=" + std::to_string(scope.srcWidth) + "x" + std::to_string(scope.srcHeight) +
+                     " fb=" + std::to_string(scope.fbWidth) + "x" + std::to_string(scope.fbHeight) +
+                     " rect=" + std::to_string(rect.x) + "," + std::to_string(rect.y) + " " +
+                     std::to_string(rect.w) + "x" + std::to_string(rect.h));
+            m_lastLoggedRect = rect;
+        }
+        if (transform) {
+            params.transform = *transform;
+        }
+        // 缩放按未变换的显示矩形计算：截图动画的缩放在呈现视口里完成，
+        // 若参与这里的重采样会为了动画多算一遍高质量滤波，得不偿失。
+        m_pipeline->scaleTo(rect.w, rect.h, m_picture.effectiveScaler());
+        // preset=Off 时 effectiveDither() 返回 0：这一步是「关掉画质增强后画面
+        // 与 v0.9.8 逐像素一致」的前提。
+        params.dither = m_picture.effectiveDither();
+        params.frameIndex = m_frameIndex++;
+        m_pipeline->present(params, scope.fbWidth, scope.fbHeight);
+        return;
+    }
+
+    // 直出路径已经画完，只需恢复整帧缓冲视口供后续 ImGui 绘制使用。
+    glDisable(GL_BLEND);
+    glViewport(0, 0, scope.fbWidth, scope.fbHeight);
 }
 
 void GLRenderer::clear(float r, float g, float b, float a) {

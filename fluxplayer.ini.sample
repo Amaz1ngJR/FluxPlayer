@@ -130,3 +130,47 @@ httpProxy=http://127.0.0.1:7890
 # 取值：完整代理 URL
 # 默认：socks5://127.0.0.1:7890
 socksProxy=socks5://127.0.0.1:7890
+
+[Picture]
+# 说明：画质档位；off 退回单 pass 直出，画面与旧版本逐像素一致
+# 取值：off / standard / high / custom
+# 默认：standard
+picturePreset=standard
+# 说明：视频显示比例模式
+# 取值：fit（等比留黑边）/ fill（等比裁切）/ stretch（拉伸）/ pixel（整数倍 1:1）
+# 默认：fit
+# 变更说明：v0.9.8 及之前等效 stretch；升级后默认 fit（几何正确），
+#           需要旧的拉伸观感请改为 stretch
+aspectMode=fit
+# 说明：缩放滤波（仅在显示尺寸与视频尺寸不一致时生效）
+# 取值：bilinear（驱动双线性）/ bicubic / lanczos3
+# 默认：lanczos3
+pictureScaler=lanczos3
+# 说明：拖动窗口时是否锁定视频宽高比（全屏与最大化时不生效）
+# 取值：true / false
+# 默认：true
+lockAspectOnResize=true
+# 说明：HDR（PQ / HLG）片源是否做色调映射；关闭则按 SDR 直接截断（旧行为）
+# 取值：true / false
+# 默认：true
+hdrToneMap=true
+# 说明：HDR 映射后保留的峰值亮度，越大越亮但高光更容易压平
+# 取值：80 ~ 400（nits）
+# 默认：200
+targetPeakNits=200
+# 说明：色温偏移，6500 为不改变画面
+# 取值：4000 ~ 10000（K）
+# 默认：6500
+colorTemperature=6500
+# 说明：输出 gamma，2.2 为不改变画面
+# 取值：1.8 ~ 2.8
+# 默认：2.2
+pictureGamma=2.2
+# 说明：饱和度倍率，1.0 为不改变画面
+# 取值：0.0 ~ 2.0
+# 默认：1.0
+pictureSaturation=1.0
+# 说明：去色带抖动强度，按 LSB 计；0 关闭
+# 取值：0.0 ~ 2.0
+# 默认：1.0
+pictureDither=1.0

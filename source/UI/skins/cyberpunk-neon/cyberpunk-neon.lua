@@ -1223,8 +1223,8 @@ skin.surfaces.settings.render = function()
     -- 四页导航（与 main 的 SettingsPage 枚举一一对应）
     -- 五页。旧版把播放/字幕/网络都塞进 GENERAL，内容高 772px 超出视口 444px，
     -- 代理被挤到滚动区里看不见；这里按主题拆开，每页都能一屏放下。
-    local pages={ "general","playback","subtitle","proxy","capture","panels","logging","appearance" }
-    local pageLabels={ general="GENERAL", playback="PLAYBACK", subtitle="SUBTITLE",
+    local pages={ "general","playback","picture","subtitle","proxy","capture","panels","logging","appearance" }
+    local pageLabels={ general="GENERAL", playback="PLAYBACK", picture="PICTURE", subtitle="SUBTITLE",
                        proxy="PROXY", capture="CAPTURE", panels="PANELS",
                        logging="LOGGING", appearance="APPEARANCE" }
 
@@ -1232,6 +1232,7 @@ skin.surfaces.settings.render = function()
     local pageSummary={
         general="Startup window geometry and control visibility.",
         playback="Playback behaviour, audio level and hardware decoding.",
+        picture="Aspect ratio, deband dither and the quality preset.",
         subtitle="Subtitle decoding, font scale and custom font path.",
         proxy="Network proxy used when opening streaming sources.",
         capture="Recording directory and screenshot options.",
@@ -1451,10 +1452,17 @@ skin.surfaces.settings.render = function()
                 end
             else
                 -- 标签与控件同一行，垂直居中对齐
-                c.text(label,contentX,y+22,labelW-12,12,"textPrimary")
+                -- 动作类设置的标签直接做按钮文字，避免「标题 + 同名按钮」重复
+                if row.type~="action" then
+                    c.text(label,contentX,y+22,labelW-12,12,"textPrimary")
+                end
                 local ctrlY=y+8
 
-                if row.type=="option" then
+                if row.type=="action" then
+                    -- 动作类：点击后发 configChanged，value 固定为 "1"，具体行为由 C++ 按 key 决定
+                    c.button(label,"configChanged",ctrlX,ctrlY,math.min(ctrlW,240),28,
+                             "textPrimary",{key=row.key,value="1"},0.06,11)
+                elseif row.type=="option" then
                     c.add("combo",ctrlX,ctrlY,ctrlW,28,{
                         id=row.key,action="configChanged",value=row.value,
                         options=optionsFromRow(row),

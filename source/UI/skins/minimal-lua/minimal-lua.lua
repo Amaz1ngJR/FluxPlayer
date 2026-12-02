@@ -563,7 +563,7 @@ local function render_settings()
     local panelH = math.min(640, height * 0.88)
     local px, py = (width - panelW) / 2, (height - panelH) / 2
 
-    local groupNames = { "playback", "subtitle", "capture", "proxy", "logging", "appearance" }
+    local groupNames = { "playback", "picture", "subtitle", "capture", "proxy", "logging", "appearance" }
     local current = state.get("settingsGroup") or "playback"
     local known = false
     for _, name in ipairs(groupNames) do if name == current then known = true end end
@@ -660,11 +660,18 @@ local function render_settings()
                 end
             else
                 -- 标签独占一行，控件下一行
-                children[#children + 1] = ui.text { content = row.label or row.key, color = "textPrimary",
-                    size = 12, baseline = 12, x = px + 24, y = y + 4,
-                    width = panelW - 48, height = 18, absolute = true }
+                -- 动作类设置的标签直接做按钮文字，避免「标题 + 同名按钮」重复
+                if row.type ~= "action" then
+                    children[#children + 1] = ui.text { content = row.label or row.key, color = "textPrimary",
+                        size = 12, baseline = 12, x = px + 24, y = y + 4,
+                        width = panelW - 48, height = 18, absolute = true }
+                end
                 local ctrlY = y + 22
-                if row.type == "option" then
+                if row.type == "action" then
+                    children[#children + 1] = ui.button { text = row.label or row.key, action = "configChanged",
+                        payload = { key = row.key, value = "1" }, theme = "secondary",
+                        x = px + 24, y = ctrlY, width = math.min(controlW, 240), height = 30, absolute = true }
+                elseif row.type == "option" then
                     children[#children + 1] = ui.combo { id = row.key, action = "configChanged",
                         value = row.value, options = optionsFromRow(row),
                         x = px + 24, y = ctrlY, width = controlW, height = 30, absolute = true }
