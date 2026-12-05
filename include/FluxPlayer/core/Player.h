@@ -449,7 +449,7 @@ private:
      * 公开方法（seek/pause/...）投递命令，控制线程的命令 execute()
      * 调用这些 *Internal() 方法落地，不再反向调用公开入口。
      */
-    void seekInternal(double seconds);
+    void seekInternal(double seconds, int64_t requestNs = 0);
     void pauseInternal();
     void resumeInternal();
     void stopInternal();
@@ -518,7 +518,8 @@ private:
      * 处理预缓冲等待、seek 期间暂停渲染、PTS 同步、帧格式判断等
      * @param lastFrameTime 上一帧的 PTS，用于时钟更新
      */
-    void renderVideoFrame(double& lastFrameTime);
+    // -1: no new frame; 0: normal video; positive: start of the seek being presented.
+    int64_t renderVideoFrame(double& lastFrameTime);
 
     /**
      * run() 辅助函数：每秒打印一次播放状态
@@ -585,6 +586,8 @@ private:
     std::atomic<bool> userStopped_{false}; ///< 用户主动 Stop，循环播放不重启
     std::atomic<bool> decodingFinished_;  ///< demux 线程已读完所有数据（解码线程可能仍在 drain，队列可能仍有剩余帧）
     std::atomic<double> lastRenderedPTS_;  // 最后实际渲染的帧的 PTS
+    std::atomic<int64_t> seekFirstFrameStartNs_{0}; // 非零：本次 Seek 尚未提交第一张新画面
+    int64_t firstVideoFrameStartNs_ = 0; // 从 open 到首次视频画面交换缓冲区
 
     // 媒体信息
     std::string filePath_;

@@ -75,8 +75,9 @@ private:
  */
 struct SeekCommand : PlayerCommand {
     double targetSec;
+    int64_t requestNs;
 
-    explicit SeekCommand(double target) : targetSec(target) {}
+    SeekCommand(double target, int64_t startNs) : targetSec(target), requestNs(startNs) {}
     void execute(Player& player) override;
 };
 

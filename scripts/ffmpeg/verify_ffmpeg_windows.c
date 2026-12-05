@@ -128,7 +128,14 @@ int main(int argc, char **argv)
 #endif
     fprintf(stderr, "avformat=%u avcodec=%u avutil=%s\n", avformat_version(),
             avcodec_version(), av_version_info());
-    if (argc == 2 && !strcmp(argv[1], "--contracts")) return contracts();
+    if (argc == 2 && !strcmp(argv[1], "--contracts")) {
+        const AVInputFormat *mov = av_find_input_format("mov");
+        if (!mov || !mov->extensions || !av_match_ext("recording.fmp4", mov->extensions)) {
+            fprintf(stderr, "FAIL: MOV demuxer does not accept .fmp4\n");
+            return 1;
+        }
+        return contracts();
+    }
     if (argc == 2 && !strcmp(argv[1], "--capabilities")) {
         void *state = NULL;
         const AVInputFormat *input;

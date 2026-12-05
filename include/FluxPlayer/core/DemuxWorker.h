@@ -107,7 +107,6 @@ private:
     };
     SeekRequest seekRequest_;
     std::atomic<uint64_t> seekGeneration_{0}; ///< 每次 postSeek 递增，用于抢占正在重启的旧目标
-    std::atomic<int64_t> lastSeekPostNs_{0};  ///< 最近一次 seek 投递时刻，用于 DASH 静默期合并
     std::mutex seekMutex_;
 
     // ===== 依赖 =====

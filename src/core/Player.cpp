@@ -324,6 +324,7 @@ bool Player::prepareOpenInput(const std::string& path, std::string& error) {
 }
 
 bool Player::open(const std::string& filePath) {
+    const auto openStarted = steadyNowNs();
     LOG_INFO("Opening file: " + filePath);
 
     if (stateManager_->current() != PlayerState::IDLE && stateManager_->current() != PlayerState::STOPPED) {
@@ -333,6 +334,7 @@ bool Player::open(const std::string& filePath) {
 
     // 上一次会话的 Worker 必须已回收；新 open 才能解除稳定停止标志。
     shouldQuit_.store(false);
+    firstVideoFrameStartNs_ = openStarted;
 
     // 原始网页用于会话刷新；下载直接复用当前选中的媒体地址。
     // 只有通过状态校验后才发布，避免一次失败的重复 open 覆盖正在播放媒体的来源。
@@ -756,7 +758,7 @@ bool Player::seek(double seconds) {
         return false;
     }
 
-    commandQueue_->post(std::make_unique<SeekCommand>(seconds));
+    commandQueue_->post(std::make_unique<SeekCommand>(seconds, steadyNowNs()));
     return true;
 }
 
@@ -831,13 +833,14 @@ void Player::run() {
             }
             lastRenderTime = currentTime;
 
+            int64_t frameSeekStartNs = -1;
             // 纯音频模式渲染静态封面，视频模式从队列取帧渲染
             if (audioOnly_) {
                 renderer_->clear(0.0f, 0.0f, 0.0f, 1.0f);
                 if (renderer_->hasValidTexture()) renderer_->renderCachedFrame();
             } else {
                 // 正常渲染视频帧（背景持续播放）
-                renderVideoFrame(lastFrameTime);
+                frameSeekStartNs = renderVideoFrame(lastFrameTime);
 
                 // 截图效果激活时，在视频之上叠加截图动画
                 // 注意：由于单纹理限制，叠加的实际是"上一帧"，但视觉差异可忽略
@@ -865,6 +868,19 @@ void Player::run() {
 
             // 交换缓冲区并处理事件
             window_->swapBuffers();
+            if (frameSeekStartNs >= 0 && (firstVideoFrameStartNs_ || frameSeekStartNs)) {
+                const auto presentedNs = steadyNowNs();
+                if (firstVideoFrameStartNs_) {
+                    LOG_INFO("Playback first video frame: pts=" + std::to_string(lastFrameTime) +
+                             ", elapsedMs=" + std::to_string((presentedNs - firstVideoFrameStartNs_) / 1'000'000));
+                    firstVideoFrameStartNs_ = 0;
+                }
+                if (frameSeekStartNs) {
+                    LOG_INFO("Seek first video frame: target=" + std::to_string(clockController_->getDecodeTargetPTS()) +
+                             ", pts=" + std::to_string(lastFrameTime) +
+                             ", elapsedMs=" + std::to_string((presentedNs - frameSeekStartNs) / 1'000'000));
+                }
+            }
             window_->pollEvents();
 
             // 更新 FPS
@@ -931,8 +947,13 @@ void Player::run() {
  * 处理预缓冲等待、seek 期间暂停渲染、基于主时钟的帧调度、
  * 硬件/软件解码帧格式判断、暂停状态复用 GPU 纹理等逻辑
  */
-void Player::renderVideoFrame(double& lastFrameTime) {
-    if (stateManager_->current() == PlayerState::PLAYING) {
+int64_t Player::renderVideoFrame(double& lastFrameTime) {
+    const auto state = stateManager_->current();
+    auto seekStarted = seekFirstFrameStartNs_.load();
+    const bool presentSeekFrame = seekStarted != 0 &&
+        seekDemuxReady_.load(std::memory_order_acquire) && seekVideoAligned_.load(std::memory_order_acquire) &&
+        !clockController_->isDecodingToTarget();
+    if (state == PlayerState::PLAYING || (state == PlayerState::PAUSED && presentSeekFrame)) {
         // leasedFrame 持有对队列槽位帧的独立引用（peekRef 在锁内 av_frame_ref）：
         // 渲染期间即便 decode 线程 flush 视频队列，这份引用的数据仍有效。
         // frame 指向 leasedFrame（有效时），下方原有 frame->... 逻辑不变。
@@ -942,7 +963,7 @@ void Player::renderVideoFrame(double& lastFrameTime) {
 
         // 预缓冲期间不取帧，等待队列填充到安全水位
         // 网络流起播时先缓冲一定帧数，避免因网络延迟导致的起播卡顿
-        if (prebuffering_.load()) {
+        if (prebuffering_.load() && !presentSeekFrame) {
             renderer_->clear(0.0f, 0.0f, 0.0f, 1.0f);
             // 渲染 UI（如果有，让用户看到控制面板）
             if (renderCallback_) {
@@ -950,12 +971,12 @@ void Player::renderVideoFrame(double& lastFrameTime) {
             }
             window_->swapBuffers();
             glfwPollEvents();
-            return;
+            return -1;
         }
 
         // Seek期间暂停渲染，避免关键帧闪烁
         // 在解码到目标位置的过程中，不从队列取帧，保持显示上一帧
-        if (!clockController_->isDecodingToTarget()) {
+        if ((seekStarted == 0 || presentSeekFrame) && !clockController_->isDecodingToTarget()) {
             // 基于主时钟决定是否取下一帧（VSync 驱动渲染循环，不再 sleep）
             // peekRef 取独立引用看 PTS，不消费；到显示时间才 consume() 推进 keep-last。
             int droppedThisTick = 0;
@@ -967,7 +988,7 @@ void Player::renderVideoFrame(double& lastFrameTime) {
 
                 // 直播追赶只跳过中间画面：先增持本轮最新候选的独立 AVFrame 引用再消费，
                 // 即使浅队列被追空或达到工作量上限，也提交这张新画面而不是复用旧纹理。
-                if (isLiveStream_ && nextPTS < masterClock - 0.25 &&
+                if (!presentSeekFrame && isLiveStream_ && nextPTS < masterClock - 0.25 &&
                     droppedThisTick < kMaxLiveCatchupDropsPerTick) {
                     if (frame) {
                         droppedFrames_.fetch_add(1);
@@ -990,7 +1011,7 @@ void Player::renderVideoFrame(double& lastFrameTime) {
                 }
 
                 // 下一帧还没到显示时间：保持当前画面，等待主时钟追上。
-                if (nextPTS > masterClock + 0.005) {
+                if (!presentSeekFrame && nextPTS > masterClock + 0.005) {
                     if (!screenshotEffect_ || !screenshotEffect_->isActive()) {
                         double waitSec = nextPTS - masterClock - 0.002;
                         if (waitSec > 0.001) {
@@ -1006,7 +1027,7 @@ void Player::renderVideoFrame(double& lastFrameTime) {
                 // 高倍速仍以音频为主时钟。视频侧在一个渲染 tick 内持续消费
                 // 已到时的视频帧，但保留最后一个作为本轮渲染候选。否则浅队列
                 // 在 16x 下可能每轮都被“late/drop”规则清空，最终只复用缓存画面。
-                if (rate >= 2.0) {
+                if (!presentSeekFrame && rate >= 2.0) {
                     if (frame) {
                         droppedFrames_.fetch_add(1);
                     }
@@ -1026,7 +1047,7 @@ void Player::renderVideoFrame(double& lastFrameTime) {
                 }
 
                 bool dropFrame = false;
-                if (rate > 1.0) {
+                if (!presentSeekFrame && rate > 1.0) {
                     dropFrame = shouldDropFrameForSpeed(leasedFrame.getAVFrame(), rate);
                 }
 
@@ -1099,6 +1120,10 @@ void Player::renderVideoFrame(double& lastFrameTime) {
                 // 只有画面真正提交后才推进最后渲染 PTS，避免互操作异常时
                 // 进度条继续前进而画面停在旧帧。
                 lastRenderedPTS_.store(framePTS);
+                if (presentSeekFrame && seekFirstFrameStartNs_.compare_exchange_strong(seekStarted, 0)) {
+                    return seekStarted;
+                }
+                return 0;
             }
         } else {
             // 队列为空或正在 seek：复用 GPU 纹理中的帧数据，避免重复上传
@@ -1117,6 +1142,7 @@ void Player::renderVideoFrame(double& lastFrameTime) {
             renderer_->renderCachedFrame();
         }
     }
+    return -1;
 }
 
 /**
@@ -1968,15 +1994,31 @@ bool Player::initDecoders() {
         videoDecoder_ = std::make_unique<VideoDecoder>();
         AVCodecParameters* videoParams = demuxer_->getVideoCodecParams();
         AVStream* videoStream = demuxer_->getVideoStream();
+        const double fps = demuxer_->getFrameRate();
+        bool preferSoftware = false;
+#if defined(__APPLE__) && defined(__aarch64__)
+        // FFmpeg VideoToolbox 等待每帧解码完成。录像一个 GOP 可能近 8 秒，
+        // 逐帧等待拖慢精确 Seek；对已验证的轻负载规格优先用多线程软解。
+        const auto* input = demuxer_->getFormatContext();
+        preferSoftware = Config::getInstance().read(&Config::Settings::hwaccel) &&
+            !isLiveStream_ && videoParams && videoParams->codec_id == AV_CODEC_ID_HEVC &&
+            (videoParams->format == AV_PIX_FMT_YUV420P || videoParams->format == AV_PIX_FMT_YUVJ420P) &&
+            videoParams->width > 0 && videoParams->width <= 1920 &&
+            videoParams->height > 0 && videoParams->height <= 1080 && fps > 0.0 && fps <= 30.1 &&
+            input && input->iformat && input->iformat->name &&
+            std::strcmp(input->iformat->name, "hls") == 0;
+        if (preferSoftware)
+            LOG_INFO("HLS VOD: preferring software HEVC decoding for low-latency seek");
+#endif
 
-        if (!videoDecoder_->init(videoParams, videoStream->time_base)) {
+        if (!videoDecoder_->init(videoParams, videoStream->time_base, preferSoftware) &&
+            !(preferSoftware && videoDecoder_->init(videoParams, videoStream->time_base))) {
             LOG_ERROR("Failed to initialize video decoder");
             return false;
         }
 
         videoWidth_ = videoDecoder_->getWidth();
         videoHeight_ = videoDecoder_->getHeight();
-        double fps = demuxer_->getFrameRate();
         videoFrameInterval_ = (fps > 0) ? (1.0 / fps) : 0.04;  // 默认 25fps
         LOG_INFO("Video resolution: " + std::to_string(videoWidth_) + "x" +
                  std::to_string(videoHeight_) +
@@ -2355,6 +2397,7 @@ void Player::markSeekAudioAligned(double pts) {
 }
 
 void Player::cancelSeekAlignment() {
+    seekFirstFrameStartNs_.store(0);
     seekVideoAligned_.store(true, std::memory_order_release);
     seekAudioAligned_.store(true, std::memory_order_release);
     seekDemuxReady_.store(true, std::memory_order_release);
@@ -2373,7 +2416,7 @@ bool Player::releaseAudioSeekGateLocked() {
     return true;
 }
 
-void Player::seekInternal(double seconds) {
+void Player::seekInternal(double seconds, int64_t requestNs) {
     if (stateManager_->current() == PlayerState::IDLE || stateManager_->current() == PlayerState::ERRORED) {
         LOG_WARN("Cannot seek: invalid state");
         return;
@@ -2409,6 +2452,7 @@ void Player::seekInternal(double seconds) {
         LOG_INFO("Seek retargets pending quality: " + qualitySwitch_.formatId);
     }
     LOG_INFO("Player::seekInternal() - seconds=" + std::to_string(seconds));
+    const auto seekStarted = requestNs ? requestNs : steadyNowNs();
     LOG_INFO("  lastRenderedPTS before=" + std::to_string(lastRenderedPTS_.load()));
 
     {
@@ -2440,6 +2484,7 @@ void Player::seekInternal(double seconds) {
         // pending 仍为 false，它会把旧 packet 按 flush 后的新 serial 入队。
         lastRenderedPTS_.store(seconds);
         seekUiTargetPTS_.store(seconds, std::memory_order_relaxed);
+        seekFirstFrameStartNs_.store(hasVideoStream_ ? seekStarted : 0);
         seekDemuxReady_.store(false, std::memory_order_release);
         seekVideoAligned_.store(!hasVideoStream_, std::memory_order_release);
         seekAudioAligned_.store(!hasAudioStream_, std::memory_order_release);

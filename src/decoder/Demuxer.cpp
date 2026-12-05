@@ -30,6 +30,9 @@ constexpr int kProbeTimeoutSeconds = 10;
 constexpr int kRtmpProbeTimeoutSeconds = 30;
 constexpr int kReadTimeoutSeconds = 10;
 constexpr int kSeekTimeoutSeconds = 8;
+constexpr int64_t kSeekReadGraceNs = 80'000'000;
+constexpr int64_t kSeekReadGracePending = -1;
+constexpr int64_t kSeekReadInterrupted = -2;
 
 bool isPipeInput(const std::string& filename) {
     return filename.rfind("pipe:", 0) == 0 ||
@@ -95,8 +98,22 @@ int Demuxer::interruptCallback(void* opaque) {
     auto* self = static_cast<Demuxer*>(opaque);
     const int64_t deadline = self->deadlineNs_.load(std::memory_order_acquire);
     // 录制 Stop 只在读包边界取走请求，不能中断协议分块读取后假定可续读。
-    return self->isCancelled() || self->isSuperseded() ||
-        (deadline != 0 && steadyNowNs() >= deadline);
+    const auto now = steadyNowNs();
+    if (self->isCancelled() || (deadline != 0 && now >= deadline)) {
+        self->seekReadGraceNs_.store(kSeekReadInterrupted);
+        return 1;
+    }
+    if (!self->isSuperseded()) return 0;
+    auto grace = self->seekReadGraceNs_.load();
+    if (grace == kSeekReadGracePending) {
+        // HLS 嵌套 AVIO 被中断后通常要重开整路。给当前读包短暂机会自然结束，
+        // 但不等待下一包，也不延长 stop、读超时或已在执行的 seek。
+        if (self->seekReadGraceNs_.compare_exchange_strong(grace, now + kSeekReadGraceNs))
+            return 0;
+    }
+    if (grace > now) return 0;
+    self->seekReadGraceNs_.store(kSeekReadInterrupted);
+    return 1;
 }
 
 bool Demuxer::beginIo(int timeoutSeconds) {
@@ -479,7 +496,8 @@ void Demuxer::close() {
  * 注意：调用者需要在使用完 packet 后调用 av_packet_unref() 释放
  */
 bool Demuxer::readPacket(AVPacket* packet, const std::atomic<uint64_t>* generation,
-                         uint64_t expectedGeneration, const std::atomic<bool>* controlWake) {
+                         uint64_t expectedGeneration, const std::atomic<bool>* controlWake,
+                         bool allowSeekReadGrace) {
     m_lastReadError = AVERROR(EINVAL);
     if (!m_formatCtx) {
         lastIoResult_ = isCancelled() ? IoResult::Cancelled : IoResult::Error;
@@ -496,8 +514,20 @@ bool Demuxer::readPacket(AVPacket* packet, const std::atomic<uint64_t>* generati
     // 可选请求代际覆盖本次读包：新 Seek 只中断旧 I/O，不关闭上下文。
     expectedSeekGeneration_.store(expectedGeneration, std::memory_order_release);
     seekGeneration_.store(generation, std::memory_order_release);
-    int ret = beginIo(kReadTimeoutSeconds)
-        ? finishIo(av_read_frame(m_formatCtx, packet)) : AVERROR_EXIT;
+    int ret = AVERROR_EXIT;
+    if (beginIo(kReadTimeoutSeconds)) {
+        seekReadGraceNs_.store(allowSeekReadGrace ? kSeekReadGracePending : 0);
+        const int result = av_read_frame(m_formatCtx, packet);
+        const auto grace = seekReadGraceNs_.exchange(0);
+        if (result >= 0 && allowSeekReadGrace && grace != kSeekReadInterrupted &&
+            !isCancelled() && isSuperseded()) {
+            // 包已正常读完，只有包过期，输入仍可定位。DemuxWorker 会优先处理挂起的 seek。
+            lastIoResult_ = IoResult::Ok;
+            LOG_DEBUG("HLS seek: discarded a completed read without interrupting the input");
+        } else {
+            ret = finishIo(result);
+        }
+    }
     controlWake_.store(nullptr, std::memory_order_release);
     seekGeneration_.store(nullptr, std::memory_order_release);
     deadlineNs_.store(0, std::memory_order_release);

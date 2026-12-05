@@ -1,0 +1,19 @@
+From: FluxPlayer local compatibility patch
+Subject: Recognize .fmp4 as a MOV/MP4 input extension
+Base: 5a1f107b4c78318f318897900acad1b6c6aa3f9d
+
+HLS already permits .fmp4 segment URLs, but also checks the probed child
+demuxer's extension list. Keep that check and all protocol restrictions.
+
+diff --git a/libavformat/mov.c b/libavformat/mov.c
+--- a/libavformat/mov.c
++++ b/libavformat/mov.c
+@@ -11107,7 +11107,7 @@ const FFInputFormat ff_mov_demuxer = {
+     .p.name         = "mov,mp4,m4a,3gp,3g2,mj2",
+     .p.long_name    = NULL_IF_CONFIG_SMALL("QuickTime / MOV"),
+     .p.priv_class   = &mov_class,
+-    .p.extensions   = "mov,mp4,m4a,3gp,3g2,mj2,psp,m4b,ism,ismv,isma,f4v,avif,heic,heif",
++    .p.extensions   = "mov,mp4,m4a,3gp,3g2,mj2,psp,m4b,ism,ismv,isma,f4v,avif,heic,heif,fmp4",
+     .p.flags        = AVFMT_NO_BYTE_SEEK | AVFMT_SEEK_TO_PTS | AVFMT_SHOW_IDS,
+     .priv_data_size = sizeof(MOVContext),
+     .flags_internal = FF_INFMT_FLAG_INIT_CLEANUP,

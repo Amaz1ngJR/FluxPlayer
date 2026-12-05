@@ -111,9 +111,10 @@ VideoDecoder::~VideoDecoder() {
  * 初始化视频解码器
  * @param codecParams 从解复用器获取的编解码器参数
  * @param timeBase 视频流的时间基准（用于计算 PTS）
+ * @param forceSoftware 为当前输入跳过硬解，不修改全局配置
  * @return 成功返回 true，失败返回 false
  */
-bool VideoDecoder::init(AVCodecParameters* codecParams, AVRational timeBase) {
+bool VideoDecoder::init(AVCodecParameters* codecParams, AVRational timeBase, bool forceSoftware) {
     if (!codecParams) {
         LOG_ERROR("Codec parameters is null");
         return false;
@@ -154,7 +155,7 @@ bool VideoDecoder::init(AVCodecParameters* codecParams, AVRational timeBase) {
 
     // 步骤3.5：尝试硬件加速（失败不影响后续软件解码）
     bool hwAccelConfigured = false;
-    if (Config::getInstance().get().hwaccel) {
+    if (!forceSoftware && Config::getInstance().get().hwaccel) {
         if (initHWAccel(m_codecCtx)) {
             // 设置 get_format 回调，这是硬件加速的关键步骤
             // 没有这个回调，FFmpeg 无法稳定选择 D3D11/VideoToolbox 硬件格式

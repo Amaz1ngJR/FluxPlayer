@@ -294,16 +294,32 @@ class FixtureSuite:
             assert not missing, f"能力减少 {option}: {sorted(missing)}"
         print("PASS demuxer/protocol capability regression")
 
-    def verify_hls_seek(self):
+    def verify_hls_seek(self, videotoolbox=False):
         source = self.work / "hls-source.mp4"
         playlist = self.work / "hls-index.m3u8"
-        checked([self.ffmpeg, "-v", "error", "-y", "-f", "lavfi", "-i",
-                 "testsrc2=size=96x64:rate=12", "-t", "12", "-c:v", "libx264",
-                 "-g", "12", "-keyint_min", "12", "-sc_threshold", "0", "-bf", "0",
-                 str(source)], self.project_env)
+
+        def encode(path, pattern, sps_id):
+            checked([self.ffmpeg, "-v", "error", "-y", "-f", "lavfi", "-i", pattern,
+                     "-t", "12", "-c:v", "libx264", "-x264-params", f"sps-id={sps_id}",
+                     "-g", "12", "-keyint_min", "12", "-sc_threshold", "0", "-bf", "0",
+                     str(path)], self.project_env)
+
+        def byte_range_recording(input_path, name):
+            output = self.work / f"{name}.m3u8"
+            checked([self.ffmpeg, "-v", "error", "-y", "-i", str(input_path), "-c", "copy",
+                     "-hls_time", "1", "-hls_list_size", "0", "-hls_segment_type", "fmp4",
+                     "-hls_flags", "single_file", "-hls_segment_filename", str(self.work / f"{name}.fmp4"),
+                     str(output)], self.project_env)
+            return output
+
+        pattern = "testsrc2=size=96x64:rate=12"
+        encode(source, pattern, 0)
         checked([self.ffmpeg, "-v", "error", "-y", "-i", str(source), "-c", "copy",
                  "-hls_time", "1", "-hls_list_size", "0", "-hls_segment_type", "fmp4",
                  str(playlist)], self.project_env)
+        recording = byte_range_recording(source, "hourly")
+        manifest = recording.read_text()
+        assert '#EXT-X-MAP:URI="hourly.fmp4"' in manifest and '#EXT-X-BYTERANGE:' in manifest
         for target in ("5.25", "8.5", "1.25"):
             def frames(path):
                 result = invoke([self.ffmpeg, "-v", "error", "-xerror", "-ss", target,
@@ -313,21 +329,58 @@ class FixtureSuite:
                 assert result.returncode == 0 and not result.stderr, result.stderr
                 return [line for line in result.stdout.splitlines() if line.startswith("0,")]
             expected = frames(source)
-            assert len(expected) == 12 and frames(playlist) == expected
+            assert len(expected) == 12 and frames(playlist) == expected and frames(recording) == expected
         print("PASS unencrypted HLS/fMP4 seek: timestamps and pixels match MP4 at 3 targets")
+
+        # An hourly index starts mid-recording; a new MAP after DISCONTINUITY
+        # references an independent file with a zero decode origin and different SPS/PPS.
+        next_source = self.work / "next-source.mp4"
+        encode(next_source, pattern + ",hflip", 1)
+        next_manifest = byte_range_recording(next_source, "next").read_text()
+        map_tag = "#EXT-X-MAP:"
+        header, body = manifest.split(map_tag, 1)
+        init, fragments = body.split("#EXTINF:", 1)
+        segments = ("#EXTINF:" + fragments).split("#EXT-X-ENDLIST")[0]
+        tail = "#EXTINF:" + segments.split("#EXTINF:", 5)[5]  # omit first four seconds
+        hours = self.work / "discontinuous.m3u8"
+        hours.write_text(header + map_tag + init + tail + "#EXT-X-DISCONTINUITY\n" +
+                         map_tag + next_manifest.split(map_tag, 1)[1])
+
+        def hashes(path, *seek, hardware=False):
+            hwaccel = ["-hwaccel", "videotoolbox"] if hardware else []
+            result = checked([self.ffmpeg, "-v", "error", "-xerror", *hwaccel, *seek, "-i", str(path),
+                              "-map", "0:v:0", "-f", "framemd5", "-"], self.project_env)
+            return [line.split(",")[-1] for line in result.splitlines() if line.startswith("0,")]
+
+        original = hashes(source)
+        next_frames = hashes(next_source)
+        expected = original[4 * 12:] + next_frames
+        assert len(original) == len(next_frames) == 144 and hashes(hours) == expected
+        for target in (13, 2, 8, 7):
+            assert hashes(hours, "-ss", str(target)) == expected[target * 12:]
+        print("PASS byte-range fMP4 recording: nonzero origin, changed SPS/PPS and cross-period seeks")
+
+        if videotoolbox:
+            # Hardware can decode some frames with different pixels than a standalone open.
+            # Require every frame and no decoder errors; software checks exact pixels above.
+            assert len(hashes(hours, hardware=True)) == len(expected)
+            for target in (7, 8, 13):
+                assert len(hashes(hours, "-ss", str(target), hardware=True)) == len(expected) - target * 12
+            print("PASS VideoToolbox H.264 decode across changed SPS/PPS")
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--ffmpeg-prefix", type=Path, required=True, help="FFmpeg 7 installation including CLI tools")
     parser.add_argument("--library-dir", type=Path, default=ROOT / "third_party/ffmpeg/macos-arm64/lib")
     parser.add_argument("--work-dir", type=Path, default=ROOT / "build" / "ffmpeg-flv-tests")
+    parser.add_argument("--videotoolbox", action="store_true", help="also test H.264 VideoToolbox decoding")
     args = parser.parse_args()
     suite = FixtureSuite(args.ffmpeg_prefix, args.work_dir, args.library_dir)
     suite.generate()
     suite.verify_media()
     suite.verify_bad_tags()
     suite.verify_capabilities()
-    suite.verify_hls_seek()
+    suite.verify_hls_seek(videotoolbox=args.videotoolbox)
     print("All FFmpeg FLV and HLS compatibility checks passed.")
 
 
