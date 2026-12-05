@@ -34,6 +34,8 @@ The macOS verifier also generates an unencrypted HLS/fMP4 fixture and checks 12 
 
 On a macOS host with VideoToolbox H.264 decoding, add `--videotoolbox` to also verify that hardware decoding returns every frame without errors across a MAP change and after seeking.
 
+The HLS/fMP4 seek fix has been exercised on **Windows** with the same three-target fixture used on macOS: an unencrypted EXT-X-MAP byte-range recording whose fragments are served from a local HTTP server and decoded through the rebuilt `avformat-61.dll`. Each target matched direct MP4 decoding in frame count, timestamps and pixel MD5s. The fixture generator is private and not committed, so this check is manual and separate from `verify_ffmpeg_windows.py --self-test`, which covers the `.fmp4` extension contract plus the FLV/Opus/AV1/VP9 regressions.
+
 Prebuilt artifacts live under `third_party/ffmpeg/macos-arm64/` and `third_party/ffmpeg/windows-x64/`, with separate generated headers. The Windows verifier defaults to the latter. Update any explicit old `FFMPEG_ROOT` overrides in local CMake caches; automatic defaults and packaging use the new paths. This layout move preserves library/header bytes and symlink targets.
 
 This delivers artifacts using installed Homebrew dependency versions, not a byte-for-byte reproducible external dependency toolchain. `build-info.json` records the configure flags, patch hashes and bundled library hashes. Preserve upstream notices/GPLv3 distribution and corresponding-source obligations, including bundled external dependencies.
@@ -49,6 +51,8 @@ python scripts/ffmpeg/verify_ffmpeg_windows.py --self-test --cc C:/msys64/mingw6
 The verifier supports MSVC (`--cc cl`) and MinGW. It loads core DLLs beside an isolated executable and checks exact header versions, preserves the baseline container/protocol list, generates short encoded streams, and verifies default Enhanced / explicit legacy HEVC writers, mono/stereo private Opus, multichannel rejection, AV1/VP9, AV1 configuration-only startup, extra tags and truncated headers. Without `--self-test`, it additionally compares the externally supplied legacy/Enhanced HEVC fixtures. Generation requires the matching project's libx265/libopus/libaom/libvpx encoders. It does not use a system FFmpeg CLI or overwrite project DLLs. Hardware backends, GUI, seek/reconnect, live network sources and long-running playback still require scenario-specific acceptance.
 
 The fMP4 seek patch was additionally validated using the failing source's init section and short fragments served by a local HTTP server. The unpatched DLL reproduced the exact invalid-NAL errors; the patched DLL decoded 12 frames after the requested target with timestamps and pixel MD5s identical to direct MP4 decoding. These private fixtures are not committed, and this check is separate from the self-test above. C++ HLS reopening alone did not resolve this fragment-index bug. After updating the dependency, close any running player before rebuilding with xmake so its post-build step can replace the runtime DLL in build/bin.
+
+Rebuilding on Windows: use a clean checkout at the shared commit and the previously configured MSYS2 UCRT64 build tree. `build_ffmpeg_windows.sh` refuses a dirty source tree, so restore it with `git checkout -- .` before applying the series, then run `make -j8 libavformat/avformat-61.dll` from the build directory with `C:\msys64\usr\bin` and `C:\msys64\ucrt64\bin` on `PATH`. Only `avformat-61.dll` changes; the remaining DLLs, headers and import libraries stay as shipped.
 
 ## Verification
 
