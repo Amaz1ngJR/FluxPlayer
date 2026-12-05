@@ -3,23 +3,19 @@
   "sourceRef": "5a1f107b4c78318f318897900acad1b6c6aa3f9d",
   "patches": [
     {
-      "file": "scripts/ffmpeg/patches/ffmpeg-7.1-legacy-hevc.patch",
-      "sha256": "0df8c00bb11e258751222b913265f67cca65449d64cf06c5426814ff0b65b763"
-    },
-    {
-      "file": "scripts/ffmpeg/patches/ffmpeg-7.1-private-flv.patch",
-      "sha256": "781ec45421f332cbed1593ecf9c814c2844e88f709c389c0794c1e83acd8d4cb"
-    },
-    {
-      "file": "scripts/ffmpeg/patches/ffmpeg-7.1-enhanced-flv-fixes.patch",
-      "sha256": "8b2f3a50a4067dd945406d25fe23be4efd1eeaff6815255a0d36883addcb2f8a"
+      "file": "scripts/ffmpeg/patches/ffmpeg-7.1-flv-compat.patch",
+      "sha256": "ddccae1858529642ab36038a77105cde603bf3cce4a86bbb7dd402f1ff4349ac"
     },
     {
       "file": "scripts/ffmpeg/patches/ffmpeg-7.1-hls-fmp4-seek.patch",
-      "sha256": "d06868d6b5bd6868dcacc1788ee1f2ac04e3c6a0904806096d31f955a2d8eac4"
+      "sha256": "51ecd6703a4f4853e5b4c455cbae1c873d7b027d5fd1d5bd0e29dcdae7884ae9"
+    },
+    {
+      "file": "scripts/ffmpeg/patches/ffmpeg-7.1-mov-fmp4-extension.patch",
+      "sha256": "107576d320f66b85554c7567261fcfb6a91494c7c3fcaededff8cd94114156f9"
     }
   ],
-  "avformatSha256": "679acd9cf7f6cfe4598756a7c6f390a5e59c0f8044f7cf487a75b71f21a9e4c5",
+  "avformatSha256": "8fc8abf415608f5cd0ba798d0616eaee28800ab31d07c691fbe962e0c6ec2d92",
   "libraries": [
     "libaom.3.15.3.dylib",
     "libarchive.13.dylib",
@@ -100,8 +96,8 @@
   "headersSha256": "e2b8134ff33edd462c444e8c43b522847e929b3988c64f52ded8cb54efe5549f",
   "configuration": "configuration: --prefix=${FFMPEG_PREFIX} --install-name-dir=${FFMPEG_PREFIX}/lib --cc=clang --enable-shared --disable-static --disable-debug --disable-doc --disable-autodetect --disable-ffplay --enable-gpl --enable-version3 --enable-videotoolbox --enable-audiotoolbox --enable-avfoundation --enable-network --enable-indev=avfoundation --enable-indev=lavfi --enable-outdev=audiotoolbox --enable-libx264 --enable-libx265 --enable-libopus --enable-libvpx --enable-libdav1d --enable-libaom --enable-libzimg --enable-libass --enable-libsoxr --enable-libmp3lame --enable-libvorbis --enable-libtheora --enable-libwebp --enable-libspeex --enable-libopenjpeg --enable-libopencore-amrnb --enable-libopencore-amrwb --enable-libsnappy --enable-librubberband --enable-libvidstab --enable-libtesseract --enable-libfontconfig --enable-libfreetype --enable-librav1e --enable-libxvid --enable-gnutls --enable-libsrt --enable-librist --enable-libbluray --enable-libxml2 --enable-libzmq --enable-lzma --enable-zlib --enable-bzlib --extra-cflags=-I/opt/homebrew/include --extra-ldflags=-L/opt/homebrew/lib --extra-version=FluxPlayer-5a1f107b4c78318f318897900acad1b6c6aa3f9d",
   "sha256": {
-    "libavformat.61.7.102.dylib": "679acd9cf7f6cfe4598756a7c6f390a5e59c0f8044f7cf487a75b71f21a9e4c5",
-    "libavcodec.61.19.101.dylib": "119e70a77548419894c4cf3015515ed2e730002bb6e5642b0a4b8181bc149aad",
+    "libavformat.61.7.102.dylib": "8fc8abf415608f5cd0ba798d0616eaee28800ab31d07c691fbe962e0c6ec2d92",
+    "libavcodec.61.19.101.dylib": "2a1ea72d2d6bef5efb235ddf34c63d9d52b180249b1d32b6f63f58909f9c48cd",
     "libswresample.5.3.100.dylib": "539c279a60e3798593f27872b7b364d1f6c289e032b00a2be20d3a7239137e13",
     "libavutil.59.39.100.dylib": "5ad124e81546bf9d4cee64e6332e0c57837df13ba2621f7ba608cb285cd51ce0",
     "libsoxr.0.1.2.dylib": "92fa9a610eec72ff94b9dbef22d43d7a298127efedcc12e36d2cf56ff63d2056",

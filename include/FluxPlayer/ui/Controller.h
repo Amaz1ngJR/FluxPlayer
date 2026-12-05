@@ -261,7 +261,6 @@ private:
     /// 已应用皮肤代号；与 SkinManager::currentGeneration() 比较以决定是否重应用样式
     uint64_t appliedSkinGeneration_ = 0;
     std::unique_ptr<FluxUI::ImGuiBackend> luaBackend_;
-    double lastLuaSeekDispatchTime_ = 0.0;
     double pendingLuaSeekProgress_ = -1.0;
     /// Appearance 子页是否展开
     bool showAppearanceMenu_ = false;

@@ -1,18 +1,252 @@
 From: FluxPlayer local compatibility patch
-Subject: Reset unencrypted fMP4 child demuxers on HLS seek
+Subject: Reopen unencrypted MOV children on seek and map discontinuous byte-range VOD recordings onto the playlist timeline.
 Base: 5a1f107b4c78318f318897900acad1b6c6aa3f9d
 
-Re-reading an init section at reset AVIO offsets must not reuse stale MOV
-fragment/sample indexes. Scope: unencrypted EXT-X-MAP + MOV playlists.
-
 diff --git a/libavformat/hls.c b/libavformat/hls.c
-index fe008eee9a..ff5dd9effa 100644
 --- a/libavformat/hls.c
 +++ b/libavformat/hls.c
-@@ -2581,6 +2581,43 @@ static int hls_read_seek(AVFormatContext *s, int stream_index,
+@@ -75,6 +75,8 @@
+ };
+ 
+ struct segment {
++    int discontinuity;
++    int64_t playlist_start; /* microseconds from the first EXTINF */
+     int64_t duration;
+     int64_t url_offset;
+     int64_t size;
+@@ -136,6 +138,11 @@
+ 
+     /* Currently active Media Initialization Section */
+     struct segment *cur_init_section;
++    int recording_timeline, period_eof;
++    struct segment *period_map;
++    int64_t anchor_us, offset_us;
++    uint8_t *send_extradata; /* indexed by child stream */
++    unsigned int nb_send_extradata;
+     uint8_t *init_sec_buf;
+     unsigned int init_sec_buf_size;
+     unsigned int init_sec_data_len;
+@@ -275,6 +282,7 @@
+         av_freep(&pls->id3_buf);
+         av_dict_free(&pls->id3_initial);
+         ff_id3v2_free_extra_meta(&pls->id3_deferred_extra);
++        av_freep(&pls->send_extradata);
+         av_freep(&pls->init_sec_buf);
+         av_packet_free(&pls->pkt);
+         av_freep(&pls->pb.pub.buffer);
+@@ -799,6 +807,7 @@
+     struct segment **prev_segments = NULL;
+     int prev_n_segments = 0;
+     int64_t prev_start_seq_no = -1;
++    int discontinuity = 0;
+ 
+     if (is_http && !in && c->http_persistent && c->playlist_pb) {
+         in = c->playlist_pb;
+@@ -965,6 +974,8 @@
+         } else if (av_strstart(line, "#EXT-X-ENDLIST", &ptr)) {
+             if (pls)
+                 pls->finished = 1;
++        } else if (!strcmp(line, "#EXT-X-DISCONTINUITY")) {
++            discontinuity = 1;
+         } else if (av_strstart(line, "#EXTINF:", &ptr)) {
+             is_segment = 1;
+             duration   = atof(ptr) * AV_TIME_BASE;
+@@ -1049,6 +1060,8 @@
+                     duration = 0.001 * AV_TIME_BASE;
+                 }
+                 seg->duration = duration;
++                seg->discontinuity = discontinuity;
++                discontinuity = 0;
+                 seg->key_type = key_type;
+                 dynarray_add(&pls->segments, &pls->n_segments, seg);
+                 is_segment = 0;
+@@ -1540,6 +1553,14 @@
+ restart:
+     if (!v->needed)
+         return AVERROR_EOF;
++
++    /* Stop this child's byte stream at the period boundary. MOV may read
++     * ahead; drain its buffered packets before switching maps and clocks. */
++    if (v->recording_timeline && current_segment(v) &&
++        current_segment(v)->init_section != v->period_map) {
++        v->period_eof = 1;
++        return AVERROR_EOF;
++    }
+ 
+     if (!v->input || (c->http_persistent && v->input_read_done)) {
+         int64_t reload_interval;
+@@ -1868,6 +1889,99 @@
+     return AVERROR(EPERM);
+ }
+ 
++/* Opt in only to closed, multiplexed recordings with explicit periods and
++ * byte ranges in the same file as each period's unencrypted init section. */
++static void init_recording_timeline(HLSContext *c, struct playlist *pls)
++{
++    int periods = 0;
++    int64_t start = 0;
++    if (c->n_playlists != 1 || !pls->finished || pls->n_init_sections < 2)
++        return;
++    for (int i = 0; i < pls->n_segments; i++) {
++        struct segment *seg = pls->segments[i];
++        if (!seg->init_section || seg->key_type != KEY_NONE ||
++            seg->init_section->key_type != KEY_NONE || seg->size <= 0 ||
++            strcmp(seg->url, seg->init_section->url) || seg->duration <= 0 ||
++            start > INT64_MAX - seg->duration)
++            return;
++        if (i) {
++            int changed = seg->init_section != pls->segments[i-1]->init_section;
++            if (changed != seg->discontinuity)
++                return;
++            periods += changed;
++        }
++        seg->playlist_start = start;
++        start += seg->duration;
++    }
++    if (periods && current_segment(pls)) {
++        pls->recording_timeline = 1;
++        pls->period_map = current_segment(pls)->init_section;
++        pls->anchor_us = current_segment(pls)->playlist_start;
++    }
++}
++
++static int reopen_mov_child(AVFormatContext *s, struct playlist *pls)
++{
++    HLSContext *c = s->priv_data;
++    AVFormatContext *next = avformat_alloc_context();
++    AVIOContext *pb = &pls->pb.pub;
++    struct segment *seg = current_segment(pls);
++    AVDictionary *options = NULL;
++    int ret;
++    if (!next)
++        return AVERROR(ENOMEM);
++    pb->buf_end = pb->buf_ptr = pb->buffer;
++    pb->eof_reached = pb->error = 0;
++    pb->pos = 0;
++    pls->cur_init_section = NULL;
++    if (pls->recording_timeline) {
++        pls->period_eof = 0;
++        pls->period_map = seg->init_section;
++        pls->anchor_us = seg->playlist_start;
++        pls->offset_us = 0;
++    }
++    next->pb = pb;
++    next->io_open = nested_io_open;
++    next->interrupt_callback = s->interrupt_callback;
++    next->flags |= s->flags & ~AVFMT_FLAG_CUSTOM_IO;
++    next->probesize = pls->ctx->probesize;
++    next->max_analyze_duration = pls->ctx->max_analyze_duration;
++    if ((ret = ff_copy_whiteblacklists(next, s)) < 0 ||
++        (ret = av_dict_copy(&options, c->seg_format_opts, 0)) < 0) {
++        av_dict_free(&options);
++        avformat_free_context(next);
++        return ret;
++    }
++    ret = avformat_open_input(&next, seg->url, pls->ctx->iformat, &options);
++    av_dict_free(&options);
++    if (ret < 0)
++        return ret;
++    if (next->nb_streams != pls->ctx->nb_streams)
++        goto incompatible;
++    for (unsigned i = 0; i < next->nb_streams; i++) {
++        AVStream *a = pls->ctx->streams[i], *b = next->streams[i];
++        if (a->codecpar->codec_id != b->codecpar->codec_id || av_cmp_q(a->time_base, b->time_base))
++            goto incompatible;
++    }
++    if (pls->recording_timeline && next->nb_streams) {
++        uint8_t *flags = av_malloc(next->nb_streams);
++        if (!flags) {
++            avformat_close_input(&next);
++            return AVERROR(ENOMEM);
++        }
++        memset(flags, 1, next->nb_streams);
++        av_free(pls->send_extradata);
++        pls->send_extradata = flags;
++        pls->nb_send_extradata = next->nb_streams;
++    }
++    avformat_close_input(&pls->ctx);
++    pls->ctx = next;
++    return 0;
++incompatible:
++    avformat_close_input(&next);
++    return AVERROR_INVALIDDATA;
++}
++
+ static void add_stream_to_programs(AVFormatContext *s, struct playlist *pls, AVStream *stream)
+ {
+     HLSContext *c = s->priv_data;
+@@ -2204,6 +2318,8 @@
+         }
+ 
+         pls->ctx->pb       = &pls->pb.pub;
++        if (in_fmt && av_match_name("mov", in_fmt->name))
++            init_recording_timeline(c, pls);
+         pls->ctx->io_open  = nested_io_open;
+         pls->ctx->flags   |= s->flags & ~AVFMT_FLAG_CUSTOM_IO;
+ 
+@@ -2370,6 +2486,12 @@
+                 struct segment *seg = NULL;
+                 ret = av_read_frame(pls->ctx, pls->pkt);
+                 if (ret < 0) {
++                    if (ret == AVERROR_EOF && pls->period_eof) {
++                        ret = reopen_mov_child(s, pls);
++                        if (ret < 0)
++                            return ret;
++                        continue;
++                    }
+                     if (!avio_feof(&pls->pb.pub) && ret != AVERROR_EOF)
+                         return ret;
+                     break;
+@@ -2380,6 +2502,20 @@
+                         fill_timing_for_id3_timestamped_stream(pls);
+                     }
+ 
++                    if (pls->recording_timeline) {
++                        AVPacket *p = pls->pkt;
++                        AVRational time_base = get_timebase(pls);
++                        int64_t stamp = p->dts != AV_NOPTS_VALUE ? p->dts : p->pts;
++                        int64_t offset;
++                        if (pls->anchor_us != AV_NOPTS_VALUE && stamp != AV_NOPTS_VALUE) {
++                            pls->offset_us = av_sat_sub64(pls->anchor_us,
++                                av_rescale_q(stamp, time_base, AV_TIME_BASE_Q));
++                            pls->anchor_us = AV_NOPTS_VALUE;
++                        }
++                        offset = av_rescale_q(pls->offset_us, AV_TIME_BASE_Q, time_base);
++                        if (p->dts != AV_NOPTS_VALUE) p->dts = av_sat_add64(p->dts, offset);
++                        if (p->pts != AV_NOPTS_VALUE) p->pts = av_sat_add64(p->pts, offset);
++                    }
+                     if (c->first_timestamp == AV_NOPTS_VALUE &&
+                         pls->pkt->dts       != AV_NOPTS_VALUE)
+                         c->first_timestamp = av_rescale_q(pls->pkt->dts,
+@@ -2474,6 +2610,23 @@
+         ist = pls->ctx->streams[pls->pkt->stream_index];
+         st = pls->main_streams[pls->pkt->stream_index];
+ 
++        /* Attach the new configuration to the first packet actually returned
++         * from each stream, not to a packet discarded by seek filtering. */
++        if ((unsigned int)pls->pkt->stream_index < pls->nb_send_extradata &&
++            pls->send_extradata[pls->pkt->stream_index]) {
++            size_t size = ist->codecpar->extradata_size;
++            if (size && !av_packet_get_side_data(pls->pkt, AV_PKT_DATA_NEW_EXTRADATA, NULL)) {
++                uint8_t *extra = av_packet_new_side_data(pls->pkt,
++                                                        AV_PKT_DATA_NEW_EXTRADATA, size);
++                if (!extra) {
++                    av_packet_unref(pls->pkt);
++                    return AVERROR(ENOMEM);
++                }
++                memcpy(extra, ist->codecpar->extradata, size);
++            }
++            pls->send_extradata[pls->pkt->stream_index] = 0;
++        }
++
+         av_packet_move_ref(pkt, pls->pkt);
+         pkt->stream_index = st->index;
+ 
+@@ -2580,6 +2733,17 @@
+              * specified stream where we should look for the keyframes */
              pls->seek_stream_index = -1;
              pls->seek_flags |= AVSEEK_FLAG_ANY;
-         }
++        }
 +
 +        /* A byte-position reset is not a MOV demuxer reset: its fragment/sample
 +         * indexes still describe the pre-seek segment at those same offsets.
@@ -20,36 +254,74 @@ index fe008eee9a..ff5dd9effa 100644
 +        if (pls->ctx && pls->n_init_sections &&
 +            strstr(pls->ctx->iformat->name, "mov") &&
 +            current_segment(pls) && current_segment(pls)->key_type == KEY_NONE) {
-+            AVFormatContext *next = avformat_alloc_context();
-+            AVDictionary *options = NULL;
-+            int ret;
-+            if (!next)
-+                return AVERROR(ENOMEM);
-+            next->pb = pb;
-+            next->io_open = nested_io_open;
-+            next->interrupt_callback = s->interrupt_callback;
-+            next->flags |= s->flags & ~AVFMT_FLAG_CUSTOM_IO;
-+            next->probesize = pls->ctx->probesize;
-+            next->max_analyze_duration = pls->ctx->max_analyze_duration;
-+            pb->error = 0;
-+            ret = ff_copy_whiteblacklists(next, s);
-+            if (ret < 0) {
-+                avformat_free_context(next);
-+                return ret;
-+            }
-+            av_dict_copy(&options, c->seg_format_opts, 0);
-+            ret = avformat_open_input(&next, current_segment(pls)->url,
-+                                      pls->ctx->iformat, &options);
-+            av_dict_free(&options);
++            int ret = reopen_mov_child(s, pls);
 +            if (ret < 0)
 +                return ret;
-+            if (next->nb_streams != pls->ctx->nb_streams) {
-+                avformat_close_input(&next);
-+                return AVERROR_INVALIDDATA;
-+            }
-+            avformat_close_input(&pls->ctx);
-+            pls->ctx = next;
-+        }
+         }
      }
  
-     c->cur_timestamp = seek_timestamp;
+diff --git a/libavcodec/videotoolbox.c b/libavcodec/videotoolbox.c
+--- a/libavcodec/videotoolbox.c
++++ b/libavcodec/videotoolbox.c
+@@ -36,6 +36,7 @@
+ #include "hevc/hevcdec.h"
+ #include "hwaccel_internal.h"
+ #include "mpegvideo.h"
+ #include "proresdec.h"
++#include "refstruct.h"
+ #include <Availability.h>
+ #include <AvailabilityMacros.h>
+@@ -219,12 +220,12 @@
+ 
+     av_assert0(p - vt_extradata == vt_extradata_size);
+ 
+-    // save sps header (profile/level) used to create decoder session,
+-    // so we can detect changes and recreate it.
+-    if (vtctx)
+-        memcpy(vtctx->sps, h->ps.sps->data + 1, 3);
+-
+-    data = CFDataCreate(kCFAllocatorDefault, vt_extradata, vt_extradata_size);
++    data = CFDataCreate(kCFAllocatorDefault, vt_extradata, vt_extradata_size);
++    // Keep the parameter sets used to build the current decoder configuration.
++    if (data && vtctx) {
++        memcpy(vtctx->sps, h->ps.sps->data + 1, 3);
++        ff_refstruct_replace(&vtctx->h264_pps, h->ps.pps);
++    }
+     av_free(vt_extradata);
+     return data;
+ }
+@@ -397,6 +398,15 @@
+     VTContext *vtctx = avctx->internal->hwaccel_priv_data;
+     H264Context *h = avctx->priv_data;
++    const PPS *previous = vtctx->h264_pps, *current = h->ps.pps;
++
++    // A new avcC can carry different parameter sets at the same profile/level.
++    if (h->nal_unit_type == H264_NAL_IDR_SLICE && previous && current && previous != current &&
++        (previous->data_size != current->data_size ||
++         previous->sps->data_size != current->sps->data_size ||
++         memcmp(previous->data, current->data, current->data_size) ||
++         memcmp(previous->sps->data, current->sps->data, current->sps->data_size)))
++        vtctx->reconfig_needed = true;
+ 
+     if (h->is_avc == 1) {
+         return ff_videotoolbox_buffer_copy(vtctx, buffer, size);
+     }
+@@ -501,6 +511,7 @@
+     if (!vtctx)
+         return 0;
+ 
++    ff_refstruct_unref(&vtctx->h264_pps);
+     av_freep(&vtctx->bitstream);
+     if (vtctx->frame)
+         CVPixelBufferRelease(vtctx->frame);
+diff --git a/libavcodec/vt_internal.h b/libavcodec/vt_internal.h
+--- a/libavcodec/vt_internal.h
++++ b/libavcodec/vt_internal.h
+@@ -43,6 +43,7 @@
+     struct AVVideotoolboxContext *vt_ctx;
+ 
+     // Current H264 parameters (used to trigger decoder restart on SPS changes).
++    const struct PPS           *h264_pps;
+     uint8_t                     sps[3];
+     bool                        reconfig_needed;
+ 

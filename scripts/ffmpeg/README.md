@@ -3,14 +3,13 @@
 - Source commit: `5a1f107b4c78318f318897900acad1b6c6aa3f9d` (Windows existing 7.1.3 branch).
 - GitHub commit archive SHA-256: `971722f1268e84ac6b759ae0c0f3de2d6164ed40bd845e4769c89fd77b9b7f23`.
 - Apply `patches/series` in order on **both platforms**. Never apply the historical 4.4 patch to 7.
-- Windows avformat-61.dll now includes the complete series; the original matching headers/import libraries and other DLLs are retained. See windows-x64/build-info.json for hashes, configuration and validation scope.
+- See each platform's build-info.json for the patches actually included in its avformat binary. Windows retains the original matching headers/import libraries and other DLLs.
 
 ## Patch contracts
 
-1. `ffmpeg-7.1-legacy-hevc.patch`: unchanged existing Windows codec-id 12 reader.
-2. `ffmpeg-7.1-private-flv.patch`: opt-in `-flvflags legacy_hevc` writer (hvcC, NALs, signed CTS, EOS) and raw private Opus codec-id 13, 48 kHz mono/stereo. No OpusHead/pre-skip/multichannel mapping. Default HEVC writer remains upstream Enhanced FLV. Applications must request the flag to emit legacy HEVC; existing recording code is not modified to force it.
-3. `ffmpeg-7.1-enhanced-flv-fixes.patch`: minimal regression fixes, not the old Enhanced parser. Skip unknown FourCC/EOS before creating tracks, bound headers and feed av1C configOBUs on keyframes (including queued configuration updates).
-4. `ffmpeg-7.1-hls-fmp4-seek.patch`: recreate the MOV child demuxer when seeking an unencrypted EXT-X-MAP playlist. Resetting AVIO offsets while retaining old fragment/sample indexes can otherwise produce invalid H.264 NAL sizes. Encrypted playlists retain the upstream path. Both the Windows DLL and checked-in macOS artifact include this fix.
+1. `ffmpeg-7.1-flv-compat.patch`: consolidated legacy HEVC codec-id 12 reader/opt-in writer (`-flvflags legacy_hevc`), private Opus codec-id 13 (48 kHz mono/stereo), and Enhanced FLV fixes for unknown tags, bounded headers and av1C configuration updates. Enhanced HEVC remains the default writer. The resulting FLV sources are unchanged from the original three patches.
+2. `ffmpeg-7.1-hls-fmp4-seek.patch`: reopen the unencrypted MOV child on seek. For closed single-playlist byte-range recordings with a new MAP at each discontinuity, drain the old child, rebase DTS/PTS onto cumulative EXTINF time, and pass the new decoder configuration on each stream's first output packet. Live, encrypted and ordinary continuous playlists do not enable this clock mapping. On macOS, VideoToolbox H.264 also reopens its decoder session at an IDR when the active SPS/PPS changes.
+3. `ffmpeg-7.1-mov-fmp4-extension.patch`: add `fmp4` to the MOV demuxer's extensions without relaxing the HLS extension or protocol checks.
 
 ## macOS
 
@@ -32,6 +31,8 @@ cmake --build build/ffmpeg7-app -j8
 No formal dependencies are overwritten by building. Bundle collection validates the installed source marker, ABI group and build provenance, resolves all non-system dependencies, rewrites loader paths and ad-hoc signs them. After validation, explicitly invoke the bundler with `--output-dir "$PWD/third_party/ffmpeg/macos-arm64"`. Keep an old-library backup outside the source deployment and relink the entire player. Do not mix 4.x and 7.x libraries. Runtime/build caches may contain obsolete libraries; package only the declared dependency directory, not the whole build/bin.
 
 The macOS verifier also generates an unencrypted HLS/fMP4 fixture and checks 12 decoded frames at each of three seek targets against direct MP4 decoding, including timestamps and pixel hashes. The previous macOS library reproduced invalid NAL sizes and returned no frames on this fixture; the rebuilt library passes. FLV regression, dependency closure/ad-hoc signatures, CMake Release and xmake builds were also verified. This does not cover encrypted HLS, GUI repeated seeks, real network sources or hardware-backend acceptance. CMake and xmake both redeploy changed FFmpeg runtime libraries even without player source changes.
+
+On a macOS host with VideoToolbox H.264 decoding, add `--videotoolbox` to also verify that hardware decoding returns every frame without errors across a MAP change and after seeking.
 
 Prebuilt artifacts live under `third_party/ffmpeg/macos-arm64/` and `third_party/ffmpeg/windows-x64/`, with separate generated headers. The Windows verifier defaults to the latter. Update any explicit old `FFMPEG_ROOT` overrides in local CMake caches; automatic defaults and packaging use the new paths. This layout move preserves library/header bytes and symlink targets.
 

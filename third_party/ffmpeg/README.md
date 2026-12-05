@@ -16,8 +16,9 @@ to a complete candidate prefix for isolated CMake validation. Explicit overrides
 must point to a platform subdirectory or complete candidate prefix, not this parent directory.
 Deployment output layouts next to the executable are unchanged.
 
-Build provenance is in each platform's `build-info.json`. Both platform artifacts
-include the four patches in `scripts/ffmpeg/patches/series`, including HLS/fMP4 seek.
+Build provenance is in each platform's `build-info.json`. Both include FLV compatibility
+and the original HLS/fMP4 seek fix. macOS additionally supports `.fmp4` MOV URLs
+and discontinuous byte-range recordings; Windows still needs a rebuild for these changes.
 Windows retains the original matching codec/util/filter/scale/resample DLLs,
 headers and import libraries; only avformat was rebuilt there.
 Keep upstream licensing and corresponding-source obligations when distributing the libraries.

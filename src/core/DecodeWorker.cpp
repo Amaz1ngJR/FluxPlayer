@@ -87,6 +87,9 @@ void DecodeWorker::runVideo() {
         // 新 serial 同时解除 EOF 停泊，旧引用和凭证不能推进新队列。
         if (serial != lastSerial) {
             videoDecoder_->flush();
+            if (auto start = player_->seekFirstFrameStartNs_.load())
+                LOG_DEBUG("Seek first video packet: pts=" + std::to_string(packet->pts) +
+                          ", elapsedMs=" + std::to_string((steadyNowNs() - start) / 1'000'000));
             // 帧代际由控制路径发布，解码线程不能用迟到 serial 覆盖新边界。
             player_->lastEnqueuedVideoPTS_.store(0.0);
             player_->videoDrainedEof_.store(false);  // 退出 EOF 停泊态，恢复消费
@@ -478,6 +481,9 @@ bool DecodeWorker::enqueueVideoFrame(Frame& rawFrame, int serial) {
                 player_->samplesPlayedInFrame_.store(0);
             }
             player_->markSeekVideoAligned(framePTS);
+            if (auto start = player_->seekFirstFrameStartNs_.load())
+                LOG_DEBUG("Seek video enqueued: pts=" + std::to_string(framePTS) +
+                          ", elapsedMs=" + std::to_string((steadyNowNs() - start) / 1'000'000));
             clockController_->finishSeekToTarget();
         }
         if (!player_->firstFrameSignaled_.load()) player_->firstFrameSerial_.store(serial);

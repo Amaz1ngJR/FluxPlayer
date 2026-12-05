@@ -289,13 +289,10 @@ void Controller::render() {
         settingsModalWasOpen_ = false;
     }
 
-    // Flush throttled Lua seeks even after the slider stops reporting changes.
-    if (pendingLuaSeekProgress_ >= 0.0 && ImGui::GetTime() - lastLuaSeekDispatchTime_ >= 0.10) {
-        if (player_.getDuration() > 0.0)
-            player_.seek(pendingLuaSeekProgress_ * player_.getDuration());
+    // 先用最后一次拖动值绘制释放帧，再由控件提交实际释放位置。
+    // 提前清预览会在 SeekCommand 下一帧执行前画一次旧时钟。
+    if (!visible_ || showSettingsMenu_ || (!ImGui::IsMouseDown(0) && !ImGui::IsMouseReleased(0)))
         pendingLuaSeekProgress_ = -1.0;
-        lastLuaSeekDispatchTime_ = ImGui::GetTime();
-    }
 
     // 设置面板显示时，下面的 player surface 要「可见但不可点」，否则点击会穿透到
     // 视频控件上。但 settings 自身必须保持可交互——所以按 surface 单独禁用，
@@ -616,7 +613,8 @@ Controller::provideLuaData(const std::string& name) const {
     }
     if (name != "player") return {};
     const double duration = player_.getDuration();
-    const double current = player_.getCurrentTime();
+    const double current = pendingLuaSeekProgress_ >= 0.0 && duration > 0.0
+        ? pendingLuaSeekProgress_ * duration : player_.getCurrentTime();
     std::lock_guard<std::mutex> lock(downloadMutex_);
     return {{{"state", player_.isPaused() ? "paused" : (player_.isPlaying() ? "playing" : "stopped")},
              {"current", std::to_string(current)},
@@ -828,13 +826,18 @@ void Controller::handleLuaAction(
         pendingSkinOp_ = PendingSkinOp::RestoreDefault;
     } else if (action == "openSkinsFolder") {
         openInFileManager(Config::getAppDataDir() + "/skins");
+    } else if (action == "previewSeek") {
+        if (player_.getDuration() > 0.0)
+            pendingLuaSeekProgress_ = std::clamp(number("value", 0.0), 0.0, 1.0);
     } else if (action == "widgetChanged") {
         const auto id = payload.find("id");
         const auto value = payload.find("value");
         if (id == payload.end() || value == payload.end()) return;
         if (id->second == "playerSeek") {
-            // Keep the latest value until dispatch; a quick release must not lose the final seek.
-            pendingLuaSeekProgress_ = std::clamp(number("value", 0.0), 0.0, 1.0);
+            pendingLuaSeekProgress_ = -1.0;
+            const double duration = player_.getDuration();
+            if (duration > 0.0 && glfwGetWindowAttrib(window_.getGLFWWindow(), GLFW_FOCUSED))
+                player_.seek(std::clamp(number("value", 0.0), 0.0, 1.0) * duration);
         } else if (id->second == "playerBrightness") {
             player_.setBrightness(static_cast<float>(std::clamp(number("value", 1.0), 0.25, 2.0)));
         } else if (id->second == "playerVolume") {

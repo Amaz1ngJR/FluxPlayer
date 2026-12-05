@@ -35,7 +35,7 @@ public:
      * @param timeBase    视频流的时间基准，用于将 PTS 转换为秒
      * @return 成功返回 true，失败返回 false
      */
-    bool init(AVCodecParameters* codecParams, AVRational timeBase);
+    bool init(AVCodecParameters* codecParams, AVRational timeBase, bool forceSoftware = false);
 
     /** @brief 关闭解码器，释放解码器上下文和格式转换器 */
     void close();

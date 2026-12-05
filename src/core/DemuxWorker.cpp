@@ -16,6 +16,8 @@
 #include "FluxPlayer/utils/Logger.h"
 #include "FluxPlayer/utils/MediaSourceResolver.h"
 
+#include <cstring>
+
 extern "C" {
 #include <libavcodec/avcodec.h>
 }
@@ -31,7 +33,12 @@ constexpr int     kMinPktFrames        = 25;                // 各流最少缓�
 constexpr double  kMinQueueDurationSec = 1.0;               // 各流最少缓存时长门槛
 constexpr int     kBackpressureWaitMs  = 10;                // 背压等待粒度
 constexpr int     kEofParkWaitMs       = 10;                // EOF 停泊轮询粒度（等待 seek / quit）
-constexpr int     kDashSeekDebounceMs  = 300;               // 连续拖动/点击停止后再建立远程连接
+bool isHlsInput(Demuxer* demuxer) {
+    const auto* input = demuxer ? demuxer->getFormatContext() : nullptr;
+    return input && input->iformat && input->iformat->name &&
+        std::strcmp(input->iformat->name, "hls") == 0;
+}
+
 bool compatibleInputs(Demuxer* oldInput, Demuxer* nextInput) {
     if (!oldInput || !nextInput) return false;
     auto compatible = [&](int oldIdx, int nextIdx) {
@@ -77,7 +84,6 @@ void DemuxWorker::postSeek(double targetPTS) {
     std::lock_guard<std::mutex> lock(seekMutex_);
     seekRequest_.target = targetPTS;
     seekRequest_.pending = true;
-    lastSeekPostNs_.store(steadyNowNs(), std::memory_order_release);
     seekGeneration_.fetch_add(1, std::memory_order_release);
 
     // pending 与 serial/frame 边界必须在同一 seekMutex 临界区发布。run() 在取走 pending
@@ -161,26 +167,14 @@ bool DemuxWorker::processSeekRequest() {
     LOG_INFO("Processing seek request: " + std::to_string(seekTime) + " seconds");
 
     const auto* input = player_->demuxer_ ? player_->demuxer_->getFormatContext() : nullptr;
-    const bool hls = input && input->iformat && input->iformat->name &&
-        std::string(input->iformat->name) == "hls";
+    const bool hls = isHlsInput(player_->demuxer_.get());
+    const bool directHlsVod = hls && !player_->lastExtractedInfo_.isDash &&
+        sourceSession_.resolver == StreamResolverKind::Direct && !player_->demuxer_->isLiveStream();
 
+    // 进度条在松开时才提交目标。只合并已经排队的请求，不再等待手势结束。
     if (player_->lastExtractedInfo_.isDash || hls) {
-        // 用户连续点击/拖动会在数百毫秒内产生多个离散 seek。立即建连只会反复取消 TLS，
-        // 日志中 175→167→145→163→72→220 共浪费约 5 秒。等待短暂静默并持续吸收最新
-        // 目标，一次手势只建立最终一组视频/音频连接。
-        for (;;) {
-            const int64_t quietNs = steadyNowNs() - lastSeekPostNs_.load(std::memory_order_acquire);
-            const int64_t debounceNs = static_cast<int64_t>(kDashSeekDebounceMs) * 1'000'000;
-            if (quietNs >= debounceNs) break;
-            if (player_->shouldQuit_.load()) return true;
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
-            double newerTarget;
-            if (takePendingSeek(newerTarget, &generation)) seekTime = newerTarget;
-        }
-        // 静默期结束前恰好到达的最后目标再取一次，避免 10ms 边界竞态。
         double newestTarget;
         if (takePendingSeek(newestTarget, &generation)) seekTime = newestTarget;
-        LOG_INFO("Network seek debounce settled at " + std::to_string(seekTime) + " seconds");
     }
 
     // DASH 类型不能用 dashMerger_ 是否非空判断：一次网络失败会清空对象，但下一次 seek
@@ -211,7 +205,17 @@ bool DemuxWorker::processSeekRequest() {
         return false;
     }
     bool seekOk = false;
-    if (hls && !forceSourceRefresh_ && !sourceSession_.videoUrl.empty()) {
+    // 上次读包正常时可直接定位。顶层 pb 只读播放列表，读完清单的 EOF 不代表
+    // 媒体 EOF；被打断的嵌套 AVIO 则必须按 lastIoResult 走重开路径。
+    if (directHlsVod && !forceSourceRefresh_ && !sourceSession_.videoUrl.empty() &&
+        player_->demuxer_->lastIoResult() == Demuxer::IoResult::Ok &&
+        (!input->pb || !input->pb->error)) {
+        seekOk = player_->demuxer_->seek(seekTimestamp, &seekGeneration_, generation);
+        if (seekOk) LOG_DEBUG("HLS VOD seek reused current input");
+    }
+    if (player_->shouldQuit_.load() || seekGeneration_.load(std::memory_order_acquire) != generation)
+        return true;
+    if (hls && !seekOk && !forceSourceRefresh_ && !sourceSession_.videoUrl.empty()) {
         // Interrupting a nested HLS read may leave its init-section / child
         // MOV AVIO in a failed state. A successful top-level seek does not
         // repair those objects. Reopen the playlist before relocating.
@@ -286,6 +290,8 @@ bool DemuxWorker::processSeekRequest() {
         // 精确解码窗口，不能把 CDN 等待时间算进 decode timeout。
         player_->clockController_->resetSeekTimer();
         player_->seekDemuxReady_.store(true, std::memory_order_release);
+        if (auto start = player_->seekFirstFrameStartNs_.load())
+            LOG_DEBUG("Seek demux ready: elapsedMs=" + std::to_string((steadyNowNs() - start) / 1'000'000));
         LOG_INFO("Seek: target PTS = " + std::to_string(seekTime) +
                  ", decode timeout=" + std::to_string(player_->seekTimeoutSeconds()) + "s");
     } else {
@@ -501,8 +507,11 @@ void DemuxWorker::run() {
             if (seekRequest_.pending.load()) continue;
             readGeneration = seekGeneration_.load(std::memory_order_acquire);
         }
+        const bool allowSeekReadGrace = !isLiveStream_ && !player_->lastExtractedInfo_.isDash &&
+            sourceSession_.resolver == StreamResolverKind::Direct && isHlsInput(demuxer_.get());
         if (demuxer_->readPacket(packet, &seekGeneration_, readGeneration,
-                                recordingService_ ? recordingService_->readWakeFlag() : nullptr)) {
+                                recordingService_ ? recordingService_->readWakeFlag() : nullptr,
+                                allowSeekReadGrace)) {
             readRetryCount = 0;
             retryDelayMs = 100;
 

@@ -330,31 +330,32 @@ void ImGuiBackend::submit(const DrawCommand& cmd) {
         case DrawType::Slider: {
             ImGui::SetCursorScreenPos(min);
             ImGui::SetNextItemWidth(cmd.bounds.width);
+            const bool seek = currentSurface_ == "player" && cmd.id == "playerSeek" && cmd.action.empty();
+            bool edited = false;
+            float value = static_cast<float>(cmd.value);
             if (cmd.invisible) {
                 ImGui::InvisibleButton(("##flux_slider_" + cmd.id).c_str(),
                                        {std::max(1.0f, cmd.bounds.width), std::max(1.0f, cmd.bounds.height)});
-                if (ImGui::IsItemActive() && ImGui::IsMouseDown(0)) {
+            } else {
+                edited = ImGui::SliderFloat(("##flux_slider_" + cmd.id).c_str(), &value,
+                    static_cast<float>(cmd.minimum), static_cast<float>(cmd.maximum), "%.3f",
+                    seek ? ImGuiSliderFlags_NoInput : ImGuiSliderFlags_None);
+            }
+            const bool held = ImGui::IsItemActive() && ImGui::IsMouseDown(0);
+            const bool released = seek && ImGui::IsItemDeactivated() && ImGui::IsMouseReleased(0);
+            if (edited || ((seek || cmd.invisible) && held) || released) {
+                BackendEvent event;
+                event.type = BackendEvent::Type::SliderChanged;
+                event.id = cmd.id;
+                event.action = seek && held ? "previewSeek" : cmd.action;
+                event.number = value;
+                if ((cmd.invisible || seek) && (held || released)) {
                     const auto mouse = ImGui::GetIO().MousePos;
                     const double ratio = cmd.vertical
                         ? 1.0 - (mouse.y - min.y) / std::max(1.0f, cmd.bounds.height)
                         : (mouse.x - min.x) / std::max(1.0f, cmd.bounds.width);
-                    BackendEvent event;
-                    event.type = BackendEvent::Type::SliderChanged;
-                    event.id = cmd.id;
-                    event.action = cmd.action;
                     event.number = cmd.minimum + std::clamp(ratio, 0.0, 1.0) * (cmd.maximum - cmd.minimum);
-                    events_.push_back(std::move(event));
                 }
-                break;
-            }
-            float value = static_cast<float>(cmd.value);
-            if (ImGui::SliderFloat(("##flux_slider_" + cmd.id).c_str(), &value,
-                                   static_cast<float>(cmd.minimum), static_cast<float>(cmd.maximum))) {
-                BackendEvent event;
-                event.type = BackendEvent::Type::SliderChanged;
-                event.id = cmd.id;
-                event.action = cmd.action;
-                event.number = value;
                 events_.push_back(std::move(event));
             }
             break;

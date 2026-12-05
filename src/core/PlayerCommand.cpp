@@ -32,7 +32,7 @@ size_t CommandQueue::size() const {
 // 的递归（公开方法投递命令、命令 execute 调用 *Internal 真正落地）。
 
 void SeekCommand::execute(Player& player) {
-    player.seekInternal(targetSec);
+    player.seekInternal(targetSec, requestNs);
 }
 
 void PauseCommand::execute(Player& player) {

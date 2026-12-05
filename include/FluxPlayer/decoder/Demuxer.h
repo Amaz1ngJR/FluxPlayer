@@ -86,7 +86,8 @@ public:
      */
     // 可选 generation 须在本次调用结束前有效；缺省仍响应 externalStop_。
     bool readPacket(AVPacket* packet, const std::atomic<uint64_t>* generation = nullptr,
-                    uint64_t expectedGeneration = 0, const std::atomic<bool>* controlWake = nullptr);
+                    uint64_t expectedGeneration = 0, const std::atomic<bool>* controlWake = nullptr,
+                    bool allowSeekReadGrace = false);
 
     /// 最近一次 readPacket 的 FFmpeg 返回值，用于区分 EAGAIN、EOF 和永久错误。
     int getLastReadError() const { return m_lastReadError; }
@@ -211,6 +212,7 @@ private:
     std::atomic<const std::atomic<bool>*> externalStop_;
     std::atomic<bool> cancelled_{false};
     std::atomic<int64_t> deadlineNs_{0}; ///< 回调可能由协议内部线程读取，按原子快照发布。
+    std::atomic<int64_t> seekReadGraceNs_{0}; ///< 0 禁用，-1 待触发，-2 已中断，否则为截止时间。
     bool isSuperseded() const;
     bool isControlWake() const;
     std::atomic<const std::atomic<bool>*> controlWake_{nullptr};
