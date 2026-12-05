@@ -144,8 +144,41 @@ long Config::getFileModTime() {
 namespace {
 using Settings = Config::Settings;
 
+/// 路径值损坏的判定：外部工具（如按 GBK 读写 UTF-8 的脚本）会把中文字节解成 U+FFFD，
+/// 再写成窄字符后成为 '?'，Windows 会以 ERROR_INVALID_NAME 拒绝整条路径。
+bool isMangledPath(const std::string& value) {
+    return value.find("\xEF\xBF\xBD") != std::string::npos;
+}
+
+// 收下 ini 里的路径前先自检，坏值不要让它在合并/录制/截图时才炸。
+// 返回 false 表示该值不该采用；mangled 置位表示是文件已损坏（而非仅仅不可用）。
+bool sanitizeDirSetting(const std::string& value, std::string& out, bool& mangled) {
+    mangled = false;
+    if (value.empty()) return false;
+    if (isMangledPath(value)) {
+        mangled = true;
+        LOG_WARN("Config path contains U+FFFD (was mangled by a non-UTF-8 writer); falling back to default: " + value);
+        return false;
+    }
+    std::error_code ec;
+    const auto dir = std::filesystem::u8path(value);
+    if (!std::filesystem::exists(dir, ec) || ec) {
+        std::filesystem::create_directories(dir, ec);
+        if (ec) {
+            LOG_WARN("Config path is not usable (" + std::to_string(ec.value()) + ": " + ec.message() +
+                     "); falling back to default: " + value);
+            return false;
+        }
+    }
+    out = value;
+    return true;
+}
+
 // Unknown keys are ignored for forward compatibility. Invalid known keys never mutate s.
-bool applyIniSetting(Settings& s, const std::string& key, const std::string& value) {
+// mangled 置位表示该值是文件已损坏的结果（而非常规的非法值），需要回写磁盘自愈。
+bool applyIniSetting(Settings& s, const std::string& key, const std::string& value,
+                     bool& mangled) {
+    mangled = false;
     using namespace SettingsParsing;
     static constexpr std::pair<const char*, bool Settings::*> flags[] = {
         {"logFileEnabled", &Settings::logFileEnabled}, {"uiVisible", &Settings::uiVisible},
@@ -185,9 +218,18 @@ bool applyIniSetting(Settings& s, const std::string& key, const std::string& val
         if (value.empty()) return false;
         s.skinId = value;
     } else if (key == "aiSubtitleLanguage") s.aiSubtitleLanguage = value.empty() ? "auto" : value;
-    else if (key == "logFilePath") s.logFilePath = value.empty() ? Config::getAppDataDir() + "/fluxplayer.log" : value;
-    else if (key == "screenshotDir") s.screenshotDir = value;
-    else if (key == "recordDir") s.recordDir = value;
+    else if (key == "logFilePath") {
+        // 日志文件本身由 Logger 建父目录，这里只挡掉已被损坏的路径。
+        if (value.empty()) return false;
+        if (isMangledPath(value)) {
+            mangled = true;
+            LOG_WARN("logFilePath contains U+FFFD; falling back to default: " + value);
+            return false;
+        }
+        s.logFilePath = value;
+    }
+    else if (key == "screenshotDir") return sanitizeDirSetting(value, s.screenshotDir, mangled);
+    else if (key == "recordDir") return sanitizeDirSetting(value, s.recordDir, mangled);
     else if (key == "subtitleFontPath") s.subtitleFontPath = value;
     else if (key == "aiSubtitleModel") s.aiSubtitleModel = value;
     else if (key == "httpProxy") s.httpProxy = value;
@@ -234,6 +276,7 @@ bool applyIniSetting(Settings& s, const std::string& key, const std::string& val
 // 从配置文件加载设置（不存在则自动生成默认配置）
 bool Config::load() {
     bool fileExists = false;
+    bool needsRewrite = false;  // 有键因文件损坏被拒，需回写磁盘自愈
     Settings loaded;
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -263,7 +306,11 @@ bool Config::load() {
                 value.erase(0, value.find_first_not_of(" \t"));
                 value.erase(value.find_last_not_of(" \t\r") + 1);
 
-                if (!applyIniSetting(loaded, key, value)) LOG_WARN("Invalid config value, keeping previous setting: " + key);
+                bool mangled = false;
+                if (!applyIniSetting(loaded, key, value, mangled)) {
+                    LOG_WARN("Invalid config value, keeping previous setting: " + key);
+                    if (mangled) needsRewrite = true;
+                }
             }
 
             if (file.bad()) { LOG_ERROR("Failed to read config: " + configPath_); return false; }
@@ -289,6 +336,13 @@ bool Config::load() {
         Logger::getInstance().enableFileOutput(loaded.logFilePath);
     } else {
         Logger::getInstance().disableFileOutput();
+    }
+
+    // 有键因 U+FFFD 损坏被拒时把修正后的值写回，避免坏路径在下次启动再被读到。
+    // 该场景下注释本已损坏，重写整份配置不损失信息。
+    if (needsRewrite) {
+        LOG_WARN("Config contained mangled values; rewriting with corrected settings: " + configPath_);
+        save();
     }
 
     // 读取现有配置不触碰磁盘；保留注释及尚未识别的键。

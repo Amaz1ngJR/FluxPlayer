@@ -14,10 +14,21 @@
 #include <glad/glad.h>
 #include <GLFW/glfw3.h>
 #include <algorithm>
+#include <cstdlib>
 #include <numeric>
 #include <utility>
 
 namespace FluxPlayer {
+
+namespace {
+// GLAD targets 3.3; load the optional KHR_debug entry point at runtime.
+void APIENTRY logGlError(GLenum, GLenum type, GLuint id, GLenum, GLsizei,
+                         const GLchar* message, const void*) noexcept {
+    constexpr GLenum debugTypeError = 0x824C;
+    if (type != debugTypeError) return;
+    try { LOG_ERROR("OpenGL driver [" + std::to_string(id) + "]: " + message); } catch (...) {}
+}
+} // namespace
 
 Window::Window(int width, int height, const std::string& title)
     : m_window(nullptr)
@@ -93,6 +104,9 @@ bool Window::init(bool scaleToMonitor) {
     glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
     glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
     glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
+    const char* trace = std::getenv("FLUX_GL_TRACE");
+    const bool traceErrors = trace && std::string(trace) == "1";
+    glfwWindowHint(GLFW_OPENGL_DEBUG_CONTEXT, traceErrors ? GLFW_TRUE : GLFW_FALSE);
 #ifdef _WIN32
     glfwWindowHint(GLFW_SCALE_TO_MONITOR, scaleToMonitor ? GLFW_TRUE : GLFW_FALSE);
 #else
@@ -130,6 +144,18 @@ bool Window::init(bool scaleToMonitor) {
         return false;
     }
     LOG_DEBUG("GLAD initialized successfully");
+    if (traceErrors) {
+        using RegisterCallback = void (APIENTRY *)(GLDEBUGPROC, const void*);
+        auto install = reinterpret_cast<RegisterCallback>(glfwGetProcAddress("glDebugMessageCallback"));
+        if (install && (glfwExtensionSupported("GL_KHR_debug") ||
+            glfwGetWindowAttrib(m_window, GLFW_CONTEXT_VERSION_MAJOR) * 10 +
+            glfwGetWindowAttrib(m_window, GLFW_CONTEXT_VERSION_MINOR) >= 43)) {
+            install(logGlError, nullptr);
+            glEnable(0x92E0); // GL_DEBUG_OUTPUT
+            glEnable(0x8242); // GL_DEBUG_OUTPUT_SYNCHRONOUS
+            LOG_INFO("Synchronous OpenGL error tracing enabled");
+        } else LOG_WARN("GL_KHR_debug unavailable; OpenGL error tracing disabled");
+    }
 
     // 步骤5：设置窗口用户指针，用于回调函数访问 Window 对象
     glfwSetWindowUserPointer(m_window, this);

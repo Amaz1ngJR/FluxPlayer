@@ -502,13 +502,13 @@ python3 scripts/ffmpeg/verify_ffmpeg_macos.py \
 
 ### Windows
 
-项目 Windows FFmpeg 已集成在 `third_party/ffmpeg/windows-x64/` 中，版本标识为 `n7.1.3-43-g5a1f107b4c-20260331`（头文件与 DLL 一致），无需额外安装。两平台资源归于同一个 FFmpeg 目录，但各自保留 include/lib/bin，不能交叉覆盖。
+项目 Windows FFmpeg 已集成在 `third_party/ffmpeg/windows-x64/` 中，版本标识为 `n7.1.3-43-g5a1f107b4c-20261205`（头文件与 DLL 一致），无需额外安装。两平台资源归于同一个 FFmpeg 目录，但各自保留 include/lib/bin，不能交叉覆盖。
 
 Windows 的 CMake/xmake 默认使用该新路径。`scripts/package_windows.ps1` 会先检查头文件、导入库和核心 DLL，再显式传入 `FFMPEG_ROOT` 和 `build/bin` 输出目录，覆盖旧打包缓存中的路径；安装阶段继续按依赖闭包收集 DLL 到 staging 根目录，Inno Setup 将它们安装到 EXE 同级。手工 CMake 构建若使用过旧的显式路径，可执行 `cmake -S . -B build/cmake -DFFMPEG_ROOT:PATH="$PWD/third_party/ffmpeg/windows-x64"` 更新缓存；xmake 迁移后建议运行 `xmake -r`。
 
 上游原生支持 Enhanced FLV 的 `hvc1` H.265，但不原生支持旧式私有 FLV 的 HEVC codec-id 12。项目为对应源码新增 `scripts/ffmpeg/patches/ffmpeg-7.1-flv-compat.patch` 与 Windows 构建入口；验证统一使用 `scripts/ffmpeg/verify_ffmpeg_windows.py`，由 Python 编译小型 C 探针，在隔离目录加载项目 DLL 与候选补丁 DLL，对比实际解码帧、时间戳与像素摘要，不依赖系统 `ffmpeg.exe` / `ffprobe.exe`。详见[FFmpeg 封装兼容补丁](docs/硬件加速解码技术文档.md#ffmpeg-封装兼容补丁)。
 
-Windows `avformat-61.dll` 已在匹配的源码/构建环境中应用此前的 FLV 与 HLS 定位补丁；本次 `.fmp4` 扩展名及不连续录像时间轴修复仍需重建 DLL。已有版本包含显式 legacy HEVC 写入、私有 Opus 和 Enhanced 修复；其余 DLL、头文件和导入库保持原配套版本。Windows 隔离加载回归已验证 300 帧 HEVC 画面及时间戳、新写入路径、单/双声道 Opus、AV1/VP9、AV1 配置独立起播、异常标签与截断头，并保留原有 611 项容器/协议能力。来源、配置、补丁和 DLL 哈希见 `third_party/ffmpeg/windows-x64/build-info.json`。可用 `python scripts/ffmpeg/verify_ffmpeg_windows.py --self-test --cc C:/msys64/mingw64/bin/gcc.exe --avformat-dll third_party/ffmpeg/windows-x64/bin/avformat-61.dll` 复验；GUI、硬件解码和真实网络流另行验收。
+Windows `avformat-61.dll` 已在匹配的源码/构建环境中按[当前补丁序列](scripts/ffmpeg/patches/series)重建，包含合并后的 FLV 兼容补丁、`.fmp4` 扩展名支持，以及不连续字节范围录像的跨段时间轴修复（v0.10.0 此前只在 macOS 验证）。其余 DLL、头文件和导入库保持原配套版本。Windows 隔离加载回归验证了 `.fmp4` 契约、300 帧 HEVC 画面及时间戳、显式 legacy 与默认 Enhanced 写入路径、单/双声道 Opus、AV1/VP9、AV1 配置独立起播、异常标签与截断头，并保留原有 611 项容器/协议能力。来源、配置、补丁和 DLL 哈希见 `third_party/ffmpeg/windows-x64/build-info.json`。可用 `python scripts/ffmpeg/verify_ffmpeg_windows.py --self-test --cc C:/msys64/mingw64/bin/gcc.exe --avformat-dll third_party/ffmpeg/windows-x64/bin/avformat-61.dll` 复验；GUI 播放、D3D11VA 硬件解码和真实网络流另行验收。
 
 使用 xmake 构建时，需要 MinGW-w64 编译器，运行 `setup_env.ps1` 初始化构建环境：
 

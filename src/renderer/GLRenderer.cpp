@@ -88,6 +88,18 @@ bool GLRenderer::init(int videoWidth, int videoHeight) {
     LOG_INFO("Initializing OpenGL renderer for " + std::to_string(videoWidth) + "x" +
              std::to_string(videoHeight) + " video");
 
+    // The opening screen shares this context. An outstanding error is not the
+    // result of allocating a video texture. Keep unexpected errors fatal.
+    for (GLenum err; (err = glGetError()) != GL_NO_ERROR;) {
+        if (err != GL_INVALID_OPERATION) {
+            char code[16];
+            snprintf(code, sizeof(code), "0x%04X", err);
+            LOG_ERROR(std::string("GL error on entering renderer init: ") + code);
+            return false;
+        }
+        LOG_WARN("GL_INVALID_OPERATION already pending before renderer init");
+    }
+
     // 步骤1：加载并编译着色器程序
     // 顶点着色器：处理顶点位置
     // 片段着色器：进行 YUV→RGB 转换
@@ -97,6 +109,8 @@ bool GLRenderer::init(int videoWidth, int videoHeight) {
         LOG_ERROR("Failed to load video shaders");
         return false;
     }
+
+    if (!checkGLError("Video shader setup")) return false;
 
     // 步骤2：设置纹理采样器 uniform
     // texY, texU, texV 对应三个纹理单元（GL_TEXTURE0/1/2）
@@ -108,10 +122,12 @@ bool GLRenderer::init(int videoWidth, int videoHeight) {
     // 色彩相关 uniform（矩阵 / 范围 / 传递函数 / 色域）由 applyResolveUniforms
     // 在每次绘制前统一写入；这里不再设默认值，避免两处默认值不一致。
     m_shader->unuse();
+    if (!checkGLError("Video sampler setup")) return false;
     LOG_DEBUG("Shader uniforms set successfully");
 
     // 步骤3：创建全屏四边形（用于显示视频）
     setupQuad();
+    if (!checkGLError("Fullscreen quad setup")) return false;
 
     // 步骤4：创建 YUV 三个纹理对象
     glGenTextures(1, &m_textureY);
@@ -128,6 +144,7 @@ bool GLRenderer::init(int videoWidth, int videoHeight) {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);  // 水平方向边缘夹紧
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);  // 垂直方向边缘夹紧
     // 分配纹理内存（单通道红色，8位无符号整数）
+    if (!checkGLError("Y texture binding and parameters")) return false;
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RED, m_videoWidth, m_videoHeight, 0, GL_RED, GL_UNSIGNED_BYTE, nullptr);
     if (!checkGLError("Y texture glTexImage2D")) return false;
     LOG_DEBUG("Y texture initialized: " + std::to_string(m_videoWidth) + "x" + std::to_string(m_videoHeight));

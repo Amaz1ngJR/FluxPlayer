@@ -52,6 +52,7 @@ extern "C" {
 
 #include <filesystem>
 #include <cmath>
+#include <string>
 #include <algorithm>
 #include <chrono>
 #include <condition_variable>
@@ -88,6 +89,27 @@ template<class F> struct Cleanup {
     ~Cleanup() { (*this)(); }
 };
 template<class F> Cleanup<F> onExit(F fn) { return {std::move(fn)}; }
+
+/// 流拷贝合并的时间轴游标（输出时间基）。
+///
+/// 片段起点必须由上一片段**实际写出的末 DTS** 推导，不能用容器时长：容器时长是最后
+/// 一包的结束时刻，比末 DTS 晚一帧/一个采样块，用它推进偏移会让下一片段的首包落在
+/// 上一片段尾部之内。mp4 的 muxer 会静默重排掩盖这个错误，matroska 则直接以
+/// "non monotonically increasing dts" 拒绝——所以问题只在 mkv 落地时暴露。
+///
+/// 末 DTS 只能在写完整个片段后由调用方给出（av_interleaved_write_frame 会接管并可能
+/// 改写包，写完后再读 pkt->dts 已不可靠），因此游标只保留"下一起点"这一个状态。
+struct StreamCursor {
+    int64_t next = 0;  ///< 下一片段首包的 DTS（相对于合并起点）
+
+    /// 把片段首包对齐到 next，返回该片段所有时间戳需要的位移
+    int64_t alignTo(int64_t firstDts) const { return next - firstDts; }
+
+    /// 片段写完后推进到其末 DTS 之后；maxDts 为 AV_NOPTS_VALUE 时保持不动
+    void advancePast(int64_t maxDts) {
+        if (maxDts != AV_NOPTS_VALUE) next = maxDts + 1;
+    }
+};
 
 int interruptMerge(void* opaque) {
     return static_cast<std::atomic<bool>*>(opaque)->load() ? 1 : 0;
@@ -666,7 +688,7 @@ bool runStreamCopy(const std::vector<ClipInfo>& infos, const std::string& output
 
     int outVIdx = -1, outAIdx = -1;
     bool headerWritten = false;
-    int64_t streamOffset[2] = {0, 0};  // 各输出流累计时间偏移（各自 time_base）
+    StreamCursor cursor[2];  // 视频/音频各一条时间轴，均在各自输出流的时间基下
 
     auto cleanup = onExit([&]() {
         if (out) {
@@ -712,8 +734,9 @@ bool runStreamCopy(const std::vector<ClipInfo>& infos, const std::string& output
             headerWritten = true;
         }
 
-        // 逐包读取并平移时间戳；各流统一按文件时长推进偏移，保持 A/V 对齐
+        // 逐包读取并平移时间戳：每流各自对齐到自己的游标，A/V 由各自的真实数据驱动
         int64_t fileFirst[2] = {AV_NOPTS_VALUE, AV_NOPTS_VALUE};
+        int64_t segmentMax[2] = {AV_NOPTS_VALUE, AV_NOPTS_VALUE};
         AVPacket* pkt = av_packet_alloc();
         auto freePacket = onExit([&]() { av_packet_free(&pkt); });
         if (!pkt) { avformat_close_input(&in); cleanup(); err = "Cannot allocate packet"; return false; }
@@ -731,12 +754,14 @@ bool runStreamCopy(const std::vector<ClipInfo>& infos, const std::string& output
             if (pkt->dts == AV_NOPTS_VALUE) pkt->dts = pkt->pts;
             if (fileFirst[slot] == AV_NOPTS_VALUE)
                 fileFirst[slot] = (pkt->dts != AV_NOPTS_VALUE) ? pkt->dts : 0;
-            int64_t base = streamOffset[slot] - fileFirst[slot];
+            const int64_t base = cursor[slot].alignTo(fileFirst[slot]);
             if (pkt->pts != AV_NOPTS_VALUE) pkt->pts += base;
             if (pkt->dts != AV_NOPTS_VALUE) pkt->dts += base;
             pkt->stream_index = outIdx;
             pkt->pos = -1;
+            const int64_t sentDts = pkt->dts;  // muxer 会接管包，先留快照
             const int writeRet = av_interleaved_write_frame(out, pkt);
+            if (writeRet >= 0 && sentDts > segmentMax[slot]) segmentMax[slot] = sentDts;
             av_packet_unref(pkt);
             if (writeRet < 0) {
                 av_packet_free(&pkt); avformat_close_input(&in); cleanup();
@@ -748,11 +773,10 @@ bool runStreamCopy(const std::vector<ClipInfo>& infos, const std::string& output
             avformat_close_input(&in); cleanup(); err = "Failed to read input"; return false;
         }
 
-        // 推进各输出流偏移（流拷贝下片段都是整段，按片段时长推进，保持 A/V 同步）
-        double dur = infos[i].clipDuration > 0 ? infos[i].clipDuration : 0.0;
-        streamOffset[0] += secToTs(dur, out->streams[outVIdx]->time_base);
-        if (keepAudio) streamOffset[1] += secToTs(dur, out->streams[outAIdx]->time_base);
-        processed.store(processed.load() + dur);
+        // 各流游标推进到本片段实际写出的末 DTS 之后，供下一片段对齐
+        cursor[0].advancePast(segmentMax[0]);
+        if (keepAudio) cursor[1].advancePast(segmentMax[1]);
+        processed.store(processed.load() + (infos[i].clipDuration > 0 ? infos[i].clipDuration : 0.0));
         avformat_close_input(&in);
     }
 
@@ -2891,7 +2915,17 @@ void VideoMerger::mergeLoop(std::vector<MergeClip> clips, std::string outputPath
                 return;
             }
         }
-        if (!final.parent_path().empty()) std::filesystem::create_directories(final.parent_path());
+        // 不抛异常的版本：路径来自配置/UI，含非法字符（如 U+FFFD 经 ANSI 转换后的 '?'）
+        // 时只应回报可读错误，不该让 filesystem_error 冒到用户面前。
+        if (!final.parent_path().empty()) {
+            std::error_code dirEc;
+            std::filesystem::create_directories(final.parent_path(), dirEc);
+            if (dirEc) {
+                fail("Cannot create output directory: " + final.parent_path().u8string() +
+                     " (" + std::to_string(dirEc.value()) + ": " + dirEc.message() + ")");
+                return;
+            }
+        }
         std::string err;
         if (!staging.create(final.u8string(), err)) { fail(err); return; }
         temporaryPath = (staging.path / (std::string("output") + final.extension().u8string())).u8string();
