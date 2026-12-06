@@ -23,6 +23,13 @@ namespace FluxPlayer {
 
 class Window;
 
+struct FontRoles {
+    ImFont* body = nullptr;
+    ImFont* title = nullptr;
+    ImFont* mono = nullptr;
+    ImFont* subtitle = nullptr;
+};
+
 /**
  * @brief 共享 UI 上下文（窗口 + ImGui + 字体）
  *
@@ -64,15 +71,19 @@ public:
      */
     bool shouldClose() const;
 
-    /// HomeScreen "FLUX PLAYER" 大标题字体（36px ShareTechMono；加载失败 = nullptr）
+    /// HomeScreen "FLUX PLAYER" 大标题字体（优先 36px ShareTechMono）
     ImFont* titleFont()    const { return titleFont_; }
-    /// 默认字体（16px，含 CJK 简体常用 ~2500 字）
+    /// 默认字体（16px，含 BMP CJK 字形，具体覆盖范围取决于字体文件）
     ImFont* defaultFont()  const { return defaultFont_; }
-    /// 字幕字体（22px，含 CJK + 拉丁 + 希腊 + 数学符号等扩展范围）
+    /// 字幕字体（通常为 22px，受字体文件与 atlas 限制时可回退到默认字体）
     ImFont* subtitleFont() const { return subtitleFont_; }
     /// SVG monospace role, independent of the decorative display font.
     ImFont* monoFont() const { return monoFont_; }
-    /// Register in the current atlas before backend initialization (also for direct playback).
+    /// Register all roles in the current ImGui atlas once, before backend initialization.
+    /// The atlas owns all returned fonts.
+    static FontRoles loadFontRoles();
+
+    /// Register the monospace role independently; prefer loadFontRoles for new contexts.
     static ImFont* loadMonoFont();
 
     /// Start a frame in logical UI coordinates; refresh font rasterization on DPI changes.
@@ -83,9 +94,6 @@ public:
     bool initialized() const { return initialized_; }
 
 private:
-    /// 加载所有字体（必须在 ImGui_ImplOpenGL3_Init 之前调用，否则 atlas 不会重建）
-    void loadFonts();
-
     std::unique_ptr<Window> window_;
     bool    initialized_     = false;
     bool    backendsInited_  = false;

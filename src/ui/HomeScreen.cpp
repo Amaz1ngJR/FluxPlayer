@@ -3,6 +3,7 @@
 #include "FluxPlayer/ui/FluxUI/ImGuiBackend.h"
 #include "FluxPlayer/ui/SkinManager.h"
 #include "FluxPlayer/ui/UiContext.h"
+#include "FluxPlayer/ui/UiLanguage.h"
 #include "FluxPlayer/ui/Window.h"
 #include "FluxPlayer/utils/Config.h"
 #include "FluxPlayer/utils/HardwareInfo.h"
@@ -86,13 +87,35 @@ HomeScreenResult HomeScreen::run() {
         window->pollEvents();
         if (dropReceived_) {
             dropReceived_ = false;
-            selectedFile_ = droppedFile_;
-            fileSelected_ = true;
-            errorMessage_.clear();
+            if (errorMessage_.empty()) {
+                selectedFile_ = droppedFile_;
+                fileSelected_ = true;
+            }
         }
 
         UiContext::beginFrame();
+        const auto errorPopup = translateUi("Media error") + "###homeMediaError";
+        if (!errorMessage_.empty() && !ImGui::IsPopupOpen(errorPopup.c_str())) {
+            ImGui::OpenPopup(errorPopup.c_str());
+        }
         renderUI();
+        if (!errorMessage_.empty()) {
+            ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing,
+                                    {0.5f, 0.5f});
+            if (ImGui::BeginPopupModal(errorPopup.c_str(), nullptr,
+                                       ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) {
+                const auto message = translateUi(errorMessage_);
+                ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + ImGui::GetFontSize() * 28.0f);
+                ImGui::TextUnformatted(message.c_str());
+                ImGui::PopTextWrapPos();
+                const auto dismiss = translateUi("OK");
+                if (ImGui::Button(dismiss.c_str()) || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+                    errorMessage_.clear();
+                    ImGui::CloseCurrentPopup();
+                }
+                ImGui::EndPopup();
+            }
+        }
 
         if (fileSelected_ || mergeRequested_ || superResolutionRequested_ || settingsRequested_) {
             result.mediaPath = fileSelected_ ? selectedFile_ : std::string{};
@@ -141,8 +164,8 @@ void HomeScreen::chooseLocalFile() {
         "*.m4v", "*.3gp", "*.mp3", "*.wav", "*.flac", "*.aac", "*.ogg", "*.m4a",
         "*.mka", "*.opus", "*.jpg", "*.jpeg", "*.png", "*.yuv", "*.nv12"
     };
-    const char* selected = tinyfd_openFileDialog("Select Media File", "", 23, filters,
-                                                  "Media Files", 0);
+    const char* selected = tinyfd_openFileDialog(translateUi("Select Media File").c_str(), "", 23, filters,
+                                                  translateUi("Media Files").c_str(), 0);
     if (!selected) return;
     selectedFile_ = selected;
     fileSelected_ = true;

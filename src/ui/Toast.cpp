@@ -4,6 +4,7 @@
  */
 
 #include "FluxPlayer/ui/Toast.h"
+#include "FluxPlayer/ui/UiLanguage.h"
 #include "FluxPlayer/utils/Config.h"
 #include "FluxPlayer/utils/Logger.h"
 
@@ -104,7 +105,7 @@ std::vector<ToastView> ToastManager::snapshot() const {
         ToastView view;
         view.type         = typeName(toast.message.type);
         view.icon         = getIconForType(toast.message.type);
-        view.title        = toast.message.title;
+        view.title        = translateUi(toast.message.title);
         view.content      = toast.message.content;
         view.detail       = toast.message.detail;
         view.alpha        = toast.alpha;
@@ -167,7 +168,7 @@ void ToastManager::render() {
             // 渲染标题（同一行）
             ImGui::SameLine();
             ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 1.0f, 1.0f, toast.alpha));
-            ImGui::TextWrapped("%s", toast.message.title.c_str());
+            ImGui::TextWrapped("%s", translateUi(toast.message.title).c_str());
             ImGui::PopStyleColor();
 
             // 渲染内容（灰色，稍小字体）

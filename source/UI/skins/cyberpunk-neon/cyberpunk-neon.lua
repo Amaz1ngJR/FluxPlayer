@@ -340,8 +340,8 @@ local function render_home()
     add_line("linePrimary", 1412, 872, 1356, 872, 1.5); add_line("linePrimary", 1356, 872, 1340, 856, 1.5)
     add_line("accentPrimary", 28, 58, 66, 58, 1.5); add_line("accentPrimary", 1374, 58, 1412, 58, 1.5)
     add_line("accentPrimary", 28, 842, 66, 842, 1.5); add_line("accentPrimary", 1374, 842, 1412, 842, 1.5)
-    children[#children + 1] = text("FLUX / LAUNCH CONSOLE", "textTopStatus", F(9), X(48), Y(10), S(310), S(20), "left")
-    children[#children + 1] = text("SOURCE LINK // READY", "textTopStatus", F(9), X(1110), Y(10), S(282), S(20), "right")
+    children[#children + 1] = text(ui.tr("FLUX / LAUNCH CONSOLE"), "textTopStatus", F(9), X(48), Y(10), S(310), S(20), "left")
+    children[#children + 1] = text(ui.tr("SOURCE LINK // READY"), "textTopStatus", F(9), X(1110), Y(10), S(282), S(20), "right")
 
     -- Header emblem: center (720,86), using logo image
     -- Outer scanning ring
@@ -395,21 +395,21 @@ local function render_home()
     children[#children + 1] = rect("accentSecondary", X(853), Y(476), S(6), S(6), S(3), 0.52)
 
     -- Left: MEDIA SOURCE.
-    children[#children + 1] = text("01 / MEDIA SOURCE", "accentPrimary", S(11), X(150), Y(210), S(596), S(20), "left")
-    children[#children + 1] = text("Select or stream your media file", "textPanelDescription", S(12), X(150), Y(232), S(596), S(20), "left")
+    children[#children + 1] = text(ui.tr("01 / MEDIA SOURCE"), "accentPrimary", S(11), X(150), Y(210), S(596), S(20), "left")
+    children[#children + 1] = text(ui.tr("Select or stream your media file"), "textPanelDescription", S(12), X(150), Y(232), S(596), S(20), "left")
     -- OPEN LOCAL FILE button with leading dot decoration
     children[#children + 1] = rect("accentPrimary", X(159), Y(291), S(8), S(8), S(4), 0.85)
-    children[#children + 1] = ui.button { text = ">  OPEN LOCAL FILE", action = "openLocalFile", theme = "primary", background = "bgLocalButton",
+    children[#children + 1] = ui.button { text = ui.tr(">  OPEN LOCAL FILE"), action = "openLocalFile", theme = "primary", background = "bgLocalButton",
         x = X(150), y = Y(282), width = S(596), height = S(52), size = F(15), rounding = S(3), absolute = true }
     children[#children + 1] = ui.rect { color = "accentPrimary", x = X(150), y = Y(282), width = S(596), height = S(52),
         rounding = S(3), opacity = 0.08 * pulse, absolute = true }
     children[#children + 1] = ui.rect { color = "accentPrimary", x = X(150), y = Y(282), width = S(596), height = S(52),
         rounding = S(3), opacity = 0.24 * pulse, outline = true, thickness = math.max(1, S(1.5)), absolute = true }
-    children[#children + 1] = center_text("or drag & drop a file here", "textMuted", S(11), X(150), Y(338), S(580), S(22))
+    children[#children + 1] = center_text(ui.tr("or drag & drop a file here"), "textMuted", S(11), X(150), Y(338), S(580), S(22))
     -- 合并与离线超分为同级工具入口，保留原有媒体入口。
-    children[#children + 1] = ui.button { text = "+ MERGE VIDEOS", action = "openMerge", theme = "secondary", background = "bgMergeButton",
+    children[#children + 1] = ui.button { text = ui.tr("+ MERGE VIDEOS"), action = "openMerge", theme = "secondary", background = "bgMergeButton",
         x = X(150), y = Y(376), width = S(290), height = S(52), size = F(13), rounding = S(3), absolute = true }
-    children[#children + 1] = ui.button { text = "VIDEO SUPER RESOLUTION", action = "openSuperResolution", theme = "secondary", background = "bgMergeButton",
+    children[#children + 1] = ui.button { text = ui.tr("VIDEO SUPER RESOLUTION"), action = "openSuperResolution", theme = "secondary", background = "bgMergeButton",
         x = X(456), y = Y(376), width = S(290), height = S(52), size = F(13), rounding = S(3), absolute = true }
     -- 与本地文件入口的视觉反馈一致：只显示当前悬停按钮的左上角圆点。
     local toolMouse = ui.getInput()
@@ -420,11 +420,11 @@ local function render_home()
         end
     end
     add_line("lineCyanHalf", 168, 450, 712, 450, 1)
-    children[#children + 1] = center_text("02 / NETWORK STREAM", "textSection", S(10), X(168), Y(458), S(544), S(22))
+    children[#children + 1] = center_text(ui.tr("02 / NETWORK STREAM"), "textSection", S(10), X(168), Y(458), S(544), S(22))
     children[#children + 1] = ui.input { id = "url", stateKey = "url", value = state.get("url") or "",
-        placeholder = "rtsp://... or https://...", x = X(150), y = Y(490), width = S(500), height = S(38), size = F(11),
+        placeholder = ui.tr("rtsp://... or https://..."), x = X(150), y = Y(490), width = S(500), height = S(38), size = F(11),
         rounding = S(3), background = "bgField", border = "accentPrimary", borderOpacity = 0.40, textColor = "textFieldHint", absolute = true }
-    children[#children + 1] = ui.button { text = "OPEN URL", action = "playUrl", payload = { url = state.get("url") or "" },
+    children[#children + 1] = ui.button { text = ui.tr("OPEN URL"), action = "playUrl", payload = { url = state.get("url") or "" },
         theme = "secondary", background = "accentSecondary", backgroundOpacity = 0.08,
         hoverBackgroundOpacity = 0.16, hoverTextColor = "textPrimary",
         x = X(660), y = Y(490), width = S(86), height = S(38), size = F(12), rounding = S(3), absolute = true }
@@ -441,31 +441,31 @@ local function render_home()
     children[#children + 1] = ui.button { text = "", action = "openSettings", theme = "primary",
         x = X(406), y = Y(540), width = S(38), height = S(38), size = F(10), rounding = S(3), absolute = true }
     add_line("lineCyanHalf", 168, 600, 712, 600, 1)
-    children[#children + 1] = center_text("03 / HARDWARE INFO", "textSection", S(10), X(168), Y(606), S(544), S(24))
+    children[#children + 1] = center_text(ui.tr("03 / HARDWARE INFO"), "textSection", S(10), X(168), Y(606), S(544), S(24))
     children[#children + 1] = rect("bgField", X(150), Y(640), S(596), S(92), S(3), 0.85)
 
     -- Line 1: Decoder with status indicator
-    children[#children + 1] = text("Decoder:", "textMuted", S(10), X(164), Y(646), S(76), S(20), "left")
-    children[#children + 1] = text(hardware.decoder or "Software decode", "accentPrimary", S(10), X(240), Y(646), S(290), S(20), "left")
+    children[#children + 1] = text(ui.tr("Decoder:"), "textMuted", S(10), X(164), Y(646), S(76), S(20), "left")
+    children[#children + 1] = text(hardware.decoder or ui.tr("Software decode"), "accentPrimary", S(10), X(240), Y(646), S(290), S(20), "left")
     if hardware.enabled then
         children[#children + 1] = rect("stateSuccess", X(530), Y(653), S(5), S(5), S(2.5), 1)
-        children[#children + 1] = text("Enabled", "stateSuccess", S(9), X(540), Y(646), S(50), S(20), "left")
+        children[#children + 1] = text(ui.tr("Enabled"), "stateSuccess", S(9), X(540), Y(646), S(50), S(20), "left")
     end
 
     -- Line 2: Hardware device
-    children[#children + 1] = text("Device:", "textMuted", S(10), X(164), Y(666), S(76), S(20), "left")
-    children[#children + 1] = text(hardware.device or "Unknown", "accentSecondary", S(10), X(240), Y(666), S(400), S(20), "left")
+    children[#children + 1] = text(ui.tr("Device:"), "textMuted", S(10), X(164), Y(666), S(76), S(20), "left")
+    children[#children + 1] = text(hardware.device or ui.tr("Unknown"), "accentSecondary", S(10), X(240), Y(666), S(400), S(20), "left")
 
     -- Line 3: Performance tier with progress bar
-    children[#children + 1] = text("Tier:", "textMuted", S(10), X(164), Y(686), S(76), S(20), "left")
-    children[#children + 1] = text(hardware.tier or "Unknown", "textPrimary", S(10), X(240), Y(686), S(90), S(20), "left")
+    children[#children + 1] = text(ui.tr("Tier:"), "textMuted", S(10), X(164), Y(686), S(76), S(20), "left")
+    children[#children + 1] = text(hardware.tier or ui.tr("Unknown"), "textPrimary", S(10), X(240), Y(686), S(90), S(20), "left")
     local tierPercent = tonumber(hardware.tierPercent) or 80
     children[#children + 1] = rect("accentPrimary", X(330), Y(692), S(80), S(12), S(2), 0.15)
     children[#children + 1] = rect("accentPrimary", X(330), Y(692), S(80 * tierPercent / 100), S(12), S(2), 0.45)
     children[#children + 1] = center_text(tierPercent .. "%", "textPrimary", S(9), X(330), Y(688), S(80), S(16))
 
     -- Line 4: Max speed support
-    children[#children + 1] = text("Speed:", "textMuted", S(10), X(164), Y(706), S(76), S(20), "left")
+    children[#children + 1] = text(ui.tr("Speed:"), "textMuted", S(10), X(164), Y(706), S(76), S(20), "left")
     children[#children + 1] = text("1080p → " .. (hardware.speed1080 or "2") .. "x", "accentPrimary", S(10), X(240), Y(706), S(100), S(20), "left")
     children[#children + 1] = text("|", "textMuted", S(10), X(340), Y(706), S(20), S(20), "center")
     children[#children + 1] = text("4K → " .. (hardware.speed4k or "2") .. "x", "accentSecondary", S(10), X(360), Y(706), S(90), S(20), "left")
@@ -473,7 +473,7 @@ local function render_home()
     children[#children + 1] = center_text("MP4  MKV  AVI  MOV  FLV  WebM  RTSP  RTMP  HTTP  HLS", "textSection", S(10), X(150), Y(738), S(596), S(24))
 
     -- Right: WATCH HISTORY.
-    children[#children + 1] = text("WATCH HISTORY", "accentSecondary", S(11), X(898), Y(210), S(414), S(20), "left")
+    children[#children + 1] = text(ui.tr("WATCH HISTORY"), "accentSecondary", S(11), X(898), Y(210), S(414), S(20), "left")
     add_line("borderVioletDim", 898, 236, 1312, 236, 1)
     local rowY = 266
     local maxRows = math.min(#history, 9)
@@ -484,12 +484,9 @@ local function render_home()
 
         -- Row number in muted color with sequence formatting (x=898)
         children[#children + 1] = text(string.format("%02d", i), i <= 3 and "textFieldHint" or "textDisabled", S(9), X(898), Y(rowY), S(20), S(20), "left")
-        -- Title text - manually truncate to prevent overflow
+        -- Let the renderer measure the title and cut only on a UTF-8 boundary.
         local titleText = "> " .. (entry.title or entry.path)
-        if #titleText > 52 then
-            titleText = titleText:sub(1, 49) .. "..."
-        end
-        children[#children + 1] = text(titleText, titleColor, S(12), X(918), Y(rowY), S(360), S(20), "left")
+        children[#children + 1] = text(titleText, titleColor, S(12), X(918), Y(rowY), S(360), S(20), "left", true)
         -- Invisible button for title click area
         children[#children + 1] = ui.button { text = "", action = "replayHistory", payload = { path = entry.path or "" },
             theme = "primary", x = X(918), y = Y(rowY - 2), width = S(360), height = S(24), size = F(12), rounding = 0, absolute = true }
@@ -506,16 +503,16 @@ local function render_home()
         rowY = rowY + 52
     end
     if #history == 0 then
-        children[#children + 1] = center_text("No history yet", "textMuted", S(11), X(898), Y(360), S(414), S(24))
+        children[#children + 1] = center_text(ui.tr("No history yet"), "textMuted", S(11), X(898), Y(360), S(414), S(24))
     end
-    children[#children + 1] = ui.button { text = "CLEAR ALL", action = "clearHistory", theme = "secondary",
+    children[#children + 1] = ui.button { text = ui.tr("CLEAR ALL"), action = "clearHistory", theme = "secondary",
         background = "accentSecondary", backgroundOpacity = 0.08, hoverBackgroundOpacity = 0.16,
         borderOpacity = 0.60, hoverTextColor = "textPrimary",
         x = X(898), y = Y(740), width = S(414), height = S(32), size = F(12), rounding = S(3), absolute = true }
 
     add_gradient_line("homeRail", 102, 862, 1338, 862, 1.2, 0.55 * pulse, 0)
-    children[#children + 1] = text("LOCAL MEDIA", "textFooter", S(9), X(102), Y(868), S(180), S(18), "left")
-    children[#children + 1] = text("NETWORK STREAM / WEB VIDEO", "textFooter", S(9), X(1110), Y(868), S(228), S(18), "right")
+    children[#children + 1] = text(ui.tr("LOCAL MEDIA"), "textFooter", S(9), X(102), Y(868), S(180), S(18), "left")
+    children[#children + 1] = text(ui.tr("NETWORK STREAM / WEB VIDEO"), "textFooter", S(9), X(1110), Y(868), S(228), S(18), "right")
 
     return ui.container { layout = "absolute", width = width, height = height, table.unpack(children) }
 end
@@ -642,14 +639,14 @@ local function render_player()
     c.add("text", dockW-200, 819, 192, 16, {
         content = format_clock(p.current).." / "..format_clock(p.duration),
         size = 12, baseline = S(12), font = "mono", color = "textPrimary", textAlign = "right" })
-    if p.network == "true" then c.button("Download", "download", 8, 855, 72, 38, "accentSecondary") end
+    if p.network == "true" then c.button(ui.tr("Download"), "download", 8, 855, 72, 38, "accentSecondary") end
     if p.downloading == "true" then
         local dp = math.max(0, math.min(1, n(p.downloadProgress)))
         c.rect(88, 855, 120, 38, "bgPanelRaised")
         c.add("rectGradient", 88, 855, 120*dp, 38, { colorTop = "accentPrimary", colorBottom = "accentSecondary", direction = "horizontal", opacity = 0.26 })
         -- 阶段文案与 C++ 版本一致：实时保存 / 探测中 / 百分比
-        local label = p.downloadMode == "LIVE" and "LIVE SAVE"
-                   or (dp <= 0 and "PROBING" or string.format("%d%% · VOD", math.floor(dp*100)))
+        local label = p.downloadMode == "LIVE" and ui.tr("LIVE SAVE")
+                   or (dp <= 0 and ui.tr("PROBING") or string.format(ui.tr("%d%% · VOD"), math.floor(dp*100)))
         c.text(label, 88, 879, 120, 12, "textPrimary", "center")
         c.button(p.downloadPaused == "true" and ">" or "II", "toggleDownloadPause", 212, 855, 24, 38)
         c.button("×", "cancelDownload", 240, 855, 24, 38, "stateError")
@@ -665,18 +662,18 @@ local function render_player()
     if stats.hardware == "true" then
         c.rect(427, 855, 38, 17, "accentPrimary", 0.12)
         c.rect(427, 855, 38, 17, "accentPrimary", 0.48, true)
-        c.text("HW D", 427, 867, 38, 9, "accentPrimary", "center")
+        c.text(ui.tr("HW D"), 427, 867, 38, 9, "accentPrimary", "center")
     end
     -- Playback/recording currently remuxes packets, so no hardware encoder is active.
     -- Keep the design's encoder status chip visible without implying HW encoding.
     c.rect(469, 855, 38, 17, "accentSecondary", 0.05)
     c.rect(469, 855, 38, 17, "accentSecondary", 0.25, true)
-    c.text("HW E", 469, 867, 38, 9, "textMuted", "center")
+    c.text(ui.tr("HW E"), 469, 867, 38, 9, "textMuted", "center")
     if stats.zeroCopy == "true" then
         c.rect(427, 876, 80, 17, "accentPrimary", 0.12)
         c.rect(427, 876, 80, 17, "accentPrimary", 0.48, true)
         c.dot(436, 884.5, 3, "accentPrimary")
-        c.text("ZERO-COPY", 443, 888, 61, 9, "accentPrimary", "center")
+        c.text(ui.tr("ZERO-COPY"), 443, 888, 61, 9, "accentPrimary", "center")
     end
     anchor = (width-S(1440))/2
     c.button("", "togglePlayback", 580, 855, 80, 38)
@@ -687,8 +684,8 @@ local function render_player()
     end
     c.button("", "stop", 668, 855, 60, 38, "accentSecondary")
     c.rect(693,867,11,11,"accentSecondary",1,false,0)
-    c.button(p.recordingVideo == "true" and "* REC V" or "REC V", "toggleVideoRecording", 736,855,70,38,"stateError",nil,p.recordingVideo == "true" and 0.18 or 0.04)
-    c.button(p.recordingAudio == "true" and "* REC A" or "REC A", "toggleAudioRecording", 814,855,60,38)
+    c.button((p.recordingVideo == "true" and "* " or "")..ui.tr("REC V"), "toggleVideoRecording", 736,855,70,38,"stateError",nil,p.recordingVideo == "true" and 0.18 or 0.04)
+    c.button((p.recordingAudio == "true" and "* " or "")..ui.tr("REC A"), "toggleAudioRecording", 814,855,60,38)
     -- 录制计时器：C++ 只给秒数与字节数，排版由皮肤决定（原来这行文字在 C++ 里拼）
     if p.recordingVideo == "true" or p.recordingAudio == "true" then
         local function recLabel(prefix, seconds, bytes)
@@ -709,12 +706,12 @@ local function render_player()
         c.text(table.concat(parts," | "),884,879,180,11,"stateError")
     end
     -- HUD toggles occupy the otherwise empty dock gap, not an extra row.
-    c.button("INFO", "toggleMediaInfo", 918,855,60,38)
-    c.button("STATS", "toggleStats", 986,855,60,38,"accentSecondary")
+    c.button(ui.tr("INFO"), "toggleMediaInfo", 918,855,60,38)
+    c.button(ui.tr("STATS"), "toggleStats", 986,855,60,38,"accentSecondary")
     -- Right tools and their popups move together without stretching buttons/icons.
     anchor = width-S(1440)
-    c.button(p.quality ~= "" and p.quality or "Quality", "setUiState",1090,855,60,38,nil,{key="qualityMenu",value=state.get("qualityMenu")=="true" and "false" or "true"})
-    c.button(n(p.speed)==1 and "Speed" or string.format("%gx", n(p.speed)), "setUiState",1154,855,60,38,nil,{key="speedMenu",value=state.get("speedMenu")=="true" and "false" or "true"})
+    c.button(p.quality ~= "" and p.quality or ui.tr("Quality"), "setUiState",1090,855,60,38,nil,{key="qualityMenu",value=state.get("qualityMenu")=="true" and "false" or "true"})
+    c.button(n(p.speed)==1 and ui.tr("Speed") or string.format("%gx", n(p.speed)), "setUiState",1154,855,60,38,nil,{key="speedMenu",value=state.get("speedMenu")=="true" and "false" or "true"})
     if state.get("speedMenu") == "true" then
         -- Refresh from the native capability estimate every frame, including while open.
         local maxSpeed = tonumber(p.maxSpeed) or 1
@@ -732,7 +729,7 @@ local function render_player()
     end
     if state.get("qualityMenu") == "true" then
         local qualities = ui.getData("qualities") or {}
-        if #qualities == 0 then c.text("Source quality",1050,842,150,11,"textMuted") end
+        if #qualities == 0 then c.text(ui.tr("Source quality"),1050,842,150,11,"textMuted") end
         for i, quality in ipairs(qualities) do
             c.button(quality.label,"setQuality",1050,847-i*28,100,26,nil,{index=quality.index})
         end
@@ -838,12 +835,13 @@ local function render_merge()
     for _,y in ipairs({58,842}) do c.line(28,y,66,y,"accentSecondary",1.5,0.48); c.line(1374,y,1412,y,"accentSecondary",1.5,0.48) end
     for _,p in ipairs({{220,130,100,40},{1220,130,1340,40},{220,770,80,860},{1220,770,1360,860}}) do c.line(p[1],p[2],p[3],p[4],"accentSecondary",1,0.06) end
     for _,p in ipairs({{160,85},{1280,85},{130,815},{1310,815}}) do c.dot(p[1],p[2],2,"accentSecondary",0.18) end
-    c.text("FLUX / MERGE TOOL",48,22,600,9,"textTopStatus")
-    c.text(status.phase=="editing" and "READY" or string.upper(status.phase or "READY"),1100,22,292,9,"textTopStatus","right")
-    c.add("text",404,34,640,60,{content="M E R G E  V I D E O S",size=S(48),color="accentSecondary",opacity=0.30})
-    c.add("text",396,30,640,60,{content="M E R G E  V I D E O S",size=S(48),color="accentPrimary",opacity=0.24})
-    c.add("text",400,32,640,60,{content="M E R G E  V I D E O S",size=S(48),color="textPrimary"})
-    c.text("C O N C A T E N A T E  M U L T I P L E  F I L E S  I N T O  O N E",360,105,720,10,"#7792B2","center")
+    c.text(ui.tr("FLUX / MERGE TOOL"),48,22,600,9,"textTopStatus")
+    c.text(ui.tr(status.phase=="editing" and "READY" or string.upper(status.phase or "READY")),1100,22,292,9,"textTopStatus","right")
+    local mergeTitle=ui.tr("M E R G E  V I D E O S")
+    c.add("text",404,34,640,60,{content=mergeTitle,size=S(48),color="accentSecondary",opacity=0.30})
+    c.add("text",396,30,640,60,{content=mergeTitle,size=S(48),color="accentPrimary",opacity=0.24})
+    c.add("text",400,32,640,60,{content=mergeTitle,size=S(48),color="textPrimary"})
+    c.text(ui.tr("C O N C A T E N A T E  M U L T I P L E  F I L E S  I N T O  O N E"),360,105,720,10,"#7792B2","center")
     c.rail(450,118,160,"homeEnergy",1.5); c.rail(830,118,160,"homeEnergy",1.5); c.dot(720,118,3,"accentSecondary")
     -- 编辑态与合并态共用 1000x640 宽面板：两者内容都在面板内排布。
     -- 结果态内容少得多，沿用同一块边框会留下一大片空白，所以单独收窄成居中卡片。
@@ -856,7 +854,7 @@ local function render_merge()
         c.line(1182,756,1000,756,"accentPrimary",1.5,0.5); c.line(1206,732,1206,640,"accentPrimary",1.5,0.5)
         c.rail(220,750,1000,"homeVioletBorder",3)
     end
-    c.text("VIDEO MERGE TOOL",102,882,400,9,"textFooter")
+    c.text(ui.tr("VIDEO MERGE TOOL"),102,882,400,9,"textFooter")
     c.text("MP4 · MKV · AVI · MOV · FLV",980,882,358,9,"textFooter","right")
     c.rail(102,862,1236,"homeRail",1.2)
 
@@ -865,7 +863,7 @@ local function render_merge()
     -- 链路信息字段来自 MergeScreen::provideLuaData("merge") 的
     -- transcoded / hwDeviceType / hwDecoding / decoderName / hwEncoding / encoderName / zeroCopy。
     if (status.phase or "editing") == "merging" then
-        c.text(string.format("MERGING... %d%%", math.floor(n(status.progress) * 100 + 0.5)),
+        c.text(string.format(ui.tr("MERGING... %d%%"), math.floor(n(status.progress) * 100 + 0.5)),
                268, 330, 904, 30, "accentPrimary", "center")
         -- 不放 resultHint：startMerge() 已清空它，合并期间恒为空。
 
@@ -881,7 +879,7 @@ local function render_merge()
         local device = not transcode and "Stream Copy"
             or (initializing and "Initializing..."
                 or ((status.hwDeviceType or "") ~= "" and status.hwDeviceType or "CPU / Software"))
-        c.text("Merge Pipeline", 268, 505, 904, 11, "textPrimary", "center")
+        c.text(ui.tr("Merge Pipeline"), 268, 505, 904, 11, "textPrimary", "center")
         c.text(device, 268, 528, 904, 12, "accentPrimary", "center")
 
         local dec = not transcode and "BYPASS"
@@ -890,10 +888,10 @@ local function render_merge()
         local enc = not transcode and "BYPASS"
             or ((status.encoderName or "") == "" and "Initializing..."
                 or ((status.hwEncoding == "true" and "HW " or "SW ") .. "(" .. status.encoderName .. ")"))
-        c.text("Decode:", 548, 556, 120, 11, "textMuted")
+        c.text(ui.tr("Decode:"), 548, 556, 120, 11, "textMuted")
         c.text(dec, 676, 556, 300, 11,
                status.hwDecoding == "true" and "accentSecondary" or "textSecondary")
-        c.text("Encode:", 548, 580, 120, 11, "textMuted")
+        c.text(ui.tr("Encode:"), 548, 580, 120, 11, "textMuted")
         c.text(enc, 676, 580, 300, 11,
                status.hwEncoding == "true" and "accentSecondary" or "textSecondary")
 
@@ -902,12 +900,12 @@ local function render_merge()
                 or (status.zeroCopy == "true" and "GPU Zero-Copy Pipeline"
                     or ((status.hwDecoding == "true" or status.hwEncoding == "true")
                         and "Hybrid pipeline (CPU / GPU transfer)" or "Software pipeline (CPU frames)")))
-        c.text(note, 268, 610, 904, 11,
+        c.text(ui.tr(note), 268, 610, 904, 11,
                status.zeroCopy == "true" and "accentPrimary" or "textMuted", "center")
 
         -- 合并中不提供 BACK：合并在后台线程运行，此时退出语义模糊
         -- （C++ 版同样只在 Editing/Result 态给 BACK）。
-        c.button("CANCEL", "mergeCancel", 480, 640, 480, 48, "accentSecondary")
+        c.button(ui.tr("CANCEL"), "mergeCancel", 480, 640, 480, 48, "accentSecondary")
         return c.finish()
     end
 
@@ -930,11 +928,11 @@ local function render_merge()
                "accentPrimary", 1.5, 0.5)
         c.rail(cardX, cardY + cardH - 4, cardW, "homeVioletBorder", 3)
 
-        c.text(done and "MERGE COMPLETE" or "MERGE FAILED", cardX, cardY + 52, cardW, 22,
+        c.text(ui.tr(done and "MERGE COMPLETE" or "MERGE FAILED"), cardX, cardY + 52, cardW, 22,
                done and "stateSuccess" or "stateError", "center")
 
         local bodyY = cardY + 92
-        c.text("Output file:", cardX, bodyY, cardW, 11, "textMuted", "center")
+        c.text(ui.tr("Output file:"), cardX, bodyY, cardW, 11, "textMuted", "center")
         local boxX, boxW = cardX + 32, cardW - 64
         c.rect(boxX, bodyY + 18, boxW, 32, "bgPanelRaised", 0.7, false, 3)
         c.rect(boxX, bodyY + 18, boxW, 32, "linePrimary", 0.35, true, 3)
@@ -946,18 +944,18 @@ local function render_merge()
         end
 
         local btnY = cardY + cardH - 70
-        c.button("MERGE AGAIN", "mergeAgain", cardX + 32, btnY, cardW - 64 - 104 - 12, 40,
+        c.button(ui.tr("MERGE AGAIN"), "mergeAgain", cardX + 32, btnY, cardW - 64 - 104 - 12, 40,
                  "accentSecondary")
-        c.button("BACK", "mergeBack", cardX + cardW - 32 - 104, btnY, 104, 40, "textMuted")
+        c.button(ui.tr("BACK"), "mergeBack", cardX + cardW - 32 - 104, btnY, 104, 40, "textMuted")
         return c.finish()
     end
 
-    c.text("C L I P  L I S T",268,174,430,11,"accentSecondary")
+    c.text(ui.tr("C L I P  L I S T"),268,174,430,11,"accentSecondary")
     c.line(268,182,680,182,"accentSecondary",1,0.28)
-    c.text("Select clips to trim · Drag to reorder",268,200,430,10,"#7792B2")
-    c.text("C L I P  E D I T O R",730,174,442,11,"accentPrimary")
+    c.text(ui.tr("Select clips to trim · Drag to reorder"),268,200,430,10,"#7792B2")
+    c.text(ui.tr("C L I P  E D I T O R"),730,174,442,11,"accentPrimary")
     c.line(730,182,1172,182,"accentPrimary",1,0.28)
-    c.text("Trim IN / OUT points · Preview frames",730,200,442,10,"#7792B2")
+    c.text(ui.tr("Trim IN / OUT points · Preview frames"),730,200,442,10,"#7792B2")
     local selected,total=nil,0
     for _,clip in ipairs(clips) do if clip.selected=="true" then selected=clip end; total=total+n(clip.bytes) end
     local page=math.max(0,math.min(math.max(0,math.ceil(#clips/3)-1),n(state.get("mergePage"))))
@@ -973,7 +971,7 @@ local function render_merge()
             c.text(string.format("%02d",i),288,y+21,24,10,"textMuted")
             c.text("> "..(clip.name or ""),312,y+21,348,12,clip.selected=="true" and "textPrimary" or "textSecondary")
             local trimmed=n(clip.startSec)>0 or n(clip.endSec)<n(clip.durationSec)
-            c.text(trimmed and (ms(clip.startSec).." > "..ms(clip.endSec).."  [trimmed]") or "[full]",312,y+39,348,10,"textMuted")
+            c.text(trimmed and (ms(clip.startSec).." > "..ms(clip.endSec).."  "..ui.tr("[trimmed]")) or ui.tr("[full]"),312,y+39,348,10,"textMuted")
             c.text((clip.resolution or "").." · "..(clip.codec or "").." · "..bytes(clip.bytes),312,y+53,348,9,"textMuted")
             c.hit("mergeSelect",{index=tostring(i)},268,y,394,64)
             c.text("×",670,y+33,20,16,"stateError")
@@ -997,13 +995,13 @@ local function render_merge()
     c.rect(268,431,430,36,"accentPrimary",0.04)
     for x=268,697,8 do c.line(x,431,math.min(x+4,698),431,"accentPrimary",1.5); c.line(x,467,math.min(x+4,698),467,"accentPrimary",1.5) end
     for y=431,466,8 do c.line(268,y,268,math.min(y+4,467),"accentPrimary",1.5); c.line(698,y,698,math.min(y+4,467),"accentPrimary",1.5) end
-    c.text("+  ADD FILES",268,453,430,12,"accentPrimary","center"); c.hit("mergeAddFiles",nil,268,431,430,36)
-    c.text("Resolution:",268,490,430,10,"textMuted")
+    c.text(ui.tr("+  ADD FILES"),268,453,430,12,"accentPrimary","center"); c.hit("mergeAddFiles",nil,268,431,430,36)
+    c.text(ui.tr("Resolution:"),268,490,430,10,"textMuted")
     local function radio(label,x,y,active,key,value,size)
         local color=active and "accentPrimary" or "#7792B2"
         c.rect(x-6,y-6,12,12,color,1,true,6,1.5)
         if active then c.dot(x,y,3,color) end
-        c.text(label,x+12,y+4,130,size or 11,color)
+        c.text(ui.tr(label),x+12,y+4,130,size or 11,color)
         c.hit("mergeOption",{key=key,value=value},x-8,y-10,138,20)
     end
     radio("Keep Original",278,508,status.resolutionMode=="original","resolution","original")
@@ -1023,13 +1021,13 @@ local function render_merge()
         -- 若把 y 当圆的左上角，圆心会落到 y+6 而基线仍在 y+4，
         -- 圆圈就比自己那一行文字低约 6px，整行看着不在一条线上。
         local function formatRow(label,y,current,key,options)
-            c.text(label,268,y+4,80,10,"textMuted")
+            c.text(ui.tr(label),268,y+4,80,10,"textMuted")
             for _,opt in ipairs(options) do
                 local active = current==opt.value
                 local color = active and "accentPrimary" or "#7792B2"
                 c.rect(opt.x-5,y-5,10,10,color,1,true,5,1.5)
                 if active then c.dot(opt.x,y,2.5,color) end
-                c.text(opt.text,opt.x+12,y+4,110,10,color)
+                c.text(ui.tr(opt.text),opt.x+12,y+4,110,10,color)
                 c.hit("mergeOption",{key=key,value=opt.value},opt.x-8,y-8,110,20)
             end
         end
@@ -1039,38 +1037,38 @@ local function render_merge()
         formatRow("Audio:",602,status.audioCodec,"audioCodec",
             {{text="Same as clip 1",value="source",x=356},{text="AAC",value="aac",x=493},{text="PCM",value="pcm",x=584}})
         c.text(status.formatHint,268,625,430,9,"textMuted")
-    else c.text("Mixed resolutions may be incompatible with other players.",268,548,430,10,"stateWarning") end
+    else c.text(ui.tr("Mixed resolutions may be incompatible with other players."),268,548,430,10,"stateWarning") end
     c.rect(268,638,14,14,"accentPrimary",0.15,false,2); c.rect(268,638,14,14,"accentPrimary",1,true,2,1.5)
     if status.hardware=="true" then c.line(271,645,275,649,"accentPrimary",2); c.line(275,649,281,640,"accentPrimary",2) end
-    c.text("Hardware Accel",288,649,410,11,"accentPrimary")
+    c.text(ui.tr("Hardware Accel"),288,649,410,11,"accentPrimary")
     c.hit("mergeOption",{key="hardware",value=status.hardware=="true" and "false" or "true"},268,632,180,26)
-    c.button("S T A R T  M E R G E","mergeStart",268,668,430,44,"accentSecondary",nil,0.12,15)
-    c.button("BACK","mergeBack",268,720,430,30,"#7792B2")
+    c.button(ui.tr("S T A R T  M E R G E"),"mergeStart",268,668,430,44,"accentSecondary",nil,0.12,15)
+    c.button(ui.tr("BACK"),"mergeBack",268,720,430,30,"#7792B2")
     c.text(status.error,268,756,430,10,"stateError")
     c.rect(730,215,442,249,"#020508")
     if selected and status.previewReady=="true" then
         local ratio=n(status.previewWidth)/math.max(1,n(status.previewHeight))
         local pw=math.min(442,249*ratio); local ph=pw/math.max(0.01,ratio)
         c.add("image",730+(442-pw)/2,215+(249-ph)/2,pw,ph,{path="texture:mergePreview"})
-    else c.text(selected and (status.previewDecoding=="true" and "Decoding preview..." or "Preview unavailable") or "Select a clip",730,345,442,11,"textMuted","center") end
+    else c.text(ui.tr(selected and (status.previewDecoding=="true" and "Decoding preview..." or "Preview unavailable") or "Select a clip"),730,345,442,11,"textMuted","center") end
     c.rect(730,215,442,249,"accentPrimary",1,true,3,2)
     local edge=status.previewEdge=="OUT" and "accentSecondary" or "accentPrimary"
     c.line(732,217,762,217,edge,2.5); c.line(732,217,732,247,edge,2.5)
-    c.text(status.previewEdge or "IN",738,233,100,9,edge)
+    c.text(ui.tr(status.previewEdge or "IN"),738,233,100,9,edge)
     c.text(selected and selected.name or "",730,485,442,11,"textPrimary")
     if selected then
-        c.text("IN",730,510,30,10,"accentPrimary")
+        c.text(ui.tr("IN"),730,510,30,10,"accentPrimary")
         c.slider("mergeIn",n(selected.startSec),0,n(selected.durationSec),760,498,412,18,"accentPrimary")
         c.text(ms(selected.startSec),730,532,442,10,"#7792B2")
-        c.text("OUT",730,560,30,10,"accentSecondary")
+        c.text(ui.tr("OUT"),730,560,30,10,"accentSecondary")
         c.slider("mergeOut",n(selected.endSec),0,n(selected.durationSec),760,548,412,18,"accentSecondary")
         c.text(ms(selected.endSec),730,582,442,10,"#7792B2")
-        c.text("Duration: "..ms(n(selected.endSec)-n(selected.startSec)).." (from "..ms(selected.durationSec)..")",730,608,442,10,"textMuted")
-        c.button("RESET","mergeReset",730,625,200,36,"#7792B2")
-        c.button("DUPLICATE CLIP","mergeDuplicate",940,625,232,36)
+        c.text(string.format(ui.tr("Duration: %s (from %s)"),ms(n(selected.endSec)-n(selected.startSec)),ms(selected.durationSec)),730,608,442,10,"textMuted")
+        c.button(ui.tr("RESET"),"mergeReset",730,625,200,36,"#7792B2")
+        c.button(ui.tr("DUPLICATE CLIP"),"mergeDuplicate",940,625,232,36)
     end
-    c.text(string.format("Total: %d clips · %s · Output: record directory",#clips,bytes(total)),730,705,442,10,"textMuted")
-    c.button("CANCEL","mergeBack",730,720,442,24,"#7792B2",nil,0.02,11)
+    c.text(string.format(ui.tr("Total: %d clips · %s · Output: record directory"),#clips,bytes(total)),730,705,442,10,"textMuted")
+    c.button(ui.tr("CANCEL"),"mergeBack",730,720,442,24,"#7792B2",nil,0.02,11)
     return c.finish()
 end
 
@@ -1094,7 +1092,7 @@ skin.surfaces.subtitle.render = function()
         c.rect(x,y,boxWidth,boxHeight,"bgVoid",0.55)
         local lineY=y+5+fontSize
         if correction~="" then
-            c.text("更正 "..correction,x,lineY,boxWidth,fontSize,"accentPrimary","center")
+            c.text(ui.tr("Correction: ")..correction,x,lineY,boxWidth,fontSize,"accentPrimary","center")
             lineY=lineY+fontSize*1.25
         end
         if (data.text or "")~="" then
@@ -1174,11 +1172,15 @@ skin.surfaces.opening.render = function()
     c.line(cx+cardW,cy+cardH,cx+cardW-L,cy+cardH,"accentPrimary",cfg.cornerThickness,1)
     c.line(cx+cardW,cy+cardH,cx+cardW,cy+cardH-L,"accentPrimary",cfg.cornerThickness,1)
 
-    c.text("OPENING",cx,cy+cfg.titleOffsetY+cfg.titlePx,cardW,cfg.titlePx,"accentPrimary","center")
+    c.text(ui.tr("OPENING"),cx,cy+cfg.titleOffsetY+cfg.titlePx,cardW,cfg.titlePx,"accentPrimary","center")
     c.text(data.phase or "",cx,cy+cfg.phaseOffsetY,cardW,12,"textPrimary","center")
 
     local shown=data.mediaPath or ""
-    if #shown>64 then shown="..."..shown:sub(#shown-59) end
+    if #shown>64 then
+        local start=#shown-59
+        while start<=#shown and shown:byte(start)>=0x80 and shown:byte(start)<0xC0 do start=start+1 end
+        shown="..."..shown:sub(start)
+    end
     c.text(shown,cx,cy+cfg.sourceOffsetY,cardW,12,"textMuted","center")
 
     local dy=cy+cardH-cfg.dotsBottomOffset
@@ -1260,11 +1262,11 @@ skin.surfaces.settings.render = function()
     c.rect(px,py,panelW,panelH,"accentPrimary",0.9,true,6,1)
 
     -- ── 标题行 ────────────────────────────────────────────────
-    c.text("SETTINGS",px+cfg.paddingX,py+33,300,15,"accentPrimary")
+    c.text(ui.tr("SETTINGS"),px+cfg.paddingX,py+33,300,15,"accentPrimary")
     c.rail(px+cfg.paddingX,py+44,panelW-cfg.paddingX*2,"primaryRail",cfg.titleRailHeight)
     c.button("X","closeSettings",px+panelW-cfg.paddingX-cfg.closeButtonW,py+16,
              cfg.closeButtonW,22,"accentPrimary",nil,0.06,12)
-    c.text("Live tweaks. Persisted to fluxplayer.ini on change.",
+    c.text(ui.tr("Live tweaks. Persisted to fluxplayer.ini on change."),
            px+cfg.paddingX,py+64,panelW-cfg.paddingX*2,11,"textMuted")
     c.line(px+cfg.paddingX,py+76,px+panelW-cfg.paddingX,py+76,"linePrimary",1,0.22)
 
@@ -1295,7 +1297,7 @@ skin.surfaces.settings.render = function()
                active and "accentPrimary" or "linePrimary",active and 0.16 or 0.0,false,3)
         c.rect(navX,by,navW,cfg.navButtonH,
                active and "accentPrimary" or "lineSubtle",1,true,3,1)
-        c.text(pageLabels[name],navX,by+cfg.navButtonH/2+4,navW,11,
+        c.text(ui.tr(pageLabels[name]),navX,by+cfg.navButtonH/2+4,navW,11,
                active and "accentPrimary" or "textSecondary","center")
         c.hit("setUiState",{key="settingsPage",value=name},navX,by,navW,cfg.navButtonH)
     end
@@ -1337,8 +1339,8 @@ skin.surfaces.settings.render = function()
 
     -- 内容区页头（版式图：页名 15px、说明 11px、下方一条细线）
     local headH=60
-    c.text(pageLabels[page],contentX,bodyTop+22,contentW,15,"accentPrimary")
-    c.text(pageSummary[page] or "",contentX,bodyTop+44,contentW,11,"textMuted")
+    c.text(ui.tr(pageLabels[page]),contentX,bodyTop+22,contentW,15,"accentPrimary")
+    c.text(ui.tr(pageSummary[page] or ""),contentX,bodyTop+44,contentW,11,"textMuted")
     c.line(contentX,bodyTop+headH,contentX+contentW,bodyTop+headH,"linePrimary",1,0.22)
 
     -- 页头占 headH，剩余全部给列表（不再额外留 12px）
@@ -1370,7 +1372,7 @@ skin.surfaces.settings.render = function()
             if cur then
                 c.text(cur.displayName or cur.id,contentX+cfg.activeCardPadding,
                        cardY+cfg.activeCardPadding+14,contentW*0.6,13,"textPrimary")
-                c.text(string.format("v%s  /  %s  /  gen %s",
+                c.text(string.format(ui.tr("v%s  /  %s  /  gen %s"),
                        cur.version or "?",cur.source or "?",
                        tostring(cur.generation or "0")),
                        contentX+cfg.activeCardPadding,
@@ -1382,7 +1384,7 @@ skin.surfaces.settings.render = function()
                 local chipY=cardY+cfg.activeCardPadding
                 c.rect(chipX,chipY,chipW,chipH,"accentPrimary",0.18,false,3)
                 c.rect(chipX,chipY,chipW,chipH,"accentPrimary",1,true,3,1)
-                c.text("APPLIED",chipX,chipY+14,chipW,10,"accentPrimary","center")
+                c.text(ui.tr("APPLIED"),chipX,chipY+14,chipW,10,"accentPrimary","center")
             end
         end
         -- 皮肤选择下拉：候选项来自 skins 数据，带来源与 INVALID 标记
@@ -1408,9 +1410,9 @@ skin.surfaces.settings.render = function()
         if btnY+34>=listY and btnY<=listY+listH then
             local gap=8
             local btnW=(contentW-gap*2)/3
-            c.button("RELOAD NOW","skinReload",contentX,btnY,btnW,32,"textPrimary")
-            c.button("RESTORE DEFAULT","skinRestoreDefault",contentX+btnW+gap,btnY,btnW,32,"textPrimary")
-            c.button("OPEN FOLDER","openSkinsFolder",contentX+(btnW+gap)*2,btnY,btnW,32,"textPrimary")
+            c.button(ui.tr("RELOAD NOW"),"skinReload",contentX,btnY,btnW,32,"textPrimary")
+            c.button(ui.tr("RESTORE DEFAULT"),"skinRestoreDefault",contentX+btnW+gap,btnY,btnW,32,"textPrimary")
+            c.button(ui.tr("OPEN FOLDER"),"openSkinsFolder",contentX+(btnW+gap)*2,btnY,btnW,32,"textPrimary")
         end
     end
 
@@ -1424,7 +1426,7 @@ skin.surfaces.settings.render = function()
         if rowSection[i] then
             if y+sectionH>=listY and y<=listY+listH then
                 -- settingsSection：上留 sectionGap、标题用 accentPrimary、下方留 sectionLabelGap
-                c.text(row.section,contentX,y+cfg.sectionGap+11,contentW,11,"accentPrimary")
+                c.text(ui.tr(row.section),contentX,y+cfg.sectionGap+11,contentW,11,"accentPrimary")
                 c.line(contentX,y+cfg.sectionGap+17,contentX+contentW,y+cfg.sectionGap+17,
                        "linePrimary",1,0.22)
             end
@@ -1504,7 +1506,7 @@ skin.surfaces.settings.render = function()
                         background="bgField",border="textMuted",textColor="textPrimary",
                         size=11,rounding=2})
                     if hasBrowse then
-                        c.button("Browse","browsePath",ctrlX+ctrlW+btnGap,ctrlY,btnW,28,
+                        c.button(ui.tr("Browse"),"browsePath",ctrlX+ctrlW+btnGap,ctrlY,btnW,28,
                                  "textPrimary",{key=row.key},0.06,11)
                     end
                 end
@@ -1537,14 +1539,14 @@ skin.surfaces.settings.render = function()
     local isErr=(skinError~="")
     local statusText
     if not curStatus then
-        statusText="NO SKIN STATUS"          -- 数据提供器未就绪时不要崩，给出显式占位
+        statusText=ui.tr("NO SKIN STATUS")   -- 数据提供器未就绪时不要崩，给出显式占位
     elseif isErr then
-        statusText="INVALID - USING PREVIOUS SKIN"
+        statusText=ui.tr("INVALID - USING PREVIOUS SKIN")
     elseif hotReload then
-        statusText=string.format("WATCHING / %s / GEN %s",
+        statusText=string.format(ui.tr("WATCHING / %s / GEN %s"),
                                  curStatus.id or "",tostring(curStatus.generation or "0"))
     else
-        statusText=string.format("APPLIED / %s / GEN %s",
+        statusText=string.format(ui.tr("APPLIED / %s / GEN %s"),
                                  curStatus.id or "",tostring(curStatus.generation or "0"))
     end
 

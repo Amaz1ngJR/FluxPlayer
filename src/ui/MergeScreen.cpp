@@ -11,6 +11,7 @@
 
 #include "FluxPlayer/ui/MergeScreen.h"
 #include "FluxPlayer/ui/UiContext.h"
+#include "FluxPlayer/ui/UiLanguage.h"
 #include "FluxPlayer/ui/Window.h"
 #include "FluxPlayer/ui/SkinManager.h"
 #include "FluxPlayer/ui/SkinRenderer.h"
@@ -77,7 +78,7 @@ std::vector<std::string> splitMultiSelect(const char* raw) {
 
 /// 取路径的文件名部分（用于列表展示）
 std::string baseName(const std::string& path) {
-    return std::filesystem::path(path).filename().string();
+    return std::filesystem::u8path(path).filename().u8string();
 }
 
 /// 把秒数格式化为 mm:ss.mmm
@@ -590,7 +591,8 @@ void MergeScreen::addFilesViaDialog() {
         "*.wmv", "*.webm", "*.ts", "*.m4v", "*.3gp"
     };
     const char* res = tinyfd_openFileDialog(
-        "Select Videos to Merge", "", 10, filterPatterns, "Video Files", 1 /*多选*/);
+        translateUi("Select Videos to Merge").c_str(), "", 10, filterPatterns,
+        translateUi("Video Files").c_str(), 1 /*多选*/);
     for (auto& p : splitMultiSelect(res)) addClip(p);
 }
 

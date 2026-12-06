@@ -34,6 +34,7 @@ class UiContext;
 struct OpeningResult {
     bool success = false;       ///< true 表示 Player::open 成功，可以进入 Controller
     bool windowClosed = false;  ///< true 表示用户在过渡期关闭了窗口，应整体退出
+    bool cancelled = false;     ///< 主动返回首页，不是打开失败
     std::string errorMessage;   ///< 失败原因（success==false 时填充）
 };
 
@@ -75,7 +76,8 @@ public:
 
 private:
     /// 在共享窗口上绘制一帧 splash（loading 文案 + 路径 + 状态点）
-    void renderSplashFrame(const std::string& mediaPath, const std::string& phase);
+    void renderSplashFrame(const std::string& mediaPath, const std::string& phase,
+                           bool canCancel = true);
 
     UiContext& ui_;
     Player&    player_;
@@ -83,6 +85,7 @@ private:
     /// mediaPath / phase / 启动时长。没有 surface 就是空屏，不再有 C++ 兜底外观。
     std::unique_ptr<FluxUI::ImGuiBackend> luaBackend_;
     double startedAt_ = 0.0;   ///< run() 起点（ImGui 时间轴），用于皮肤做 dots 动画
+    bool cancelRequested_ = false;
 };
 
 } // namespace FluxPlayer

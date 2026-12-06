@@ -14,14 +14,14 @@
 #include "FluxPlayer/utils/Config.h"
 
 #include <imgui.h>
+#include <imgui_internal.h>
 #include <imgui_impl_glfw.h>
 #include <imgui_impl_opengl3.h>
+#include <glad/glad.h>
 #include <GLFW/glfw3.h>
 
 #include <algorithm>
 #include <cmath>
-#include <fstream>
-#include <vector>
 
 // 定位可执行文件所在目录所需的平台头（仅 .cpp 引入，符合头文件最小暴露约定）
 #ifdef _WIN32
@@ -43,10 +43,20 @@ namespace {
 // 与 GLRenderer 定位 shaders 的策略保持一致。
 std::string getExeDir() {
 #ifdef _WIN32
-    char buf[MAX_PATH];
-    GetModuleFileNameA(nullptr, buf, MAX_PATH);
-    std::string p(buf);
-    return p.substr(0, p.find_last_of("\\/"));
+    wchar_t buf[32768];
+    const DWORD length = GetModuleFileNameW(nullptr, buf, 32768);
+    if (length == 0 || length >= 32768) return ".";
+    const std::wstring path(buf, length);
+    const auto end = path.find_last_of(L"\\/");
+    if (end == std::wstring::npos) return ".";
+    const auto dir = path.substr(0, end);
+    const int size = WideCharToMultiByte(CP_UTF8, 0, dir.data(), static_cast<int>(dir.size()),
+                                         nullptr, 0, nullptr, nullptr);
+    if (size <= 0) return ".";
+    std::string utf8(size, '\0');
+    WideCharToMultiByte(CP_UTF8, 0, dir.data(), static_cast<int>(dir.size()),
+                        &utf8[0], size, nullptr, nullptr);
+    return utf8;
 #elif defined(__APPLE__)
     char buf[PATH_MAX];
     uint32_t size = PATH_MAX;
@@ -60,6 +70,83 @@ std::string getExeDir() {
     std::string p(buf, n);
     return p.substr(0, p.find_last_of('/'));
 #endif
+}
+
+// Readability probe uses the same UTF-8 path handling as AddFontFromFileTTF.
+bool fontFileExists(const std::string& path) {
+    if (auto file = ImFileOpen(path.c_str(), "rb")) {
+        ImFileClose(file);
+        return true;
+    }
+    return false;
+}
+
+struct CjkFontSource {
+    std::string path;
+    int face = 0;
+};
+
+CjkFontSource findCjkFont(const std::string& fontDir) {
+    const CjkFontSource candidates[] = {
+        {fontDir + "/NotoSansCJKsc-Regular.otf"},
+#if defined(__APPLE__)
+        {"/System/Library/Fonts/PingFang.ttc"},
+        {"/System/Library/Fonts/STHeiti Medium.ttc"},
+        {"/System/Library/Fonts/Hiragino Sans GB.ttc"},
+#elif defined(_WIN32)
+        {"C:/Windows/Fonts/msyh.ttc"},
+        {"C:/Windows/Fonts/msyh.ttf"},
+        {"C:/Windows/Fonts/simhei.ttf"},
+#else
+        // The multi-region Noto collection orders its faces JP, KR, SC, TC, HK.
+        {"/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", 2},
+        {"/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc", 2},
+        {"/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc", 2},
+        {"/usr/share/fonts/google-noto-sans-cjk-fonts/NotoSansCJK-Regular.ttc", 2},
+        {"/usr/share/fonts/truetype/wqy/wqy-microhei.ttc"},
+        {"/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc"},
+#endif
+    };
+    for (const auto& candidate : candidates) {
+        if (fontFileExists(candidate.path)) return candidate;
+    }
+    return {};
+}
+
+// ImGui borrows glyph ranges for the lifetime of the atlas. Include the BMP
+// unified ideographs, Extension A, compatibility ideographs and punctuation.
+constexpr ImWchar kWideRanges[] = {
+    0x0020, 0x024F, // Latin and extensions
+    0x0370, 0x03FF, // Greek
+    0x0600, 0x06FF, // Arabic
+    0x2000, 0x206F, // General punctuation
+    0x20A0, 0x22FF, // Currency, letterlike symbols, arrows and math
+    0x25A0, 0x26FF, // Geometric and miscellaneous symbols
+    0x2E80, 0x2FFF, // CJK radicals and ideographic description characters
+    0x3000, 0x312F, // CJK punctuation, kana and bopomofo
+    0x31A0, 0x33FF, // Bopomofo extensions, strokes and enclosed CJK forms
+    0x3400, 0x4DBF, // CJK Unified Ideographs Extension A
+    0x4E00, 0x9FFF, // CJK Unified Ideographs
+    0xF900, 0xFAFF, // CJK Compatibility Ideographs
+    0xFE10, 0xFE1F, // Vertical punctuation
+    0xFE30, 0xFE4F, // CJK compatibility forms
+    0xFF00, 0xFFEF, // Halfwidth and fullwidth forms
+    0x20000, 0x2FA1F, // Supplementary CJK glyphs provided by the font
+    0,
+};
+
+ImFont* addCjkFont(ImFontAtlas& atlas, const CjkFontSource& source, float size,
+                   const ImWchar* ranges, ImFont* destination = nullptr,
+                   float rasterizerMultiply = 1.0f) {
+    if (source.path.empty()) return nullptr;
+    ImFontConfig config;
+    config.FontNo = source.face;
+    config.OversampleH = config.OversampleV = 1;
+    config.PixelSnapH = true;
+    config.MergeMode = destination != nullptr;
+    config.DstFont = destination;
+    config.RasterizerMultiply = rasterizerMultiply;
+    return atlas.AddFontFromFileTTF(source.path.c_str(), size, &config, ranges);
 }
 } // anonymous namespace
 
@@ -95,7 +182,11 @@ bool UiContext::init(int width, int height, const std::string& title) {
     ImGui::StyleColorsDark();
 
     // 字体必须在 OpenGL3 后端 init 之前加载
-    loadFonts();
+    const auto fonts = loadFontRoles();
+    defaultFont_ = fonts.body;
+    titleFont_ = fonts.title;
+    monoFont_ = fonts.mono;
+    subtitleFont_ = fonts.subtitle;
 
     // GLFW 后端
     if (!ImGui_ImplGlfw_InitForOpenGL(window_->getGLFWWindow(), true)) {
@@ -134,8 +225,11 @@ void UiContext::beginFrame() {
                                                    io.DisplayFramebufferScale.y));
     bool rebuild = false;
     for (auto& config : io.Fonts->ConfigData) {
-        if (std::fabs(config.RasterizerDensity - density) > 0.01f) {
-            config.RasterizerDensity = density;
+        // The wide sources contain tens of thousands of glyphs. Doubling their
+        // rasterization density would quadruple atlas memory.
+        const float fontDensity = config.GlyphRanges == kWideRanges ? 1.0f : density;
+        if (std::fabs(config.RasterizerDensity - fontDensity) > 0.01f) {
+            config.RasterizerDensity = fontDensity;
             rebuild = true;
         }
     }
@@ -177,34 +271,32 @@ bool UiContext::shouldClose() const {
     return !window_ || window_->shouldClose();
 }
 
-ImFont* UiContext::loadMonoFont() {
-    ImGuiIO& io = ImGui::GetIO();
+namespace {
+ImFont* addMonoFont(ImFontAtlas& atlas, const std::string& fontDir, const CjkFontSource& cjk) {
     // Consolas is optional/licensed; never substitute the decorative title font.
-    std::vector<std::string> candidates = {getExeDir() + "/fonts/consola.ttf"};
-    const char* cjk = nullptr;
+    const std::string candidates[] = {
+        fontDir + "/consola.ttf",
 #if defined(_WIN32)
-    candidates.push_back("C:/Windows/Fonts/consola.ttf");
-    candidates.push_back("C:/Windows/Fonts/cour.ttf");
-    cjk = "C:/Windows/Fonts/msyh.ttc";
+        "C:/Windows/Fonts/consola.ttf",
+        "C:/Windows/Fonts/cour.ttf",
 #elif defined(__APPLE__)
-    candidates.push_back("/Library/Fonts/Consolas.ttf");
-    candidates.push_back("/Library/Fonts/consola.ttf");
-    candidates.push_back("/System/Library/Fonts/Menlo.ttc");
-    candidates.push_back("/System/Library/Fonts/Supplemental/Courier New.ttf");
-    cjk = "/System/Library/Fonts/PingFang.ttc";
+        "/Library/Fonts/Consolas.ttf",
+        "/Library/Fonts/consola.ttf",
+        "/System/Library/Fonts/Menlo.ttc",
+        "/System/Library/Fonts/Supplemental/Courier New.ttf",
 #else
-    candidates.push_back("/usr/share/fonts/truetype/msttcorefonts/Consolas.ttf");
-    candidates.push_back("/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf");
-    candidates.push_back("/usr/share/fonts/truetype/liberation2/LiberationMono-Regular.ttf");
-    cjk = "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc";
+        "/usr/share/fonts/truetype/msttcorefonts/Consolas.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+        "/usr/share/fonts/truetype/liberation2/LiberationMono-Regular.ttf",
 #endif
+    };
     ImFont* font = nullptr;
     ImFontConfig monoConfig;
     monoConfig.RasterizerMultiply = 1.5f;
     monoConfig.PixelSnapH = true;
     for (const auto& path : candidates) {
-        if (!std::ifstream(path).good()) continue;
-        font = io.Fonts->AddFontFromFileTTF(path.c_str(), 12.0f, &monoConfig);
+        if (!fontFileExists(path)) continue;
+        font = atlas.AddFontFromFileTTF(path.c_str(), 12.0f, &monoConfig);
         if (font) {
             LOG_INFO("UI mono font (Consolas preferred): " + path);
             break;
@@ -212,121 +304,103 @@ ImFont* UiContext::loadMonoFont() {
     }
     if (!font) {
         monoConfig.SizePixels = 12.0f;
-        font = io.Fonts->AddFontDefault(&monoConfig);
+        font = atlas.AddFontDefault(&monoConfig);
         LOG_WARN("UI mono font: Consolas/system monospace unavailable; using built-in monospace");
     }
-    // Keep Chinese filenames/uploader names readable without changing Latin advances.
-    if (font && cjk && std::ifstream(cjk).good()) {
-        ImFontConfig config;
-        config.MergeMode = true;
-        config.DstFont = font;
-        config.RasterizerMultiply = monoConfig.RasterizerMultiply;
-        config.PixelSnapH = true;
-        io.Fonts->AddFontFromFileTTF(cjk, 12.0f, &config,
-                                   io.Fonts->GetGlyphRangesChineseSimplifiedCommon());
-    }
+    // Preserve the Latin advances without rasterizing the full ideograph set a
+    // third time. The body role provides the complete CJK set for text fallback.
+    addCjkFont(atlas, cjk, 12.0f, atlas.GetGlyphRangesChineseSimplifiedCommon(),
+               font, monoConfig.RasterizerMultiply);
     return font;
 }
+} // anonymous namespace
 
-void UiContext::loadFonts() {
+ImFont* UiContext::loadMonoFont() {
+    const auto fontDir = getExeDir() + "/fonts";
+    return addMonoFont(*ImGui::GetIO().Fonts, fontDir, findCjkFont(fontDir));
+}
+
+FontRoles UiContext::loadFontRoles() {
     ImGuiIO& io = ImGui::GetIO();
+    ImFontAtlas& atlas = *io.Fonts;
+    const auto fontDir = getExeDir() + "/fonts";
+    const auto cjk = findCjkFont(fontDir);
+    FontRoles roles;
 
-    // 探测系统 CJK 字体路径（沿用 HomeScreen / Controller 既有候选列表）
-    std::vector<std::string> cjkCandidates;
-#if defined(__APPLE__)
-    cjkCandidates.push_back("/System/Library/Fonts/PingFang.ttc");
-    cjkCandidates.push_back("/System/Library/Fonts/STHeiti Medium.ttc");
-    cjkCandidates.push_back("/System/Library/Fonts/Hiragino Sans GB.ttc");
-#elif defined(_WIN32)
-    cjkCandidates.push_back("C:/Windows/Fonts/msyh.ttc");
-    cjkCandidates.push_back("C:/Windows/Fonts/msyh.ttf");
-    cjkCandidates.push_back("C:/Windows/Fonts/simhei.ttf");
-#else
-    cjkCandidates.push_back("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc");
-    cjkCandidates.push_back("/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc");
-    cjkCandidates.push_back("/usr/share/fonts/truetype/wqy/wqy-microhei.ttc");
-    cjkCandidates.push_back("/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc");
-#endif
-    auto fileExists = [](const std::string& p) {
-        std::ifstream f(p);
-        return f.good();
-    };
-
-    // ── 默认字体（16px，CJK 简体常用） ──
-    for (const auto& path : cjkCandidates) {
-        if (!fileExists(path)) continue;
-        defaultFont_ = io.Fonts->AddFontFromFileTTF(
-            path.c_str(), 16.0f, nullptr,
-            io.Fonts->GetGlyphRangesChineseSimplifiedCommon());
-        if (defaultFont_) {
-            LOG_INFO("UiContext default font: " + path);
-            break;
-        }
+    // Avoid rounding a large atlas up to the next power of two. On older GL
+    // implementations prefer keeping one wide atlas copy (the body role).
+    atlas.Flags |= ImFontAtlasFlags_NoPowerOfTwoHeight;
+    GLint maxTextureSize = 0;
+    if (glGetIntegerv && glfwGetCurrentContext()) {
+        glGetIntegerv(GL_MAX_TEXTURE_SIZE, &maxTextureSize);
     }
-    if (!defaultFont_) {
-        defaultFont_ = io.Fonts->AddFontDefault();
-        LOG_WARN("UiContext: no system CJK font; using built-in (CJK glyphs may be missing)");
+    if (maxTextureSize > 0 && maxTextureSize <= 4096) {
+        atlas.TexDesiredWidth = maxTextureSize;
+    }
+    const auto* compactRanges = atlas.GetGlyphRangesChineseSimplifiedCommon();
+    const auto* bodyRanges = maxTextureSize > 0 && maxTextureSize < 4096
+        ? compactRanges : kWideRanges;
+    const auto* subtitleRanges = maxTextureSize > 0 && maxTextureSize < 8192
+        ? compactRanges : kWideRanges;
+    if (bodyRanges != kWideRanges || subtitleRanges != kWideRanges) {
+        LOG_WARN("UiContext: limiting CJK glyph ranges for GL texture size "
+                 + std::to_string(maxTextureSize));
     }
 
-    // ── 标题字体（36px ShareTechMono） ──
-    // 按 exe 同级 fonts/ 解析，确保从 Finder/任意工作目录启动都能命中
-    std::string titleFontPath = getExeDir() + "/fonts/ShareTechMono-Regular.ttf";
-    titleFont_ = io.Fonts->AddFontFromFileTTF(titleFontPath.c_str(), 36.0f);
-    if (!titleFont_) {
+    roles.body = addCjkFont(atlas, cjk, 16.0f, bodyRanges);
+    if (roles.body) {
+        LOG_INFO("UiContext CJK font: " + cjk.path);
+    } else {
+        roles.body = atlas.AddFontDefault();
+        LOG_WARN("UiContext: no bundled or system CJK font; using built-in (CJK glyphs may be missing)");
+    }
+    io.FontDefault = roles.body;
+
+    const auto titlePath = fontDir + "/ShareTechMono-Regular.ttf";
+    if (fontFileExists(titlePath)) {
+        roles.title = atlas.AddFontFromFileTTF(titlePath.c_str(), 36.0f);
+    }
+    if (!roles.title) {
         ImFontConfig cfg;
         cfg.SizePixels = 36.0f;
-        titleFont_ = io.Fonts->AddFontDefault(&cfg);
-        LOG_WARN("UiContext: ShareTechMono missing (" + titleFontPath
+        roles.title = atlas.AddFontDefault(&cfg);
+        LOG_WARN("UiContext: ShareTechMono missing (" + titlePath
                  + "); falling back to default for title");
     }
 
-    // Subtitle text may contain traditional/less common Chinese emitted by ASR.
-    // Keep the larger range on this font only, with 1x oversampling.
-    auto subtitleCandidates = cjkCandidates;
-    const auto& customSubtitleFont = Config::getInstance().get().subtitleFontPath;
-    if (!customSubtitleFont.empty()) subtitleCandidates.insert(subtitleCandidates.begin(), customSubtitleFont);
-    for (const auto& subtitlePath : subtitleCandidates) {
-        if (!fileExists(subtitlePath)) continue;
-        ImFontConfig subtitleConfig;
-        subtitleConfig.OversampleH = subtitleConfig.OversampleV = 1;
-        subtitleConfig.PixelSnapH = true;
-        subtitleFont_ = io.Fonts->AddFontFromFileTTF(
-            subtitlePath.c_str(), 22.0f, &subtitleConfig,
-            io.Fonts->GetGlyphRangesChineseFull());
-        if (subtitleFont_) {
-            // 静态数组必须在 atlas 构建期间保持有效
-            static const ImWchar rangesExtra[] = {
-                0x0020, 0x00FF,
-                0x0370, 0x03FF,
-                0x0600, 0x06FF,
-                0x2000, 0x206F,
-                0x2100, 0x214F,
-                0x2190, 0x21FF,
-                0x2200, 0x22FF,
-                0x25A0, 0x25FF,
-                0x2600, 0x26FF,
-                0,
-            };
-            ImFontConfig mcfg;
-            mcfg.MergeMode = true;
-            mcfg.PixelSnapH = true;
-            io.Fonts->AddFontFromFileTTF(subtitlePath.c_str(), 22.0f, &mcfg, rangesExtra);
-#if defined(__APPLE__)
-            const char* arialUnicode = "/Library/Fonts/Arial Unicode.ttf";
-            if (fileExists(arialUnicode)) {
-                io.Fonts->AddFontFromFileTTF(arialUnicode, 22.0f, &mcfg, rangesExtra);
-            }
-#endif
-            LOG_INFO("UiContext subtitle font (full CJK): " + subtitlePath);
-            break;
+    const auto customSubtitlePath = Config::getInstance().get().subtitleFontPath;
+    if (!customSubtitlePath.empty()) {
+        if (fontFileExists(customSubtitlePath)) {
+            roles.subtitle = addCjkFont(atlas, {customSubtitlePath}, 22.0f, subtitleRanges);
+        } else {
+            LOG_WARN("UiContext: custom subtitle font unavailable: " + customSubtitlePath);
         }
     }
-    if (!subtitleFont_) {
-        subtitleFont_ = defaultFont_;  // 回退：用默认字体（小字号字幕也比缺字好）
-        LOG_WARN("UiContext: subtitle font fell back to default font");
+    if (roles.subtitle) {
+        // ImGui's merge leaves glyphs from the custom face intact, including Latin.
+        if (customSubtitlePath != cjk.path || cjk.face != 0) {
+            addCjkFont(atlas, cjk, 22.0f, subtitleRanges, roles.subtitle);
+        }
+    } else if (subtitleRanges != kWideRanges && bodyRanges == kWideRanges) {
+        // Keep the full coverage without a second wide copy on small atlases.
+        roles.subtitle = roles.body;
+    } else {
+        roles.subtitle = addCjkFont(atlas, cjk, 22.0f, subtitleRanges);
     }
-    // Load last so subtitle glyph merges keep their original destination.
-    monoFont_ = loadMonoFont();
+#if defined(__APPLE__)
+    if (roles.subtitle && roles.subtitle != roles.body) {
+        const CjkFontSource arialUnicode = {"/Library/Fonts/Arial Unicode.ttf"};
+        static constexpr ImWchar extraRanges[] = {
+            0x0370, 0x03FF, 0x0600, 0x06FF, 0x2000, 0x22FF, 0x25A0, 0x26FF, 0,
+        };
+        if (fontFileExists(arialUnicode.path)) {
+            addCjkFont(atlas, arialUnicode, 22.0f, extraRanges, roles.subtitle);
+        }
+    }
+#endif
+    if (!roles.subtitle) roles.subtitle = roles.body;
+    roles.mono = addMonoFont(atlas, fontDir, cjk);
+    return roles;
 }
 
 } // namespace FluxPlayer

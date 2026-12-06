@@ -8,6 +8,7 @@
 #include "FluxPlayer/ui/FluxUI/ImGuiBackend.h"
 #include "FluxPlayer/ui/Toast.h"
 #include "FluxPlayer/ui/SettingsSchema.h"
+#include "FluxPlayer/ui/UiLanguage.h"
 #include "FluxPlayer/subtitle/SubtitleManager.h"
 #include "FluxPlayer/utils/Logger.h"
 #include "FluxPlayer/utils/Config.h"
@@ -21,7 +22,6 @@
 #include <imgui_impl_opengl3.h>
 #include <GLFW/glfw3.h>
 
-#include <fstream>
 #include <sstream>
 #include <iomanip>
 #include <algorithm>
@@ -98,7 +98,6 @@ Controller::Controller(Player& player, Window& window)
     , speedMenuPosX_(0.0f)
     , speedMenuPosY_(0.0f)
     , subtitleEnabled_(Config::getInstance().get().subtitleEnabled)
-    , subtitleFont_(nullptr)
 {
 }
 
@@ -153,10 +152,7 @@ bool Controller::init() {
         return false;
     }
 
-    // 加载字幕专用字体（含 CJK 字符表）
-    // 必须在 OpenGL3 后端初始化前调用：AddFont 只是注册，真正上传纹理在 OpenGL3 初始化时完成
-    loadSubtitleFont();
-    ImFont* monoFont = UiContext::loadMonoFont();
+    const auto fonts = UiContext::loadFontRoles();
 
     // 设置 OpenGL 3.3 GLSL 版本
     const char* glsl_version = "#version 330";
@@ -166,8 +162,7 @@ bool Controller::init() {
         return false;
     }
 
-    luaBackend_ = std::make_unique<FluxUI::ImGuiBackend>(ImGui::GetFont(), ImGui::GetFont(), monoFont,
-        static_cast<ImFont*>(subtitleFont_));
+    luaBackend_ = std::make_unique<FluxUI::ImGuiBackend>(fonts.body, fonts.title, fonts.mono, fonts.subtitle);
     SkinManager::instance().setLuaActionHandler(
         [this](const std::string& action, const std::unordered_map<std::string, std::string>& payload) {
             handleLuaAction(action, payload);
@@ -212,12 +207,11 @@ bool Controller::init(UiContext& ui) {
         return false;
     }
 
-    // 上下文 / 后端 / 字体由 UiContext 提供，这里只刷一次样式 + 缓存字幕字体指针
+    // 上下文 / 后端 / 字体由 UiContext 提供。
     if (auto snap = SkinManager::instance().current()) {
         ApplyImGuiStyle(*snap);
         appliedSkinGeneration_ = snap->generation;
     }
-    subtitleFont_ = static_cast<void*>(ui.subtitleFont());
     luaBackend_ = std::make_unique<FluxUI::ImGuiBackend>(ui.defaultFont(), ui.titleFont(), ui.monoFont(), ui.subtitleFont());
     SkinManager::instance().setLuaActionHandler(
         [this](const std::string& action,
@@ -472,14 +466,15 @@ void Controller::renderToasts() {
 namespace {
 /// 把 Option 型设置的候选项编码成一行文本："value\tlabel\tvalue\tlabel…"
 /// 用制表符而非换行：数据通道的 payload 是扁平字符串表，制表符在 Lua 侧 split 最简单。
-std::string optionsText(const SettingEntry& entry) {
+std::string optionsText(const SettingEntry& entry, bool chinese) {
     if (entry.type != SettingType::Option || !entry.options) return {};
     std::string out;
     for (size_t i = 0; i < entry.optionCount; ++i) {
         if (i) out += '\t';
         out += entry.options[i].value;
         out += '\t';
-        out += entry.options[i].label ? entry.options[i].label : entry.options[i].value;
+        out += translateUi(entry.options[i].label ? entry.options[i].label : entry.options[i].value,
+                           chinese && std::string_view(entry.key) != "uiLanguage");
     }
     return out;
 }
@@ -490,11 +485,13 @@ Controller::provideLuaData(const std::string& name) const {
     if (name == "subtitle") {
         std::string correction;
         const auto parts = player_.getSubtitleParts(&correction);
-        return {{{"text", subtitleEnabled_ ? parts.first : ""},
+        const auto status = player_.getRealtimeSubtitleStatus();
+        const auto text = !status.empty() && parts.first == status ? translateUi(status) : parts.first;
+        return {{{"text", subtitleEnabled_ ? text : ""},
                  {"pendingText", subtitleEnabled_ ? parts.second : ""},
                  {"correctionText", subtitleEnabled_ ? correction : ""},
                  {"fontScale", std::to_string(Config::getInstance().read(&Config::Settings::subtitleFontScale))},
-                 {"aiStatus", player_.getRealtimeSubtitleStatus()},
+                 {"aiStatus", status},
                  {"controlsVisible", visible_ ? "true" : "false"}}};
     }
     if (name == "qualities") {
@@ -535,6 +532,7 @@ Controller::provideLuaData(const std::string& name) const {
         // 设置项当前值：皮肤据此渲染控件初始状态，不需要自己知道默认值
         size_t count = 0;
         const SettingEntry* schema = settingsSchema(count);
+        const bool chinese = isChineseUi();
         std::vector<std::unordered_map<std::string, std::string>> rows;
         rows.reserve(count);
         for (size_t i = 0; i < count; ++i) {
@@ -544,7 +542,7 @@ Controller::provideLuaData(const std::string& name) const {
             char rangeMax[64] = {0};
             std::snprintf(rangeMax, sizeof(rangeMax), "%g", entry.maxValue);
             rows.push_back({{"key", entry.key},
-                            {"label", entry.label},
+                            {"label", std::string(translateUi(entry.label, chinese))},
                             {"type", entry.type == SettingType::Boolean ? "bool" :
                                      entry.type == SettingType::Integer ? "int" :
                                      entry.type == SettingType::Number  ? "number" :
@@ -556,8 +554,8 @@ Controller::provideLuaData(const std::string& name) const {
                             {"min", range},
                             {"max", rangeMax},
                             {"restart", entry.requiresRestart ? "true" : "false"},
-                            {"hint", entry.hint ? entry.hint : ""},
-                            {"options", optionsText(entry)},
+                            {"hint", std::string(translateUi(entry.hint ? entry.hint : "", chinese))},
+                            {"options", optionsText(entry, chinese)},
                             {"ratio", std::to_string(entry.fieldRatio > 0.0 ? entry.fieldRatio : 0.75)},
                             // 路径类型：皮肤据此决定是否画 Browse 按钮（none/file/dir），
                             // 不再自己硬编码 key 列表。
@@ -782,10 +780,10 @@ void Controller::handleLuaAction(
         const std::string current = entry->read ? entry->read() : std::string{};
         const char* picked = nullptr;
         if (entry->pathKind == PathKind::Directory) {
-            const char* title = entry->pickerTitle ? entry->pickerTitle : "Select Directory";
-            picked = tinyfd_selectFolderDialog(title, current.empty() ? nullptr : current.c_str());
+            const auto title = translateUi(entry->pickerTitle ? entry->pickerTitle : "Select Directory");
+            picked = tinyfd_selectFolderDialog(title.c_str(), current.empty() ? nullptr : current.c_str());
         } else {
-            const char* title = entry->pickerTitle ? entry->pickerTitle : "Select File";
+            const auto title = translateUi(entry->pickerTitle ? entry->pickerTitle : "Select File");
             // tinyfd 的过滤器是「一个模式一个字符串」的数组；Schema 里用空格分隔便于写在一行
             const char* patterns[8] = {nullptr};
             int patternCount = 0;
@@ -800,9 +798,10 @@ void Controller::handleLuaAction(
                     patterns[patternCount++] = owned.back().c_str();
                 }
             }
-            picked = tinyfd_openFileDialog(title, current.empty() ? nullptr : current.c_str(),
+            const auto description = translateUi("Matching files");
+            picked = tinyfd_openFileDialog(title.c_str(), current.empty() ? nullptr : current.c_str(),
                                            patternCount, patterns,
-                                           patternCount ? "Matching files" : nullptr, 0);
+                                           patternCount ? description.c_str() : nullptr, 0);
         }
         if (!picked) return;   // 用户取消
         if (entry->write && entry->write(picked)) {
@@ -814,7 +813,7 @@ void Controller::handleLuaAction(
         if (key == payload.end()) return;
         const SettingEntry* entry = findSetting(key->second);
         if (!entry) { LOG_WARN("Settings: browse for unknown key " + key->second); return; }
-        const char* dir = tinyfd_selectFolderDialog("Select Directory", nullptr);
+        const char* dir = tinyfd_selectFolderDialog(translateUi("Select Directory").c_str(), nullptr);
         if (!dir) return;
         if (entry->write && entry->write(dir)) {
             LOG_INFO(std::string("Settings: ") + key->second + " set by folder picker");
@@ -967,91 +966,9 @@ void Controller::setSubtitleEnabled(bool enabled) {
     Config::getInstance().save();
 }
 
-void Controller::loadSubtitleFont() {
-    ImGuiIO& io = ImGui::GetIO();
-    const auto& cfg = Config::getInstance().get();
-
-    // 候选路径列表：优先使用配置项，其次按平台内建常见 CJK 字体
-    std::vector<std::string> candidates;
-    if (!cfg.subtitleFontPath.empty()) {
-        candidates.push_back(cfg.subtitleFontPath);
-    }
-#if defined(__APPLE__)
-    candidates.push_back("/System/Library/Fonts/PingFang.ttc");
-    candidates.push_back("/System/Library/Fonts/STHeiti Medium.ttc");
-    candidates.push_back("/System/Library/Fonts/Hiragino Sans GB.ttc");
-#elif defined(_WIN32)
-    candidates.push_back("C:/Windows/Fonts/msyh.ttc");      // 微软雅黑
-    candidates.push_back("C:/Windows/Fonts/msyh.ttf");
-    candidates.push_back("C:/Windows/Fonts/simhei.ttf");    // 黑体
-#else
-    candidates.push_back("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc");
-    candidates.push_back("/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc");
-    candidates.push_back("/usr/share/fonts/truetype/wqy/wqy-microhei.ttc");
-    candidates.push_back("/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc");
-#endif
-
-    // 使用 std::ifstream 探测文件可读（避免引入 <filesystem>，与项目已有风格一致）
-    auto fileExists = [](const std::string& p) {
-        std::ifstream f(p);
-        return f.good();
-    };
-
-    // 基准字号 22.0f
-    // 策略：先加载主 CJK 字体，再用 MergeMode 叠加覆盖其他 Unicode 范围的字体
-    // MergeMode 将后续字体的字形合并到同一 ImFont 中，缺失字形自动回退
-    for (const auto& path : candidates) {
-        if (!fileExists(path)) continue;
-        // ASR can emit traditional and less common characters. Keep the full CJK
-        // range on the subtitle font only; 1x oversampling limits atlas memory.
-        ImFontConfig subtitleConfig;
-        subtitleConfig.OversampleH = subtitleConfig.OversampleV = 1;
-        subtitleConfig.PixelSnapH = true;
-        ImFont* f = io.Fonts->AddFontFromFileTTF(
-            path.c_str(), 22.0f, &subtitleConfig,
-            io.Fonts->GetGlyphRangesChineseFull());
-        if (!f) continue;
-        subtitleFont_ = static_cast<void*>(f);
-        LOG_INFO("Subtitle font loaded: " + path);
-
-        // 叠加覆盖更广 Unicode 范围的字体（MergeMode：字形合并到上面的 ImFont）
-        // 静态数组必须在 ImGui 构建字体纹理前保持有效
-        static const ImWchar rangesExtra[] = {
-            0x0020, 0x00FF,   // 基本拉丁 + Latin-1 Supplement（€ £ ©等）
-            0x0370, 0x03FF,   // 希腊文
-            0x0600, 0x06FF,   // 阿拉伯文
-            0x2000, 0x206F,   // 通用标点
-            0x2100, 0x214F,   // 字母类符号（℃ ℉ №等）
-            0x2190, 0x21FF,   // 箭头
-            0x2200, 0x22FF,   // 数学运算符（√ ∞ ±等）
-            0x25A0, 0x25FF,   // 几何图形
-            0x2600, 0x26FF,   // 杂项符号
-            0,
-        };
-        ImFontConfig cfg;
-        cfg.MergeMode = true;
-        cfg.PixelSnapH = true;
-
-        // 尝试用同一字体文件补充（部分 CJK 字体含上述范围）
-        io.Fonts->AddFontFromFileTTF(path.c_str(), 22.0f, &cfg, rangesExtra);
-
-        // macOS：Arial Unicode MS 覆盖阿拉伯文等
-#if defined(__APPLE__)
-        const char* arialUnicode = "/Library/Fonts/Arial Unicode.ttf";
-        if (fileExists(arialUnicode)) {
-            io.Fonts->AddFontFromFileTTF(arialUnicode, 22.0f, &cfg, rangesExtra);
-        }
-#endif
-        return;
-    }
-
-    subtitleFont_ = nullptr;
-    LOG_WARN("No CJK font found; subtitles will use default font (CJK may render as '?')");
-}
-
 void Controller::startDownload() {
     if (currentSourceUrl_.empty() || isDownloading_.load()) return;
-    const char* dir = tinyfd_selectFolderDialog("Select Download Directory", nullptr);
+    const char* dir = tinyfd_selectFolderDialog(translateUi("Select Download Directory").c_str(), nullptr);
     if (!dir) return;
 
     isDownloading_ = true;

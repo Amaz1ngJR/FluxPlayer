@@ -172,7 +172,7 @@ static void recordHistory(const std::string& mediaPath, const Player& player) {
         entry.sourceType = HistorySourceType::LocalFile;
         // 本地文件：取文件名作为标题（filesystem 解析失败时回退到完整路径）
         try {
-            entry.title = std::filesystem::path(mediaPath).filename().string();
+            entry.title = std::filesystem::u8path(mediaPath).filename().u8string();
         } catch (...) {
             entry.title = mediaPath;
         }
@@ -522,9 +522,11 @@ int main(int argc, char* argv[]) {
             OpeningScreen opening(ui, player);
             OpeningResult oR = opening.run(pendingPath);
             if (oR.windowClosed) break;
+            if (oR.cancelled) continue;
             if (!oR.success) {
-                lastError = oR.errorMessage.empty() ? "Failed to open media" : oR.errorMessage;
-                LOG_WARN("OpeningScreen failed: " + lastError);
+                LOG_WARN("OpeningScreen failed: " + oR.errorMessage);
+                // Raw resolver errors may contain credentials in a URL. Keep them out of the UI.
+                lastError = "Could not open the media. Check the file or link and try again.";
                 continue;  // 回 HomeScreen 显示错误
             }
 

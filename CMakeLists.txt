@@ -2,7 +2,7 @@
 cmake_minimum_required(VERSION 3.16)
 
 # 声明项目名称、版本，启用 C 和 C++ 两种语言
-project(FluxPlayer VERSION 0.10.0 LANGUAGES C CXX)
+project(FluxPlayer VERSION 0.10.1 LANGUAGES C CXX)
 
 # macOS 上需要 Objective-C++ 才能编译 WebLogin_mac.mm（WKWebView 桥接层）
 if(APPLE)
@@ -274,6 +274,7 @@ target_compile_definitions(FluxPlayer PRIVATE
 # 预编译头（PCH）：把常用的 STL 头和 Logger.h 预先编译好，
 # 后续每个 .cpp 直接复用，避免重复解析，显著加快编译速度
 target_precompile_headers(FluxPlayer PRIVATE "include/FluxPlayer/pch.h")
+target_compile_options(FluxPlayer PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)
 
 # 项目自身的头文件搜索路径（PRIVATE：只对 FluxPlayer 自身生效）
 target_include_directories(FluxPlayer PRIVATE

@@ -2,6 +2,7 @@
 #include "FluxPlayer/ui/SkinManager.h"
 
 #include <imgui.h>
+#include <imgui_internal.h>
 
 #include <algorithm>
 #include <cfloat>
@@ -23,6 +24,24 @@ const SkinSnapshot& skinForCommands() {
     static const SkinSnapshot fallback{};
     auto snapshot = SkinManager::instance().current();
     return snapshot ? *snapshot : fallback;
+}
+
+// Keep the display/mono font when it covers the label. Otherwise measure and
+// draw with the same CJK-capable font, including for wrapped text.
+ImFont* fontForText(ImFont* preferred, ImFont* fallback, const std::string& text) {
+    if (!fallback || preferred == fallback) return preferred;
+    const char* current = text.data();
+    const char* end = current + text.size();
+    while (current < end) {
+        unsigned int codepoint = 0;
+        const int consumed = ImTextCharFromUtf8(&codepoint, current, end);
+        if (consumed <= 0) break;
+        current += consumed;
+        if (codepoint >= 0x20 && codepoint <= IM_UNICODE_CODEPOINT_MAX &&
+            !preferred->FindGlyphNoFallback(static_cast<ImWchar>(codepoint)) &&
+            fallback->FindGlyphNoFallback(static_cast<ImWchar>(codepoint))) return fallback;
+    }
+    return preferred;
 }
 
 // 原生控件必须消费皮肤提交的字号和高度；仅改变 bounds 不会改变 ImGui 的命中尺寸。
@@ -229,6 +248,7 @@ void ImGuiBackend::submit(const DrawCommand& cmd) {
                 font = subtitleFont_;
             if (!font) font = ImGui::GetFont();
             const float size = cmd.fontSize > 0.0f ? cmd.fontSize : font->FontSize;
+            font = fontForText(font, bodyFont_, cmd.text);
             const ImVec2 textSize = font->CalcTextSizeA(size, FLT_MAX, 0.0f, cmd.text.c_str());
             const float textX = cmd.textAlign == "left" ? cmd.bounds.x :
                                 (cmd.textAlign == "right" ? cmd.bounds.x + cmd.bounds.width - textSize.x :

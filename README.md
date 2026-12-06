@@ -171,6 +171,7 @@ C++ 不再决定这些 Surface 的主布局与视觉样式；具体如何展示�
 - `ui.getAssetPath(relativePath)`：解析皮肤目录内的资源，越界或文件不存在时返回 `nil`
 - `ui.getSkin()`：读取当前皮肤的有限颜色（`accentPrimary`、`accentSecondary`、`textPrimary`、`textMuted`）和字号（`typography.titlePx`、`typography.bodyPx`）
 - `ui.getData(name)`：读取 C++ 数据提供器返回的行数据，见下表
+- `ui.tr(source)`：在渲染时翻译内置英文文案；没有译文时返回原文。控件 ID、设置值及媒体数据不要作为翻译键。
 - `ui.getInput()`：读取本帧输入快照，返回 `{ x, y, down, clicked }`
 - `state.get(key)` / `state.set(key, value)`：保存 Lua 皮肤状态
 - `events.emit(action, payload)`：向 C++ 发送白名单业务 action
@@ -808,7 +809,9 @@ https://www.youtube.com/watch?v=...
 | CAPTURE | Record Dir、Screenshot Dir、Format、Sound / Toast / Flash |
 | PANELS | Show Media Info、Show Statistics |
 | LOGGING | Log Level、Write Log To File、Log File Path、TCP Log Port |
-| APPEARANCE | Skin、Hot Reload |
+| APPEARANCE | Interface Language / 界面语言、Skin、Hot Reload |
+
+在两套内置皮肤的 **设置 → 外观** 中均可切换 `English` / `简体中文`；切换即时生效并保存，不影响正在播放的媒体。界面语言与 AI 字幕识别语言独立；两个界面语言均使用随应用分发的中文字体显示文件名、标题和字幕，字幕仍可选用自定义字体。
 
 设置项下方会显示其 `hint`（如 "Requires restart."）。路径类项（Record Dir、Screenshot Dir、Log File Path、Custom Font Path）在输入框右侧带 Browse 按钮，点击弹出系统选择器——文件项会套用相应的类型过滤（字体限 `*.ttf *.ttc *.otf`，日志限 `*.log`）。
 

@@ -147,14 +147,6 @@ private:
     std::vector<std::unordered_map<std::string, std::string>>
     provideLuaData(const std::string& name) const;
 
-    /**
-     * @brief 按平台探测并加载支持 CJK 的字体
-     *
-     * 优先级：配置项 subtitleFontPath → 平台内建系统字体 → ImGui 默认字体。
-     * 失败时 subtitleFont_ 保持 nullptr，字幕仍会渲染但中文字符可能显示为方框。
-     */
-    void loadSubtitleFont();
-
 private:
     Player& player_;
     Window& window_;
@@ -255,7 +247,6 @@ private:
 
     // ==================== 字幕状态 ====================
     bool subtitleEnabled_;       ///< 是否启用字幕渲染
-    void* subtitleFont_;         ///< ImFont* 的不透明句柄（隔离 ImGui 依赖）
 
     // ==================== 皮肤状态 ====================
     /// 已应用皮肤代号；与 SkinManager::currentGeneration() 比较以决定是否重应用样式

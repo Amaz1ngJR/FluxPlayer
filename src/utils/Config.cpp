@@ -217,6 +217,8 @@ bool applyIniSetting(Settings& s, const std::string& key, const std::string& val
     } else if (key == "skinId") {
         if (value.empty()) return false;
         s.skinId = value;
+    } else if (key == "uiLanguage") {
+        s.uiLanguage = value == "zh-CN" ? "zh-CN" : "en";
     } else if (key == "aiSubtitleLanguage") s.aiSubtitleLanguage = value.empty() ? "auto" : value;
     else if (key == "logFilePath") {
         // 日志文件本身由 Logger 建父目录，这里只挡掉已被损坏的路径。
@@ -375,6 +377,8 @@ bool Config::save() {
     // 皮肤系统：当前激活皮肤 id 与热加载开关
     file << "# skinId: 当前激活皮肤 ID（皮肤包目录名）。无效时回退到内置 cyberpunk-neon\n";
     file << "skinId=" << settings_.skinId << "\n";
+    file << "# uiLanguage: en / zh-CN\n";
+    file << "uiLanguage=" << settings_.uiLanguage << "\n";
     file << "# skinHotReload: 是否监听激活皮肤目录变更并热加载（true / false）\n";
     file << "skinHotReload=" << (settings_.skinHotReload ? "true" : "false") << "\n\n";
     file << "[Playback]\n";

@@ -3,6 +3,7 @@
 #include "FluxPlayer/ui/FluxUI/ImGuiBackend.h"
 #include "FluxPlayer/ui/SkinManager.h"
 #include "FluxPlayer/ui/UiContext.h"
+#include "FluxPlayer/ui/UiLanguage.h"
 #include "FluxPlayer/ui/Window.h"
 #include "FluxPlayer/utils/Config.h"
 #include "FluxPlayer/utils/Logger.h"
@@ -291,7 +292,9 @@ struct SuperResolutionScreen::Impl {
         if (action == "srDetails") {showDetails=true;return;}
         if (action == "srCancel") { exporter.cancel(); return; }
         if (action == "srBack" && task.running) {
-            if (tinyfd_messageBox("Cancel export", "Cancel this task and return home after cleanup?", "yesno", "question", 0)) {
+            if (tinyfd_messageBox(translateUi("Cancel export").c_str(),
+                                  translateUi("Cancel this task and return home after cleanup?").c_str(),
+                                  "yesno", "question", 0)) {
                 leaveAfterCancel = true; exporter.cancel();
             }
             return;
@@ -341,19 +344,20 @@ struct SuperResolutionScreen::Impl {
         if (action == "srBack") back = true;
         else if (action == "srChooseFile") {
             const char* filters[] = {"*.mp4", "*.mkv", "*.mov", "*.avi", "*.webm", "*.m4v", "*.ts"};
-            if (const char* p = tinyfd_openFileDialog("Select one local video", "", 7, filters, "Video", 0)) selectFile(p);
+            if (const char* p = tinyfd_openFileDialog(translateUi("Select one local video").c_str(),
+                    "", 7, filters, translateUi("Video").c_str(), 0)) selectFile(p);
         } else if (action == "srChooseModel") {
 #ifdef __APPLE__
             // tinyfiledialogs 将 *.onnx 转成 AppleScript of type {"onnx"}；
             // 四字符类型可能被当作旧 OSType，导致合法文件置灰。选中后校验扩展名。
             const char* selected = tinyfd_openFileDialog(
-                "Select a trusted FP32 RGB NCHW ONNX model", "", 0, nullptr,
+                translateUi("Select a trusted FP32 RGB NCHW ONNX model").c_str(), "", 0, nullptr,
                 nullptr, 0);
 #else
             const char* filters[] = {"*.onnx"};
             const char* selected = tinyfd_openFileDialog(
-                "Select a trusted FP32 RGB NCHW ONNX model", "", 1, filters,
-                "ONNX model", 0);
+                translateUi("Select a trusted FP32 RGB NCHW ONNX model").c_str(), "", 1, filters,
+                translateUi("ONNX model").c_str(), 0);
 #endif
             if (!selected) return;
             std::error_code ec;
@@ -368,8 +372,8 @@ struct SuperResolutionScreen::Impl {
                 error = "External models must use the .onnx file format";
                 return;
             }
-            if (!tinyfd_messageBox("External model compatibility",
-                "Only use a trusted ONNX file. The model must accept one FP32 RGB NCHW [1,3,256,256] tile and produce one FP32 RGB tensor with equal integer spatial scale (1-16x; output tile at most 4096). Scale is detected from actual inference before output creation; no manual scale selection is needed. Dynamic dimensions are accepted only when this tile works. RGB [0,1] and tile256/halo32 Reflect-101 processing are required. Shape checks cannot verify RGB semantics or quality. PTH is unsupported. Continue?",
+            if (!tinyfd_messageBox(translateUi("External model compatibility").c_str(),
+                translateUi("Only use a trusted ONNX file. The model must accept one FP32 RGB NCHW [1,3,256,256] tile and produce one FP32 RGB tensor with equal integer spatial scale (1-16x; output tile at most 4096). Scale is detected from actual inference before output creation; no manual scale selection is needed. Dynamic dimensions are accepted only when this tile works. RGB [0,1] and tile256/halo32 Reflect-101 processing are required. Shape checks cannot verify RGB semantics or quality. PTH is unsupported. Continue?").c_str(),
                 "yesno", "warning", 0)) return;
             externalModel = file.u8string();
             taskModel.clear();

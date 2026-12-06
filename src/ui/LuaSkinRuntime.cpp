@@ -1,6 +1,7 @@
 #include "FluxPlayer/ui/LuaSkinRuntime.h"
 
 #include "FluxPlayer/ui/Skin.h"
+#include "FluxPlayer/ui/UiLanguage.h"
 #include "FluxPlayer/utils/Logger.h"
 
 extern "C" {
@@ -568,6 +569,14 @@ struct LuaSkinRuntime::Impl {
         return 1;
     }
 
+    static int translate(lua_State* state) {
+        size_t length = 0;
+        const char* source = luaL_checklstring(state, 1, &length);
+        const auto text = translateUi(std::string_view(source, length), isChineseUi());
+        lua_pushlstring(state, text.data(), text.size());
+        return 1;
+    }
+
     static int getData(lua_State* state) {
         Impl* impl = self(state);
         const char* name = luaL_checkstring(state, 1);
@@ -649,6 +658,7 @@ struct LuaSkinRuntime::Impl {
         bindFunction("ui", "getAssetPath", getAssetPath);
         bindFunction("ui", "getSkin", getSkin);
         bindFunction("ui", "getData", getData);
+        bindFunction("ui", "tr", translate);
         bindFunction("ui", "getInput", getInput);
 
         lua_newtable(state); lua_setglobal(state, "events");

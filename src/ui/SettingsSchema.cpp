@@ -340,6 +340,16 @@ bool tcpLogPort_write(const std::string& value) {
 }
 
 // ── Appearance ──
+constexpr SettingOption kLanguageOptions[] = {{"en", "English"}, {"zh-CN", "简体中文"}};
+
+std::string uiLanguage_read() { return Config::getInstance().read(&Config::Settings::uiLanguage); }
+bool uiLanguage_write(const std::string& value) {
+    if (value != "en" && value != "zh-CN") return false;
+    Config::getInstance().set(&Config::Settings::uiLanguage, value);
+    persist();
+    return true;
+}
+
 std::string skinId_read() { return Config::getInstance().read(&Config::Settings::skinId); }
 bool skinId_write(const std::string& value) {
     // 皮肤切换可能失败（目录损坏、脚本报错）：失败就保留原皮肤与原配置，
@@ -607,6 +617,9 @@ const SettingEntry kSettings[] = {
                           pictureReset_read, pictureReset_write, "Restores 6500 K, gamma 2.2 and saturation 1.0."},
 
     // ── APPEARANCE ────────────────────────────────────────────────────────
+    {"uiLanguage",        "Interface Language / 界面语言", SettingType::Option, "appearance", "INTERFACE", 0, 0, 0, false,
+                          uiLanguage_read, uiLanguage_write, nullptr,
+                          kLanguageOptions, sizeof(kLanguageOptions)/sizeof(kLanguageOptions[0]), 0.55},
     {"skinId",            "Skin",                  SettingType::Text,    "appearance", "APPEARANCE / SKINS", 0, 0, 0, false, skinId_read, skinId_write, nullptr},
     {"skinHotReload",     "Hot Reload",            SettingType::Boolean, "appearance", "APPEARANCE / SKINS", 0, 0, 0, false, skinHotReload_read, skinHotReload_write, nullptr},
 };

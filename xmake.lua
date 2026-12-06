@@ -5,7 +5,7 @@
 add_rules("mode.debug", "mode.release")
 
 -- ===== 版本号（需与 CMakeLists.txt 的 project VERSION 保持同步） =====
-local version = "0.10.0"
+local version = "0.10.1"
 
 -- 项目基本信息
 set_project("FluxPlayer")
@@ -215,6 +215,7 @@ rule("flux.ort.asset")
 
 target("FluxPlayer")
     set_kind("binary")  -- 编译为可执行文件
+    add_cxxflags("/utf-8", {tools = {"cl", "clang_cl"}})
     local whisper_root = get_config("whisper_root")
     if not whisper_root or #whisper_root == 0 then whisper_root = "third_party/whisper.cpp" end
     if has_config("ai_subtitles") then

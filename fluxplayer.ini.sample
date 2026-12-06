@@ -43,6 +43,8 @@ showStats=false
 # 取值：cyberpunk-neon 等已安装皮肤 id
 # 默认：cyberpunk-neon
 skinId=cyberpunk-neon
+# uiLanguage: 界面语言 (en / zh-CN)，与字幕识别语言无关
+uiLanguage=en
 # 说明：是否监听激活皮肤目录变更并热加载（无需重启即可预览皮肤修改）
 # 取值：true / false
 # 默认：true

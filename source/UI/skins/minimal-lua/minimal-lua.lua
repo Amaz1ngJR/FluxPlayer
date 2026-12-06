@@ -257,14 +257,14 @@ local function render_home()
             height = 56
         },
         ui.text {
-            content = "LUA-DRIVEN MEDIA CONSOLE",
+            content = ui.tr("LUA-DRIVEN MEDIA CONSOLE"),
             color = "textMuted",
             align = "center",
             height = 26
         },
         ui.spacer { height = 24 },
         ui.button {
-            text = "OPEN LOCAL FILE",
+            text = ui.tr("OPEN LOCAL FILE"),
             action = "openLocalFile",
             theme = "primary",
             width = math.min(360, width - 80),
@@ -272,7 +272,7 @@ local function render_home()
             align = "center"
         },
         ui.button {
-            text = "MERGE VIDEOS",
+            text = ui.tr("MERGE VIDEOS"),
             action = "openMerge",
             theme = "secondary",
             width = math.min(360, width - 80),
@@ -280,7 +280,7 @@ local function render_home()
             align = "center"
         },
         ui.button {
-            text = "VIDEO SUPER RESOLUTION",
+            text = ui.tr("VIDEO SUPER RESOLUTION"),
             action = "openSuperResolution",
             theme = "secondary",
             width = math.min(360, width - 80), height = 42, align = "center"
@@ -289,13 +289,13 @@ local function render_home()
             id = "url",
             stateKey = "url",
             value = url,
-            placeholder = "https://... or rtsp://...",
+            placeholder = ui.tr("https://... or rtsp://..."),
             width = math.min(360, width - 80),
             height = 38,
             align = "center"
         },
         ui.button {
-            text = "PLAY URL",
+            text = ui.tr("PLAY URL"),
             action = "playUrl",
             payload = { url = url },
             theme = "primary",
@@ -304,7 +304,7 @@ local function render_home()
             align = "center"
         },
         ui.button {
-            text = "SETTINGS",
+            text = ui.tr("SETTINGS"),
             action = "openSettings",
             theme = "muted",
             width = 140,
@@ -346,7 +346,7 @@ local function render_opening()
             x = cx, y = cy, width = cardW, height = cardH, absolute = true },
         ui.rect { color = "accentPrimary", outline = true, thickness = 1, rounding = 6,
             x = cx, y = cy, width = cardW, height = cardH, absolute = true },
-        ui.text { content = "OPENING", color = "accentPrimary", size = 28,
+        ui.text { content = ui.tr("OPENING"), color = "accentPrimary", size = 28,
             x = cx, y = cy + 28, width = cardW, height = 34, align = "center", absolute = true },
         ui.text { content = data.phase or "", color = "textPrimary", size = 12, baseline = 12,
             x = cx, y = cy + 74, width = cardW, height = 18, align = "center", absolute = true },
@@ -388,42 +388,42 @@ local function render_super_resolution()
     local function button(label,action,value,x,y,width,selected)
         add("button",x,y,width,38,{text=label,action=action,payload={value=value},theme=selected and "primary" or "secondary",size=14})
     end
-    text("VIDEO SUPER RESOLUTION",40,30,900,"textPrimary",28)
-    button("BACK HOME","srBack","",1210,30,190)
-    text("Offline enhancement / Enhance each frame and save",40,76,1200,"textMuted")
+    text(ui.tr("VIDEO SUPER RESOLUTION"),40,30,900,"textPrimary",28)
+    button(ui.tr("BACK HOME"),"srBack","",1210,30,190)
+    text(ui.tr("Offline enhancement / Enhance each frame and save"),40,76,1200,"textMuted")
     if d.phase and d.phase~="idle" then
-        text(string.upper(d.phase or "").." / "..(d.stage or ""),40,160,1340)
+        text(ui.tr(string.upper(d.phase or "")).." / "..(d.stage or ""),40,160,1340)
         local elapsed=tonumber(d.elapsed) or 0
         local frames=tonumber(d.frames) or 0
         local progress=math.max(0,math.min(d.phase=="done" and 1 or .999,tonumber(d.progress) or 0))
-        local eta=d.running=="true" and d.phase=="processing" and progress>0 and progress<1 and elapsed>=10 and sr_duration(elapsed*(1-progress)/progress) or "unknown"
-        text(string.format("%.1f%% / %d frames / %.2f fps / %s elapsed / ETA %s",progress*100,frames,frames/math.max(1,elapsed),sr_duration(elapsed),eta),40,220,1340)
+        local eta=d.running=="true" and d.phase=="processing" and progress>0 and progress<1 and elapsed>=10 and sr_duration(elapsed*(1-progress)/progress) or ui.tr("unknown")
+        text(string.format(ui.tr("%.1f%% / %d frames / %.2f fps / %s elapsed / ETA %s"),progress*100,frames,frames/math.max(1,elapsed),sr_duration(elapsed),eta),40,220,1340)
         text((d.actualDevice or "").." / "..(d.encoder or ""),40,280,1340)
         text(d.audioPolicy,40,320,1340)
-        text((d.modelName or "—").." / "..(d.modelScaleLabel or "Native scale: pending").." / Intermediate: "..(d.intermediateSize or "—"),40,350,1340,"textMuted",13)
+        text(string.format(ui.tr("%s / %s / Intermediate: %s"),d.modelName or "—",d.modelScaleLabel or ui.tr("Native scale: pending"),d.intermediateSize or "—"),40,350,1340,"textMuted",13)
         text(d.error~="" and d.error or (d.outputPath~="" and d.outputPath or d.temporary),40,380,1340)
         if d.running=="true" then
-            if d.phase~="cancelling" then button("CANCEL TASK","srCancel","",40,440,260) end
+            if d.phase~="cancelling" then button(ui.tr("CANCEL TASK"),"srCancel","",40,440,260) end
         elseif d.phase=="done" then
-            button("PLAY RESULT","srPlayResult","",40,440,260)
-            button("OPEN OUTPUT FOLDER","srOpenFolder","",320,440,300)
-            button("PROCESS AGAIN","srAgain","",640,440,260)
-        else button("EDIT AND RETRY","srAgain","",40,440,260) end
+            button(ui.tr("PLAY RESULT"),"srPlayResult","",40,440,260)
+            button(ui.tr("OPEN OUTPUT FOLDER"),"srOpenFolder","",320,440,300)
+            button(ui.tr("PROCESS AGAIN"),"srAgain","",640,440,260)
+        else button(ui.tr("EDIT AND RETRY"),"srAgain","",40,440,260) end
         text(d.audioPreflight,40,510,1340,"textMuted",13)
-        if d.phase=="audio_preflight" then text("Audio checked through "..sr_duration(d.audioCheckedSeconds).." / Model not loaded",40,550,1340) end
+        if d.phase=="audio_preflight" then text(string.format(ui.tr("Audio checked through %s / Model not loaded"),sr_duration(d.audioCheckedSeconds)),40,550,1340) end
         text(d.audioRepairs,40,590,1340,"textMuted",13)
-        text(d.audioMode=="aac" and "AAC conversion: overlap repair discards new overlapping samples; gaps are filled with silence." or
-            "Original audio packets preserved; no transcoding or sample repair.",40,630,1340,"textMuted",13)
-        button("FULL DIAGNOSTICS / COPY","srDetails","",40,690,380)
+        text(ui.tr(d.audioMode=="aac" and "AAC conversion: overlap repair discards new overlapping samples; gaps are filled with silence." or
+            "Original audio packets preserved; no transcoding or sample repair."),40,630,1340,"textMuted",13)
+        button(ui.tr("FULL DIAGNOSTICS / COPY"),"srDetails","",40,690,380)
         return ui.container{layout="absolute",width=w,height=h,table.unpack(nodes)}
     end
-    button("SELECT FILE","srChooseFile","",40,126,460)
+    button(ui.tr("SELECT FILE"),"srChooseFile","",40,126,460)
     add("rect",40,182,460,240,{color="bgPanel"})
     if d.previewReady=="true" then
         local ratio=(tonumber(d.width) or 1)/math.max(1,tonumber(d.height) or 1)
         local pw=math.min(460,240*ratio); local ph=pw/ratio
         add("image",40+(460-pw)/2,182+(240-ph)/2,pw,ph,{path="texture:srPreview"})
-    else text("Select one local video",66,286,410,"textMuted") end
+    else text(ui.tr("Select one local video"),66,286,410,"textMuted") end
     text(d.fileName,40,444,460)
     text(d.path,40,480,460,"textMuted",12)
     text((d.width or "0").." × "..(d.height or "0").." / "..(d.duration or "—"),40,516,460)
@@ -431,36 +431,36 @@ local function render_super_resolution()
     text(d.audio,40,588,460)
     text(d.sourceStatus,40,632,460,"textMuted",12)
     text(d.geometry,40,662,460,"textMuted",11)
-    text("02 / ENHANCEMENT MODEL",560,126,820)
-    button("Built-in general-x4v3 / Native 4x","srSetModel","4",560,164,400,d.modelSource=="builtin")
-    button("CHOOSE EXTERNAL ONNX MODEL","srChooseModel","",980,164,400,d.modelSource=="external")
-    text("Selected: "..(d.modelName or "—"),560,204,390,"textMuted",12)
-    text(d.modelScaleLabel or "Native scale: auto-detect at export",980,204,400,"textMuted",12)
-    text("Intermediate size (read-only)  "..(d.intermediateSize or "—"),560,246,820)
-    text("03 / OUTPUT RESOLUTION (independent of model scale)",560,280,820)
+    text(ui.tr("02 / ENHANCEMENT MODEL"),560,126,820)
+    button(ui.tr("Built-in general-x4v3 / Native 4x"),"srSetModel","4",560,164,400,d.modelSource=="builtin")
+    button(ui.tr("CHOOSE EXTERNAL ONNX MODEL"),"srChooseModel","",980,164,400,d.modelSource=="external")
+    text(ui.tr("Selected: ")..(d.modelName or "—"),560,204,390,"textMuted",12)
+    text(d.modelScaleLabel or ui.tr("Native scale: auto-detect at export"),980,204,400,"textMuted",12)
+    text(ui.tr("Intermediate size (read-only)  ")..(d.intermediateSize or "—"),560,246,820)
+    text(ui.tr("03 / OUTPUT RESOLUTION (independent of model scale)"),560,280,820)
     local modes={{"source","Keep source size (default)"},{"native","Native model size"},{"720p","720p · 1280 × 720"},{"1080p","1080p · 1920 × 1080"},{"4k","4K · 3840 × 2160"},{"custom","Custom dimensions"}}
     for i,m in ipairs(modes) do
-        button(m[2],"srSetResolution",m[1],560+((i-1)%3)*280,310+math.floor((i-1)/3)*48,260,d.resolutionMode==m[1])
+        button(ui.tr(m[2]),"srSetResolution",m[1],560+((i-1)%3)*280,310+math.floor((i-1)/3)*48,260,d.resolutionMode==m[1])
     end
     if d.resolutionMode=="custom" then
         add("input",560,412,200,36,{id="srWidth",value=d.customWidth,action="srSetWidth",size=14})
         add("input",800,412,200,36,{id="srHeight",value=d.customHeight,action="srSetHeight",size=14})
     end
-    text("Output canvas  "..(d.outputSize or "—").." / Keep aspect ratio; pad if needed",560,466,820)
-    text("AI enhancement, then resize. Beyond the intermediate size, extra scaling is interpolation.",560,502,820,"textMuted",13)
-    button(d.autoDeviceLabel or "Auto","srSetDevice","auto",560,550,400,d.device=="auto")
-    button("CPU (slow)","srSetDevice","cpu",980,550,400,d.device=="cpu")
-    text("Auto MP4/MKV / H.264 libx264 / CRF 18 / Software encoding",560,610,820,"textMuted",13)
-    button("Keep original / Auto MP4 or MKV","srSetAudio","copy",560,642,400,d.audioMode~="aac")
-    button("Convert to AAC / MP4","srSetAudio","aac",980,642,400,d.audioMode=="aac")
-    text("Output folder / Shared with Merge Videos: "..(d.outputDir or ""),40,708,1340)
+    text(string.format(ui.tr("Output canvas  %s / Keep aspect ratio; pad if needed"),d.outputSize or "—"),560,466,820)
+    text(ui.tr("AI enhancement, then resize. Beyond the intermediate size, extra scaling is interpolation."),560,502,820,"textMuted",13)
+    button(d.autoDeviceLabel or ui.tr("Auto"),"srSetDevice","auto",560,550,400,d.device=="auto")
+    button(ui.tr("CPU (slow)"),"srSetDevice","cpu",980,550,400,d.device=="cpu")
+    text(ui.tr("Auto MP4/MKV / H.264 libx264 / CRF 18 / Software encoding"),560,610,820,"textMuted",13)
+    button(ui.tr("Keep original / Auto MP4 or MKV"),"srSetAudio","copy",560,642,400,d.audioMode~="aac")
+    button(ui.tr("Convert to AAC / MP4"),"srSetAudio","aac",980,642,400,d.audioMode=="aac")
+    text(ui.tr("Output folder / Shared with Merge Videos: ")..(d.outputDir or ""),40,708,1340)
     text(d.outputName,40,744,1340,"textMuted",13)
     text(d.status,40,800,1040,"textPrimary",14)
     text(d.error,40,840,1040,"textPrimary",13)
-    if d.canStart=="true" then button("START EXPORT","srStart","",1120,800,260,true)
+    if d.canStart=="true" then button(ui.tr("START EXPORT"),"srStart","",1120,800,260,true)
     else
         add("rect",1120,800,260,48,{color="bgPanel"})
-        text("START EXPORT (unavailable)",1130,812,240,"textMuted",13)
+        text(ui.tr("START EXPORT (unavailable)"),1130,812,240,"textMuted",13)
     end
     return ui.container{layout="absolute",width=w,height=h,table.unpack(nodes)}
 end
@@ -477,11 +477,11 @@ local function render_player()
         ui.rect { color = "bgPanel", x = 0, y = dockY, width = width, height = 88, absolute = true },
         ui.slider { id = "playerSeek", value = progress, min = 0, max = 1,
             x = 16, y = dockY + 10, width = width - 32, height = 18, absolute = true },
-        ui.button { text = player.state == "playing" and "PAUSE" or "PLAY", action = "togglePlayback",
+        ui.button { text = ui.tr(player.state == "playing" and "PAUSE" or "PLAY"), action = "togglePlayback",
             theme = "primary", x = 20, y = dockY + 38, width = 100, height = 34, absolute = true },
-        ui.button { text = "STOP", action = "stop", theme = "secondary",
+        ui.button { text = ui.tr("STOP"), action = "stop", theme = "secondary",
             x = 130, y = dockY + 38, width = 90, height = 34, absolute = true },
-        ui.button { text = "SETTINGS", action = "openSettings", theme = "secondary",
+        ui.button { text = ui.tr("SETTINGS"), action = "openSettings", theme = "secondary",
             x = width - 130, y = dockY + 38, width = 110, height = 34, absolute = true }
     }
 end
@@ -492,19 +492,19 @@ local function render_merge()
     local clips = ui.getData("mergeClips") or {}
     local children = {
         ui.rect { color = "bgCanvas", x = 0, y = 0, width = width, height = height, absolute = true },
-        ui.text { content = "MERGE VIDEOS", font = "display", color = "textPrimary",
+        ui.text { content = ui.tr("MERGE VIDEOS"), font = "display", color = "textPrimary",
             x = 40, y = 30, width = width - 80, height = 50, size = 28, absolute = true },
-        ui.button { text = "+ ADD FILES", action = "mergeAddFiles", theme = "primary",
+        ui.button { text = ui.tr("+ ADD FILES"), action = "mergeAddFiles", theme = "primary",
             x = 40, y = height - 64, width = 160, height = 38, absolute = true },
-        ui.button { text = "START", action = "mergeStart", theme = "secondary",
+        ui.button { text = ui.tr("START"), action = "mergeStart", theme = "secondary",
             x = width - 330, y = height - 64, width = 140, height = 38, absolute = true },
-        ui.button { text = "BACK", action = "mergeBack", theme = "secondary",
+        ui.button { text = ui.tr("BACK"), action = "mergeBack", theme = "secondary",
             x = width - 180, y = height - 64, width = 140, height = 38, absolute = true },
     }
     local y = 100
     for i, clip in ipairs(clips) do
         if i > 10 then break end
-        children[#children + 1] = ui.button { text = tostring(i) .. ". " .. (clip.name or "clip"),
+        children[#children + 1] = ui.button { text = tostring(i) .. ". " .. (clip.name or ui.tr("clip")),
             action = "mergeSelect", payload = { index = tostring(i) }, theme = "primary", textAlign = "left",
             x = 60, y = y, width = width - 170, height = 42, absolute = true }
         children[#children + 1] = ui.button { text = "X", action = "mergeRemove", payload = { index = tostring(i) },
@@ -512,7 +512,7 @@ local function render_merge()
         y = y + 48
     end
     if status.phase == "merging" then
-        children[#children + 1] = ui.text { content = "MERGING " .. tostring(math.floor((tonumber(status.progress) or 0) * 100)) .. "%",
+        children[#children + 1] = ui.text { content = string.format(ui.tr("MERGING %d%%"), math.floor((tonumber(status.progress) or 0) * 100)),
             color = "textPrimary", x = 40, y = height - 110, width = width - 80, height = 30, absolute = true }
     end
     return ui.container { layout = "absolute", width = width, height = height, table.unpack(children) }
@@ -563,7 +563,7 @@ local function render_settings()
     local panelH = math.min(640, height * 0.88)
     local px, py = (width - panelW) / 2, (height - panelH) / 2
 
-    local groupNames = { "playback", "picture", "subtitle", "capture", "proxy", "logging", "appearance" }
+    local groupNames = { "general", "playback", "picture", "subtitle", "capture", "proxy", "panels", "logging", "appearance" }
     local current = state.get("settingsGroup") or "playback"
     local known = false
     for _, name in ipairs(groupNames) do if name == current then known = true end end
@@ -575,7 +575,7 @@ local function render_settings()
             x = px, y = py, width = panelW, height = panelH, absolute = true },
         ui.rect { color = "accentPrimary", outline = true, thickness = 1, rounding = 6,
             x = px, y = py, width = panelW, height = panelH, absolute = true },
-        ui.text { content = "SETTINGS", color = "accentPrimary", size = 15, baseline = 15,
+        ui.text { content = ui.tr("SETTINGS"), color = "accentPrimary", size = 15, baseline = 15,
             x = px + 24, y = py + 18, width = 300, height = 22, absolute = true },
         ui.button { text = "X", action = "closeSettings", theme = "secondary",
             x = px + panelW - 52, y = py + 16, width = 28, height = 22, absolute = true },
@@ -587,7 +587,7 @@ local function render_settings()
     for i, name in ipairs(groupNames) do
         local tx = px + 24 + (i - 1) * tabW
         children[#children + 1] = ui.button {
-            text = string.upper(name), action = "setUiState",
+            text = ui.tr(string.upper(name)), action = "setUiState",
             payload = { key = "settingsGroup", value = name },
             theme = name == current and "primary" or "secondary",
             x = tx, y = tabY, width = tabW - 4, height = 28, absolute = true }
@@ -636,7 +636,7 @@ local function render_settings()
     for i, row in ipairs(visible) do
         if rowSection[i] then
             if y + 30 >= listY and y <= listY + listH then
-                children[#children + 1] = ui.text { content = row.section, color = "accentPrimary",
+                children[#children + 1] = ui.text { content = ui.tr(row.section), color = "accentPrimary",
                     size = 11, baseline = 11, x = px + 24, y = y + 4,
                     width = panelW - 48, height = 16, absolute = true }
             end
@@ -698,7 +698,7 @@ local function render_settings()
                         value = row.value, action = "configChanged",
                         x = px + 24, y = ctrlY, width = fieldW, height = 30, absolute = true }
                     if hasBrowse then
-                        children[#children + 1] = ui.button { text = "Browse", action = "browsePath",
+                        children[#children + 1] = ui.button { text = ui.tr("Browse"), action = "browsePath",
                             payload = { key = row.key }, theme = "secondary",
                             x = px + 24 + fieldW + btnGap, y = ctrlY + 2, width = btnW, height = 26,
                             absolute = true }
@@ -735,7 +735,7 @@ skin.surfaces.subtitle.render = function()
     local stable,pending=data.text or "",data.pendingText or ""
     local correction=data.correctionText or ""
     -- 更正单独一行并加箭头，表明这一条是在改前一行的字。
-    if correction~="" then correction="更正  "..correction end
+    if correction~="" then correction=ui.tr("Correction: ")..correction end
     local children={}
     local size=22*math.max(0.5,math.min(4,tonumber(data.fontScale) or 1.4))
     local rows=(stable~="" and 1 or 0)+(pending~="" and 1 or 0)+(correction~="" and 1 or 0)
