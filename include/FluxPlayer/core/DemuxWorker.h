@@ -1,4 +1,5 @@
 #pragma once
+#include "FluxPlayer/core/WorkerPorts.h"
 
 #include <memory>
 #include <thread>
@@ -9,7 +10,6 @@
 
 namespace FluxPlayer {
 
-class Player;
 class Demuxer;
 class DashMerger;
 
@@ -30,7 +30,7 @@ class DashMerger;
  */
 class DemuxWorker {
 public:
-    explicit DemuxWorker(Player* player);
+    explicit DemuxWorker(PipelinePorts pipeline, DemuxPorts ports, DemuxProgress& progress);
     ~DemuxWorker();
 
     // 禁止拷贝
@@ -54,7 +54,7 @@ public:
      * Seek 协议（由 SeekCommand::execute() 调用）
      * 原子地设置 seek 请求，demux 线程在下一轮循环处理
      */
-    void postSeek(double targetPTS);
+    void postSeek(double targetPTS, uint64_t requestId);
 
     /**
      * @brief 在播放器销毁/停止前使正在阻塞的 DASH I/O 尽快退出。
@@ -62,6 +62,9 @@ public:
      * 仅递增稳定存放于 Player 的原子代号，不访问 DashMerger 对象本身。
      */
     void cancelPendingDashIo();
+    void pausePlayback() { paused_.store(true); }
+    bool beginResume();
+    void resumeAtLiveEdge();
 
 private:
     /**
@@ -107,11 +110,16 @@ private:
     };
     SeekRequest seekRequest_;
     std::atomic<uint64_t> seekGeneration_{0}; ///< 每次 postSeek 递增，用于抢占正在重启的旧目标
+    uint64_t requestId_ = 0; ///< 与 seekGeneration_ 在 seekMutex_ 内成对发布、核对。
     std::mutex seekMutex_;
+    std::atomic<bool> paused_{false};
+    bool skippedLive_ = false, waitForEdge_ = false; // protected by seekMutex_
 
     // ===== 依赖 =====
 
-    Player* player_;  ///< 非拥有指针，访问 Player 队列/解码器/demuxer（通过友元）
+    PipelinePorts pipeline_;
+    DemuxPorts ports_;
+    DemuxProgress& progress_;
     std::unique_ptr<std::thread> thread_;
 };
 

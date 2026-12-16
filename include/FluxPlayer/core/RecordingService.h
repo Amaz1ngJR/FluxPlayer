@@ -6,6 +6,8 @@
 #include <mutex>
 #include <vector>
 
+#include "FluxPlayer/recorder/WriteLatencyStats.h"
+
 // 前向声明 FFmpeg 类型
 struct AVFormatContext;
 struct AVPacket;
@@ -20,9 +22,9 @@ class Recorder;
  */
 enum class RecordingState {
     Idle,       // 空闲（未录制）
-    Starting,   // 控制线程已投递请求，demux 线程尚未创建 recorder
+    Starting,   // 起录请求待处理或写入线程正在打开输出
     Recording,  // 正在录制（recorder 已创建且活跃）
-    Stopping,   // 控制线程已投递停止请求，demux 线程尚未销毁 recorder
+    Stopping,   // 停止接收，等待已接收的包写完并封口
     Error       // 录制失败
 };
 
@@ -55,11 +57,11 @@ struct DemuxRecordingRequest {
 };
 
 /**
- * 录制服务：去除 recorderMutex_，录制器创建/销毁/writePacket 全归 demux 线程串行
+ * 每路独立写线程持有 Recorder，控制线程和读包线程均不执行文件 I/O。
  *
  * 方案：
  * - 控制线程：投递 DemuxRecordingRequest，更新原子状态块为 Starting/Stopping
- * - demux 线程：每轮读包前处理 request 队列，创建/销毁 recorder，writePacket
+ * - demux 线程：处理请求，复制流参数，提交独立包引用
  * - UI 线程：每帧读取原子状态块 query（isRecording/time/size），无需持锁
  *
  * Recorder 操作由所有者串行执行；请求容器及完成状态发布使用短临界区，I/O 不持请求锁。
@@ -101,6 +103,9 @@ public:
 
     /** @brief 输入替换/退出前封口；仅由 demux 或其 join 后的控制线程调用，清除旧 Start。 */
     void finishForStreamReplacement();
+    void joinWriters(); // 仅关闭会话后调用，不能在读包线程等待磁盘。
+    bool acceptingPackets() const; // 仅 demux 线程查询
+    bool backlogHigh() const;
 
     // ===== Demux 线程接口（消费请求，操作 recorder）=====
 
@@ -128,7 +133,7 @@ public:
     /** @brief 包含 Starting/Stopping/Error 的录制状态，供控制层显示失败结果。 */
     RecordingState videoState() const { return status_.videoState.load(); }
     RecordingState audioState() const { return status_.audioState.load(); }
-    /// 主线程一次性消费失败通知（bit 0 录像，bit 1 录音），不改变持久错误状态。
+    /// bit 0/1: 录像/录音错误；bit 2/3: 录像/录音过载。
     unsigned takeErrors() { return pendingErrors_.exchange(0); }
 
     bool isVideoRecording() const {
@@ -155,30 +160,50 @@ public:
         return status_.audioFileSize.load();
     }
 
+    // P5 写包耗时测量：默认关闭，由 Player 在配置项打开时启用。
+    // 在写入线程统计真实写盘耗时。
+    WriteLatencyStats videoWriteLatency_;
+    WriteLatencyStats audioWriteLatency_;
+
+public:
+    /// 开启/关闭写包耗时采集（需在开始录制前调用）。
+    void setWriteLatencyEnabled(bool enabled) {
+        videoWriteLatency_.setEnabled(enabled);
+        audioWriteLatency_.setEnabled(enabled);
+    }
+    /// 当前采集的统计（无样本时全为 0）。
+    WriteLatencyStats::Summary videoWriteLatencySummary() const {
+        return videoWriteLatency_.summarize();
+    }
+    WriteLatencyStats::Summary audioWriteLatencySummary() const {
+        return audioWriteLatency_.summarize();
+    }
+    /// 清空样本，保留启用状态。
+    void resetWriteLatency() {
+        videoWriteLatency_.reset();
+        audioWriteLatency_.reset();
+    }
+
 private:
-    /// demux 所属线程封口；保留错误状态，重复调用不会将失败改报成功。
-    void finishRecorder(std::unique_ptr<Recorder>& recorder, std::atomic<RecordingState>& state);
+    struct Writer;
+    void stopWriter(bool video);
+    void startWriter(bool video, const std::string& path, AVFormatContext* input);
 
     void reportError(std::atomic<RecordingState>& state);
-    void reportErrorLocked(std::atomic<RecordingState>& state);
-    void publishStateLocked(std::atomic<RecordingState>& state, RecordingState value);
+    void request(bool video, bool start, const std::string& path);
     /// 所有完成（含失败）不能覆盖排队中的新请求；锁不覆盖文件 I/O。
     void publishState(std::atomic<RecordingState>& state, RecordingState value);
     std::atomic<unsigned> pendingErrors_{0};
     std::atomic<bool> readWake_{false};
-    // 原子状态块（demux 线程写、UI 线程读）
+    // 原子状态块（控制线程发布请求，写入线程发布进度，UI 读取）
     RecordingStatus status_;
 
     // 请求队列（控制线程投递、demux 线程消费）
     std::mutex requestMutex_;
     uint64_t inputGeneration_ = 1; ///< requestMutex_ 保护；跨输入不复用身份。
-    bool inputAvailable_ = false;
-    AVFormatContext* publishedInput_ = nullptr; ///< 仅 demux 线程访问，不供 UI 解引用。
     std::vector<DemuxRecordingRequest> pendingRequests_;
 
-    // 录制器（仅 demux 线程访问，无需锁）
-    std::unique_ptr<Recorder> videoRecorder_;
-    std::unique_ptr<Recorder> audioRecorder_;
+    std::unique_ptr<Writer> videoWriter_, audioWriter_;
 };
 
 } // namespace FluxPlayer

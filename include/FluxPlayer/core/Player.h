@@ -1,5 +1,6 @@
 #pragma once
 
+#include "FluxPlayer/core/WorkerPorts.h"
 #include <string>
 #include <utility>
 #include <memory>
@@ -12,6 +13,7 @@
 #include "FluxPlayer/core/PlayerState.h"        // PlayerState 枚举
 #include "FluxPlayer/core/LiveLatencyTracker.h"
 #include "FluxPlayer/core/FrameQueue.h"
+#include "FluxPlayer/core/SeekCoordinator.h"  // SeekState（seek 目标与分支就绪）
 
 // 前向声明 FFmpeg 类型，避免头文件引入平台 SDK
 struct AVFrame;
@@ -81,7 +83,9 @@ struct PlayerStats {
  * - 协调解码器、渲染器、音视频同步
  * - 提供播放器事件回调接口
  */
-class Player {
+class PlaybackHost;
+class Player : private DemuxProgress, private DecodeProgress {
+    friend class PlaybackHost;
     // 命令类需访问 *Internal() 方法
     friend struct PlayerCommand;
     friend struct SeekCommand;
@@ -93,9 +97,7 @@ class Player {
     friend struct StartRecordingCommand;
     friend struct StopRecordingCommand;
 
-    // Worker 类需访问 Player 私有线程方法
-    friend class DemuxWorker;
-    friend class DecodeWorker;
+    PlaybackSession session_;
 
 public:
     Player();
@@ -191,7 +193,7 @@ public:
      * @param seconds 目标时间（秒）
      * @return 成功返回 true，失败返回 false
      */
-    bool seek(double seconds);
+    bool seek(double seconds) override;
 
     /**
      * 关闭当前媒体
@@ -203,6 +205,9 @@ public:
      * 在调用 open() 和 play() 后调用此方法进入播放循环
      */
     void run();
+#ifdef FLUX_SEEK_PROBE
+    bool probeWithoutWindow(const std::string& filePath);
+#endif
 
     /**
      * 退出播放循环
@@ -212,7 +217,7 @@ public:
     /**
      * 获取 Toast 管理器（供 UI 渲染使用）
      */
-    ToastManager* getToastManager() const { return toastManager_.get(); }
+    ToastManager* getToastManager() const;
 
     // ===== 状态查询 =====
 
@@ -241,12 +246,12 @@ public:
      * HTTP VOD 的 Range 请求和 CDN 首包可能超过本地文件的 2 秒；统一由 Player 根据
      * 原始来源返回预算，避免 DecodeWorker 各自硬编码后提前解除 seek 门控。
      */
-    double seekTimeoutSeconds() const { return currentSourceIsNetwork_ ? 8.0 : 2.0; }
+    double seekTimeoutSeconds() const override { return currentSourceIsNetwork_ ? 8.0 : 2.0; }
 
     /// 获取最近一次提取的流信息（含画质列表、上传者等）
     const ExtractedStream& getLastExtractedInfo() const { return lastExtractedInfo_; }
     /// Main/UI thread only. Returns an owned snapshot, never references live playback objects.
-    ExtractedStream getDownloadSession() const;
+    ExtractedStream getDownloadSession() const override;
 
     /**
      * 是否正在播放
@@ -277,7 +282,7 @@ public:
      * 获取窗口引用
      * 用于 UI 控制器等需要访问窗口的组件
      */
-    Window* getWindow() const { return window_; }
+    Window* getWindow() const;
 
     /**
      * 获取已打开流的 AVFormatContext（来自内部 Demuxer）
@@ -413,9 +418,7 @@ public:
      * 用于键盘快捷键控制 UI 面板
      * @param controller UI 控制器指针
      */
-    void setController(Controller* controller) {
-        controller_ = controller;
-    }
+    void setController(Controller* controller);
 
     // ===== 字幕 =====
 
@@ -425,13 +428,13 @@ public:
      * 当媒体无字幕流 / 配置关闭 / 解码器初始化失败时返回 nullptr。
      * Controller 每帧查询，不持有所有权。
      */
-    SubtitleManager* getSubtitleManager() const { return subtitleManager_.get(); }
+    SubtitleManager* getSubtitleManager() const { return session_.subtitleManager_.get(); }
     std::pair<std::string, std::string> getSubtitleParts(std::string* correction = nullptr);
     std::string getSubtitleText();
     std::string getRealtimeSubtitleStatus() const;
 
     /** @brief 当前媒体是否有可用的内嵌字幕流 */
-    bool hasSubtitleStream() const { return subtitleDecoder_ != nullptr; }
+    bool hasSubtitleStream() const { return session_.subtitleDecoder_ != nullptr; }
 
 private:
     // ===== 命令队列与控制流 =====
@@ -513,13 +516,9 @@ private:
      */
     void shutdownWorkersAfterRun();
 
-    /**
-     * run() 辅助函数：从队列取帧并渲染一帧视频
-     * 处理预缓冲等待、seek 期间暂停渲染、PTS 同步、帧格式判断等
-     * @param lastFrameTime 上一帧的 PTS，用于时钟更新
-     */
-    // -1: no new frame; 0: normal video; positive: start of the seek being presented.
-    int64_t renderVideoFrame(double& lastFrameTime);
+    bool selectVideoFrame(Frame&, int64_t, bool, double&, double&);
+    bool tick();
+    void finishTick();
 
     /**
      * run() 辅助函数：每秒打印一次播放状态
@@ -554,11 +553,6 @@ private:
      */
     void cleanup();
 
-    /**
-     * 初始化窗口和渲染器
-     */
-    bool initWindowAndRenderer();
-    bool initRenderer(); ///< 复用当前 GL 上下文，重建与新解码器匹配的互操作。
     bool initAudioOutput(); ///< Worker 启动前确定播放拓扑；有视频时禁音降级，纯音频失败。
     bool disableAudioPlayback(); ///< 仅在设备及所有 Worker 停止时拆除音频播放分支。
     bool activateAudioOutput(); ///< 主线程启动/恢复设备，失败时停止并回收活跃使用者。
@@ -578,6 +572,9 @@ private:
 private:
     // ===== 命令队列 =====
     std::unique_ptr<CommandQueue> commandQueue_;  ///< 控制命令队列（UI 线程投递，控制线程执行）
+    /// 本批剩余命令数：执行期间告诉 *Internal 实现“后面还有同类命令”。
+    /// 不能用队列预览代替——命令在 drain 时已离开队列，执行集合内看不到它。
+    int commandsRemainingInBatch_ = 0;
 
     // 播放器状态（收口到 StateManager）
     std::unique_ptr<StateManager> stateManager_;
@@ -605,10 +602,10 @@ private:
 
     // 实时流处理
     bool isLiveStream_;                            // 是否为实时流
+    bool rebaseLiveVideo_ = false; // main thread, video-only live resume
     // 实时流 PTS 归一化的组合状态（首帧记录 + 统一基准 + 回绕 + reset）集中到
     // PTSNormalizer，由 video/audio 两个 decode 线程共用并以内部 mutex 保护，
     // 避免拆线程后多个 atomic 拼接状态出现竞态。
-    std::unique_ptr<PTSNormalizer> ptsNormalizer_;
     // 以下两个仅由各自的单一线程访问，保留为原子量即可：
     std::atomic<double> lastEnqueuedVideoPTS_{0.0}; // 最后一个入队视频帧的 PTS，强制队列内单调递增防止进度条跳变（仅 video decode 线程写）
     std::atomic<bool> sawFirstKeyframe_{false};     // 实时流：是否已收到第一个关键帧（IDR），起播阶段丢弃 IDR 之前的视频包以追到最新画面（仅 demux 线程读写）
@@ -674,21 +671,11 @@ private:
     std::atomic<int> audioUnderrunCount_;        // 音频欠载计数（队列为空）
 
     // 核心组件（使用智能指针管理）
-    // 仅 ownedWindow_ 拥有对象；window_ 是当前窗口的非拥有观察指针。
-    std::unique_ptr<Window> ownedWindow_;
-    Window* window_ = nullptr;
-    std::unique_ptr<GLRenderer> renderer_;
-    std::unique_ptr<Demuxer> demuxer_;
-    std::unique_ptr<VideoDecoder> videoDecoder_;
-    std::unique_ptr<AudioDecoder> audioDecoder_;
-    // ===== 时钟与同步（收口到 ClockController）=====
-    std::unique_ptr<ClockController> clockController_;
+    std::unique_ptr<PlaybackHost> host_;
 
-    std::unique_ptr<AudioOutput> audioOutput_;
-    std::unique_ptr<DashMerger> dashMerger_;  ///< DASH 流合并器（非 DASH 时为空）
     mutable std::mutex mediaSessionMutex_;
     ExtractedStream activeMediaSession_; // Published snapshots, shared with the downloader.
-    void publishMediaSession(const ExtractedStream& session) {
+    void publishMediaSession(const ExtractedStream& session) override {
         std::lock_guard<std::mutex> lock(mediaSessionMutex_);
         activeMediaSession_ = session;
     }
@@ -702,23 +689,6 @@ private:
     bool             hasPreExtracted_ = false;
     ExtractedStream  preExtractedInfo_;
     std::string      preExtractedPageUrl_;
-
-    // UI 控制器（不拥有，由外部管理）
-    Controller* controller_;
-
-    // Toast 通知管理器（截图等操作的视觉反馈）
-    std::unique_ptr<ToastManager> toastManager_;
-
-    // 截图视觉效果（画面定格 + 缩放动画）
-    std::unique_ptr<ScreenshotEffect> screenshotEffect_;
-
-    // 录制服务（无锁：录制器创建/销毁/writePacket 全归 demux 线程串行）
-    std::unique_ptr<RecordingService> recordingService_;
-
-    // 字幕模块（无字幕流时保持为空指针）
-    std::unique_ptr<SubtitleDecoder> subtitleDecoder_;
-    std::unique_ptr<SubtitleManager> subtitleManager_;
-    std::unique_ptr<RealtimeSubtitles> realtimeSubtitles_;
 
     bool audioOnly_{false};     ///< 纯音频模式（无视频流时为 true）
     bool hasVideoStream_{false}; ///< 启用的视频播放分支（EOF/Seek/直播等待用）
@@ -743,11 +713,6 @@ private:
      */
     static bool isImageFile(const std::string& path);
 
-    // ===== 线程相关（Worker 类组件化管理）=====
-    std::unique_ptr<DemuxWorker> demuxWorker_;        ///< Demux 工作线程（持有 demux 线程）
-    std::unique_ptr<DecodeWorker> videoDecodeWorker_; ///< 视频解码工作线程（纯音频模式不创建）
-    std::unique_ptr<DecodeWorker> audioDecodeWorker_; ///< 音频解码工作线程（无音频流时不创建）
-
     // 各线程结束/停泊标志（EOF 判定）：
     // - demuxFinished_：demux 线程读到 EOF 并已向各 packet 队列投递 null 包（seek 恢复时清零）
     // - videoDrainedEof_ / audioDrainedEof_：对应 decode 线程已 drain 完残留帧并停泊
@@ -760,12 +725,11 @@ private:
 
     // 队列管理器（统一管理 packet×2 + frame×2 的生命周期）
     // QueueManager 独占队列；访问器只借用，生命周期变更走显式方法。
-    std::unique_ptr<QueueManager> queueManager_;
 
     // 网络流预缓冲状态
     std::atomic<bool> prebuffering_{false};  // 是否正在预缓冲（等待队列填充到安全水位）
     // 所有 DashMerger（含首次打开）都观察该代号。每次 seek 递增即可从 interrupt_callback
-    // 打断旧目标的 HTTP open/read，无需跨线程解引用 dashMerger_ 智能指针。
+    // 打断旧目标的 HTTP open/read，无需跨线程解引用 session_.dashMerger_ 智能指针。
     std::atomic<uint64_t> dashSeekGeneration_{0};
     // 任意可 seek 媒体跳转期间的音频门控。先暂停设备并清空旧 frame，目标后的首个
     // 音频帧入队后再恢复；该标志也让 UI 在此期间绕过旧 AClock，显示 seek 目标/视频位置。
@@ -784,32 +748,55 @@ private:
      * @return true 表示本次调用确实解除门控
      */
     std::atomic<bool> audioResumePending_{false}; ///< Worker 发布恢复意图，由主线程调用平台设备。
+    /// 设备是否仍处于 seek 门控中（Worker 只读查询，不直接访问原子量）。
+    bool isAudioGatedForSeek() const override {
+        return audioPausedForSeek_.load(std::memory_order_acquire);
+    }
+
+    // ===== Worker 进度上报 =====
+    void resetDrainAfterSeek() override {
+        reportStreamDrained(true, !hasVideoStream_);
+        reportStreamDrained(false, !hasAudioStream_);
+    }
+    // 解码/demux 线程通过这些方法报告“某条流已 drain / 又开始消费”，
+    // 不再直接写 EOF 停泊标志，避免与 Player 内部语义耦合。
+    /// 记录某条流当前的 drain（EOF 停泊）状态。
+    void reportStreamDrained(bool video, bool drained) override {
+        std::atomic<bool>& flag = video ? videoDrainedEof_ : audioDrainedEof_;
+        flag.store(drained, std::memory_order_release);
+    }
+    /// 开始消费新代际数据：退出 EOF 停泊态并清空作废的入队位置。
+    void reportStreamResumed(bool video) override {
+        reportStreamDrained(video, false);
+        if (video) lastEnqueuedVideoPTS_.store(0.0);
+    }
     bool releaseAudioSeekGate();
-    bool releaseAudioSeekGateLocked(); // 调用方已持 audioCallbackMutex_
+    bool releaseAudioSeekGateLocked() override; // 调用方已持 audioCallbackMutex_
     bool isAudioPlaybackDrainedLocked() const; // 同锁检查解码、软件 PCM 和设备覆盖
     void checkSeekProgress(); // 控制线程区分实际对齐、音轨耗尽与定位超时
+    /// P5 诊断：按配置输出录制写包耗时分位数（写入线程退出后调用）。
+    void logRecordingWriteLatencyIfEnabled();
 
     // seek A/V 对齐状态独立于 decodingToTarget。视频可能先结束精确丢帧，音频设备也可能
     // 已恢复但 AClock 尚未被首个回调提交；UI 仅在两路均 ready 后重新采用 AClock。
-    std::atomic<bool> seekVideoAligned_{true};
-    std::atomic<bool> seekAudioAligned_{true};
-    std::atomic<bool> seekDemuxReady_{true}; ///< Demuxer 已完成重定位，新帧才可解除门控
-    std::atomic<double> seekUiTargetPTS_{0.0};
+    // 字段读写统一走 SeekState（内部加锁），Worker 通过它报告进度，不再直接改私有成员。
+    SeekState seekState_;
 
     /**
      * @brief 发布 seek 后视频已对齐到目标位置。
      * @param pts 实际可播放视频 PTS
      */
-    void markSeekVideoAligned(double pts);
+    bool markSeekVideoAligned(uint64_t requestId, double pts) override;
 
     /**
      * @brief 发布 seek 后音频帧已实际入队并完成 AClock 基准校准。
      * @param pts 实际入队音频 PTS
      */
+    uint64_t audioSeekId_ = 0; ///< 与设备覆盖一起在 audioCallbackMutex_ 下换代。
     void markSeekAudioAligned(double pts);
 
     /** @brief seek 失败或取消时结束 UI 对齐保持，回到正常主时钟。 */
-    void cancelSeekAlignment();
+    void cancelSeekAlignment() override;
 
     // 源时间域中的音视频最新进度，在启动工作线程前重置。
     // 不可与归一化后的 AClock/VClock 比较，两者时间原点不同。

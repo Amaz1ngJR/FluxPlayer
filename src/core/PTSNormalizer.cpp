@@ -54,6 +54,19 @@ void PTSNormalizer::reset() {
     videoCorrection_ = 0.0;
     audioCorrection_ = 0.0;
     consecutiveVideoJumps_ = 0;
+    waitingAudioFrames_ = 0;
+    waitingVideoFrames_ = 0;
+    baseCalibrationFallback_ = false;
+}
+
+void PTSNormalizer::calibrateFromSingleStream(bool fromVideo) {
+    // 调用方已持有 mutex_。
+    basePTS_ = fromVideo ? firstVideoPTS_ : firstAudioPTS_;
+    baseCalibrated_ = true;
+    baseCalibrationFallback_ = true;
+    LOG_WARN(std::string("Live stream: peer stream never delivered a frame; calibrating base "
+                         "from ") + (fromVideo ? "video" : "audio") +
+             " alone (base=" + std::to_string(basePTS_) + ")");
 }
 
 PTSNormalizer::Result PTSNormalizer::normalizeVideo(double rawPTS, double frameInterval) {
@@ -78,14 +91,21 @@ PTSNormalizer::Result PTSNormalizer::normalizeVideo(double rawPTS, double frameI
     if (!baseCalibrated_) {
         const bool ready = firstVideoReceived_ && (!hasAudioStream_ || firstAudioReceived_);
         if (!ready) {
-            result.drop = true;
-            return result;
+            // 兜底：对端长时间不到（硬件解码持续失败/坏流/超长 GOP）时不能无限等，
+            // 否则这一路被永久丢弃，播放器时钟恒为 0、队列恒空。
+            if (firstVideoReceived_ && ++waitingVideoFrames_ >= kMaxFramesWaitingForPeer) {
+                calibrateFromSingleStream(/*fromVideo=*/true);
+            } else {
+                result.drop = true;
+                return result;
+            }
+        } else {
+            basePTS_ = hasAudioStream_ ? std::max(firstVideoPTS_, firstAudioPTS_) : firstVideoPTS_;
+            baseCalibrated_ = true;
+            LOG_INFO("Live stream: Unified playable base PTS = " + std::to_string(basePTS_) +
+                     " (video=" + std::to_string(firstVideoPTS_) +
+                     ", audio=" + (hasAudioStream_ ? std::to_string(firstAudioPTS_) : "none") + ")");
         }
-        basePTS_ = hasAudioStream_ ? std::max(firstVideoPTS_, firstAudioPTS_) : firstVideoPTS_;
-        baseCalibrated_ = true;
-        LOG_INFO("Live stream: Unified playable base PTS = " + std::to_string(basePTS_) +
-                 " (video=" + std::to_string(firstVideoPTS_) +
-                 ", audio=" + (hasAudioStream_ ? std::to_string(firstAudioPTS_) : "none") + ")");
     }
 
     if (!valid) {
@@ -174,14 +194,20 @@ PTSNormalizer::Result PTSNormalizer::normalizeAudio(double rawPTS, double frameI
     if (!baseCalibrated_) {
         const bool ready = firstAudioReceived_ && (!hasVideoStream_ || firstVideoReceived_);
         if (!ready) {
-            result.drop = true;
-            return result;
+            // 兜底：视频轨始终产不出帧时，用音频单独校准，避免音频被永久丢弃。
+            if (firstAudioReceived_ && ++waitingAudioFrames_ >= kMaxFramesWaitingForPeer) {
+                calibrateFromSingleStream(/*fromVideo=*/false);
+            } else {
+                result.drop = true;
+                return result;
+            }
+        } else {
+            basePTS_ = hasVideoStream_ ? std::max(firstVideoPTS_, firstAudioPTS_) : firstAudioPTS_;
+            baseCalibrated_ = true;
+            LOG_INFO("Live stream: Unified playable base PTS = " + std::to_string(basePTS_) +
+                     " (video=" + (hasVideoStream_ ? std::to_string(firstVideoPTS_) : "none") +
+                     ", audio=" + std::to_string(firstAudioPTS_) + ")");
         }
-        basePTS_ = hasVideoStream_ ? std::max(firstVideoPTS_, firstAudioPTS_) : firstAudioPTS_;
-        baseCalibrated_ = true;
-        LOG_INFO("Live stream: Unified playable base PTS = " + std::to_string(basePTS_) +
-                 " (video=" + (hasVideoStream_ ? std::to_string(firstVideoPTS_) : "none") +
-                 ", audio=" + std::to_string(firstAudioPTS_) + ")");
     }
 
     if (!valid) {

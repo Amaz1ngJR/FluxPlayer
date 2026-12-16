@@ -36,6 +36,9 @@ public:
         double pts = 0.0;        ///< 归一化后的 PTS（秒），drop 时无意义
     };
 
+    /// 等待对端首帧的最大丢弃帧数；超过后用已到达的一路单独校准基准。
+    static constexpr int kMaxFramesWaitingForPeer = 90;
+
     PTSNormalizer() = default;
 
     /**
@@ -99,6 +102,16 @@ private:
     double audioCorrection_ = 0.0;    ///< 音频原始 PTS 域到连续时间轴的持久修正
 
     int consecutiveVideoJumps_ = 0;     ///< 连续跳变计数，稳定一帧即清零
+
+    // ===== 基准校准兜底 =====
+    // 基准校准原本要求两路首帧都到齐。若某一路始终产不出帧（硬件解码持续失败、
+    // 坏流、超长 GOP），另一路会无限期丢弃，播放器表现为时钟恒为 0、队列恒空。
+    // 因此用「已到达的那一路」单独校准，只在超过阈值后触发一次。
+    int waitingAudioFrames_ = 0;       ///< 等待视频首帧期间被丢弃的音频帧数
+    int waitingVideoFrames_ = 0;       ///< 等待音频首帧期间被丢弃的视频帧数
+    bool baseCalibrationFallback_ = false; ///< 是否已用单路兜底校准
+    /// 用已到达的一路单独校准基准（缺少的另一路按同一基准换算）。
+    void calibrateFromSingleStream(bool fromVideo);
 };
 
 } // namespace FluxPlayer

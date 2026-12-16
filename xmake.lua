@@ -5,7 +5,7 @@
 add_rules("mode.debug", "mode.release")
 
 -- ===== 版本号（需与 CMakeLists.txt 的 project VERSION 保持同步） =====
-local version = "0.10.1"
+local version = "0.10.2"
 
 -- 项目基本信息
 set_project("FluxPlayer")
@@ -559,3 +559,49 @@ target("FluxPlayer")
         print("使用 'xmake' 编译")
         print("使用 'xmake run' 运行程序")
     end)
+
+-- ========================
+-- 核心规则回归测试（与 CMake 的 FluxPlayerCoreTests 对应）
+-- ========================
+-- 只链接不依赖窗口/GL/音频设备的核心源文件；不属于默认构建目标，
+-- 需要显式执行 `xmake build FluxPlayerCoreTests && xmake run FluxPlayerCoreTests`。
+target("FluxPlayerCoreTests")
+    set_kind("binary")
+    set_default(false)
+    set_languages("c++17")
+    add_files("tests/core/*.cpp")
+    add_files("src/core/SeekCoordinator.cpp")
+    add_files("src/core/CommandQueue.cpp")
+    add_files("src/ui/PlaybackShortcuts.cpp")
+    add_files("src/core/VideoScheduler.cpp")
+    add_files("src/recorder/WriteLatencyStats.cpp")
+    add_files("src/core/FrameQueue.cpp")
+    add_files("src/core/PacketQueue.cpp")
+    add_files("src/core/AVSync.cpp")
+    add_files("src/core/PTSNormalizer.cpp")
+    add_files("src/decoder/VideoDecoder.cpp")
+    add_files("src/decoder/Frame.cpp")
+    add_files("src/utils/Logger.cpp")
+    add_files("src/utils/Config.cpp")
+    add_files("src/utils/AtomicFile.cpp")
+    add_files("src/renderer/DisplayGeometry.cpp")
+    add_files("src/renderer/PictureSettings.cpp")
+    add_includedirs("include")
+    add_includedirs(ffmpeg_root .. "/include")
+    add_linkdirs(ffmpeg_root .. "/lib")
+    add_links("avcodec", "avutil", "swscale", "swresample")
+    add_cxxflags("/utf-8", {tools = {"cl", "clang_cl"}})
+    if is_plat("macosx") then
+        add_rpathdirs("@executable_path")
+        -- FFmpeg dylib 由主目标部署到 build/bin；测试产物在 build/<plat>/<arch>/<mode>，
+        -- 因此把依赖路径从 @loader_path 改写为那个绝对目录。xmake 会把每个 flag
+        -- 拆成独立参数，改写参数需用逗号拼接成一个 -Wl 参数。
+        -- 运行库统一用相对可执行文件的布局：链接后把已部署的 dylib 复制到测试产物旁，
+        -- 与主程序 @executable_path 约定保持一致，不做 rpath/install_name 改写。
+        local deployed_dir = path.join(os.projectdir(), "build", "bin")
+        after_link(function (target)
+            for _, dylib in ipairs(os.files(path.join(deployed_dir, "*.dylib"))) do
+                os.cp(dylib, target:targetdir(), {symlink = true})
+            end
+        end)
+    end

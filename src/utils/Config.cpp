@@ -22,6 +22,9 @@
 #include <cstdlib>
 #include <pwd.h>
 #endif
+#ifdef FLUX_RECORD_PROBE
+#include "RecordMetrics.h"
+#endif
 namespace FluxPlayer {
 
 // 获取配置单例
@@ -33,6 +36,9 @@ Config& Config::getInstance() {
 // 获取平台标准应用缓存目录（可丢失、可重生的数据）
 // Windows: %LOCALAPPDATA%\FluxPlayer  macOS: ~/Library/Caches/FluxPlayer  Linux: ~/.cache/FluxPlayer
 std::string Config::getAppDataDir() {
+#ifdef FLUX_RECORD_PROBE
+    return RecordMetrics::root();
+#endif
     std::string base;
 #ifdef _WIN32
     // Windows：使用 %LOCALAPPDATA%（不会被 OneDrive 等云同步）
@@ -191,7 +197,8 @@ bool applyIniSetting(Settings& s, const std::string& key, const std::string& val
         {"aiSubtitleGpu", &Settings::aiSubtitleGpu}, {"frameInterpolation", &Settings::frameInterpolation},
         {"proxyEnabled", &Settings::proxyEnabled}, {"skinHotReload", &Settings::skinHotReload},
         {"lockAspectOnResize", &Settings::lockAspectOnResize},
-        {"hdrToneMap", &Settings::hdrToneMap}
+        {"hdrToneMap", &Settings::hdrToneMap},
+        {"recordWriteLatencyStats", &Settings::recordWriteLatencyStats}
     };
     for (const auto& [name, field] : flags) if (key == name) return parseBool(value, s.*field);
 
@@ -424,6 +431,10 @@ bool Config::save() {
     file << "# 取值：true / false\n";
     file << "# 默认：true\n";
     file << "frameInterpolation=" << (settings_.frameInterpolation ? "true" : "false") << "\n";
+    file << "# 说明：采集录制写包耗时（诊断用，开启后退出录制时输出分位数统计）\n";
+    file << "# 取值：true / false\n";
+    file << "# 默认：false\n";
+    file << "recordWriteLatencyStats=" << (settings_.recordWriteLatencyStats ? "true" : "false") << "\n";
 
     file << "\n[Picture]\n";
     file << "# 说明：画质档位；off 退回单 pass 直出，画面与旧版本逐像素一致\n";

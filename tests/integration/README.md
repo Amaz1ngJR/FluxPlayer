@@ -1,0 +1,83 @@
+# 播放回归探针
+
+先按 [媒体样本说明](../media/README.md) 生成 `/tmp/fp-p0-media`。需要图形会话与真实音频设备。
+`FLUX_SEEK_PROBE` 只由 `FluxPlayerProbe` 定义，不会给正式播放器增加事件记录或故障开关。
+
+## P2–P5 补充验收（macOS arm64 / Release）
+
+```sh
+p=build/bin/FluxPlayerProbe
+m=/tmp/fp-p0-media
+"$p" "$m/video.mp4" --headless   # 不创建窗口，模拟输出消费 5 张递增 PTS 的帧
+"$p" "$m/av.mp4" --loop         # 独立窗口，两次自然结束
+"$p" "$m/av.mp4" --cycles       # 同一实例和借用窗口，50 次 open/play/seek/run/close
+```
+
+三项均通过。重开探针此前第 2 次就会执行上轮残留的 StopCommand。修复后 50 次均实际交换目标帧，借用窗口未关闭。抽样第 22/31/41 轮 RSS 为 100464/99872/98672 KiB，`ps -M` 输出行数为 22/26/26（含表头）；短期抽样不是泄漏证明。
+
+所有权及退出：Player 持有 PlaybackSession 和 PlaybackHost。取消并回收画质候选 → 设置退出标志 → 停止音频设备回调 → 中断输入、唤醒队列并 join Worker（不持音频回调锁）→ 结束录像 → 在当前 GL 上下文解绑按键、释放渲染器及自有窗口 → 释放解码器、字幕、输入与合流器、清空帧队列和定位状态。Worker 只借用按用途划分的 ports 和进度接口。循环重播保留输入和渲染资源；借用窗口不销毁。
+
+独立 `-fsanitize=address` 与 `-fsanitize=thread` 构建（关闭 Whisper，复制 shaders，使用现有 FFmpeg 动态库）各执行 `av.mp4 5 2` 通过，无检测器报告；不代表外部库已插桩。普通、暂停、连续定位、纯音频与自然结束探针均通过。`DRAW` 记录渲染提交，`TRACE t4` 记录交换后时间，探针检查 t3 ≤ draw ≤ t4。
+
+固定序列 VideoToolbox 三组均 32/32，实际硬件帧、零拷贝开启。每组去掉两次预热后，t4−t0 p50/p95 分别为 1381.34/1561.50、215.70/1545.72、231.55/401.37 ms；ta−t0 分别为 59.14/73.93、67.88/85.48、58.10/78.01 ms。前两组慢在 t2→t3，复测期间系统负载较高，尚未排除性能回退，不能只采用最快组。未做真实首页交互、截图动画、手动 ESC、拖窗及跨平台验收。
+
+录制三组对照和策略边界见 [RecordProbe.md](RecordProbe.md)。
+
+### P5 改造期间的定位对照
+
+同一台机器、同一素材、Release，A 为本轮开始前保留的 P3/P4 探针，B 为加入异步写入和暂停分流后的探针，不开启录制。ABBA 各 32/32，硬件帧和零拷贝均为 1。每组去掉两次预热，单位 ms：
+
+| 组 | t2→t3 p50/p95 | t0→t4 p50/p95 |
+|---|---|---|
+| A1 | 247.37/604.59 | 329.18/692.28 |
+| B1 | 192.45/526.70 | 259.33/596.30 |
+| B2 | 192.37/601.21 | 257.04/666.48 |
+| A2 | 210.27/924.29 | 273.91/984.34 |
+
+该对照未观察到本轮改造使定位变慢。A 已含 P3，没有可重放的 P1 二进制，所以不能排除 P3 相对 P1 的回退，也不能将波动全部归因于系统负载。
+
+```sh
+cmake -S . -B build-core-tests -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=Release
+cmake --build build-core-tests --target FluxPlayer FluxPlayerProbe FluxPlayerCoreTests -j6
+ctest --test-dir build-core-tests -R '^FluxPlayerCore' --no-tests=error --output-on-failure
+# 下面按当前 macOS 构建的 FLUXPLAYER_RUNTIME_OUTPUT_DIR 举例
+p=build/bin/FluxPlayerProbe
+m=/tmp/fp-p0-media
+python3 tests/integration/seek_baseline.py "$p" "$m/av.mp4" /tmp/flux-seek-run.log
+"$p" "$m/av.mp4" --burst 5 8 2
+"$p" "$m/av.mp4" --paused --hold=10 5
+"$p" "$m/av.mp4" --fail-flush 5
+"$p" "$m/audio.m4a" --audio-only 6 2
+"$p" "$m/video.mp4" 5 2
+"$p" "$m/audio-early.mp4" 5 --eof
+"$p" "$m/av.mp4" --stall-input 5
+"$p" "$m/av.mp4" --eof
+# 启动样本说明中的 HTTP 服务后
+"$p" http://127.0.0.1:8000/hls/index.m3u8 6 2
+```
+
+`TRACE` 的 id 为本进程发布序号，serial/epoch 来自实际入队的视频帧。t0、t1、t2、t3、t4、ta
+分别是请求、命令执行、输入就绪、视频入队确认、交换缓冲返回、有效 PCM 提交的单调纳秒时间。
+时间为 0 表示未观察到；PTS 为 -1 表示未记录。纯音频只等有效提交，不虚构视频呈现。
+`--burst` 允许前面请求被覆盖，最后一次必须呈现。`--fail-flush` 和 `--stall-input` 以预期的错误状态为成功，
+分别验证清缓存失败不发布请求、输入就绪后无包且无 EOF 不伪造对齐。脚本探针禁用键盘操作，不验证 UI 快捷键。
+
+基线脚本专用于上述 25 fps 固定素材：先定位 5、2 秒预热，再交替定位 6、2 秒共 30 次。
+使用最近秩百分位，日志文件须不存在。失败、缺失事件、目标 PTS 不符或软解回退会拒绝整组结果。
+不要用该脚本对 VFR 或任意媒体套用精确 PTS 相等条件。
+
+## 本次本机证据
+
+基础提交 `9796f85`，含已有未提交重构；macOS 14.8.2 arm64，Release，VideoToolbox。
+基准是增加观测后的工作区，不是干净提交。`av.mp4` SHA-256 为
+`b3de6027f15ceb3df6f7ac8f8cbe356831ae01f84c7cbf30c75d2b6c0ee2522c`。
+
+| 阶段 | 有效/预热 | t4−t0 p50/p95 (ms) | ta−t0 p50/p95 (ms) | 失败/覆盖 |
+| --- | --- | --- | --- | --- |
+| P1 身份校验前 | 30/2 | 245.56 / 461.81 | 62.30 / 71.89 | 0/0 |
+| P1 身份校验后 | 30/2 | 216.89 / 316.24 | 62.16 / 72.75 | 0/0 |
+
+只记录单组结果，不能推断稳定提速。原先探针倒退到 2 秒时曾将 6.016 秒报告为已到达，旧结果不用于比较。
+屏障用例在旧接口上复现 A 将 C 的目标 3.0 改为 1.04；修复后 A/B 均被拒绝。
+无包测试原先在 t2 后退出却仍为 PLAYING，修复后为 ERRORED。直接 HTTP MPD 测试不等同于
+分离音视频的 DashMerger、直播重连或快速切换画质验收；这些仍需单列。未验证 Windows、Linux。

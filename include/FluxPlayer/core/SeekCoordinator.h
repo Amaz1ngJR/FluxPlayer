@@ -1,0 +1,173 @@
+#pragma once
+
+#include <cstdint>
+#include <cmath>
+#include <limits>
+#include <mutex>
+
+/**
+ * SeekCoordinator —— 一次 seek 的完成判定规则
+ *
+ * 只负责“按当前状态决定还能不能算完成”，不拥有线程、不触发副作用：
+ * 发布目标、清设备缓存、换代、恢复音频、结束/失败仍由 Player 控制线程执行。
+ * 规则集中于此，避免同一组标志散落在 seekInternal / checkSeekProgress / 各 Worker 中。
+ */
+class SeekCoordinator {
+public:
+    /// 一次判定所需的输入快照。
+    /// 由调用方在 audioCallbackMutex_ 临界区内采集，保证同一代际的观察一致。
+    struct Input {
+        bool shouldQuit = false;      ///< 已请求退出/停止，不再判断
+        bool demuxReady = false;      ///< demux 线程已完成输入定位
+        bool isLiveStream = false;    ///< 直播不支持 seek 完成判定
+        bool hasVideoStream = false;
+        bool hasAudioStream = false;
+        bool videoReady = false;      ///< 本代目标视频帧已提交
+        bool videoEnded = false;      ///< 视频已 drain 且帧队列消费干净
+        bool audioReady = false;      ///< 本代有效 PCM 已提交
+        bool audioEnded = false;      ///< 音频队列、未提交尾部与设备覆盖均耗尽
+        bool isPaused = false;
+        bool audioBuffered = false;   ///< 音频帧队列仍有可读帧
+        bool audioPendingSubmit = false; ///< 已入队但未全部提交
+        bool audioCoveragePending = false; ///< AVSync 仍持有有效覆盖
+        bool audioClockActive = false;    ///< 当前主时钟为音频时钟
+        bool seekTimedOut = false;    ///< ClockController 判定超时
+    };
+
+    enum class Decision {
+        Idle,             ///< 未在等待（已退出或输入未就绪），保持现状
+        Waiting,          ///< 尚未齐备，继续等待
+        Completed,        ///< 视频与音频分支均已就绪
+        AudioDrained,     ///< 音频尾部耗尽：视频继续，需切外部时钟并解除音频门控
+        TimedOut          ///< 无 EOF 证据的超时：保持门控，通知上层失败
+    };
+
+    /// 目标落点计算信号：是否需要在音频耗尽时切换外部时钟。
+    struct Result {
+        Decision decision = Decision::Idle;
+        /// 音频耗尽时用于切换外部时钟的参考位置（取最后呈现 PTS 与音频时钟较大者）。
+        /// 仅当 decision == AudioDrained 时有效；由调用方自行调用 sync->seekTo/setClockType。
+        double externalPosition = 0.0;
+    };
+
+    static Result evaluate(const Input& in, double lastRenderedPTS, double audioClock);
+
+    /// 拖动松手会重复投递同一目标；对齐未完成时相同目标应忽略，避免打断 HLS I/O。
+    static bool isDuplicatePending(const Input& in, double newTarget, double pendingTarget);
+
+    /// 把用户目标钳制到 [0, duration]（duration<=0 表示时长未知，不做上界钳制）。
+    /// 必须在判重之前调用：否则“拖到末尾外再拖回”会被钳成同一目标而整体丢弃。
+    static double clampTarget(double target, double duration);
+
+    /// 目标是否落在时长端点（含钳制后的端点）。端点目标的重复投递必须放行。
+    static bool isAtDurationEdge(double target, double duration);
+
+    /// 组合判定：这次投递是否应当被忽略（真重复且不在时长端点）。
+    static bool shouldIgnoreDuplicate(const Input& in, double newTarget, double pendingTarget,
+                                      double duration);
+
+    /// 主循环是否应因“到达媒体末尾”而结束：只有没有待完成的定位时才结束，
+    /// 否则越界钳制到末尾后、用户拖回中间的请求会被当成自然结束而丢掉。
+    /// @param pendingSeek 是否仍有一次定位等待对齐
+    /// @param atDuration  当前时间是否已到达时长（含钳制到的端点）
+    static bool shouldStopAtEof(bool pendingSeek, bool atDuration) {
+        return atDuration && !pendingSeek;
+    }
+};
+
+/**
+ * 一次 Seek 的请求状态：目标、身份与各分支就绪标志。
+ *
+ * 除本类型自身外，Worker 只应通过它读写这些字段（不再直接改 Player 私有成员）。
+ * 所有方法内部加锁；判定所需的组合快照由 snapshot() 在同一次加锁中取得。
+ */
+class SeekState {
+public:
+    struct Snapshot : SeekCoordinator::Input {
+        double uiTarget = 0.0;   ///< 当前请求目标（UI 显示与判重用）
+        uint64_t generation = 0; ///< 请求代际，完成通知需携带它
+    };
+
+    /// 发布新请求：重置就绪标志，推进代际，返回新代际供调用方传递给 Worker。
+    uint64_t begin(double target, bool hasVideo, bool hasAudio) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        uiTarget_ = target;
+        demuxReady_ = false;
+        videoAligned_ = !hasVideo;
+        audioAligned_ = !hasAudio;
+        return ++generation_;
+    }
+
+    /// 结束对齐并使仍在途的完成通知失效。
+    void cancelAll() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        ++generation_;
+        demuxReady_ = videoAligned_ = audioAligned_ = true;
+    }
+
+    bool markDemuxReady(uint64_t id) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (id != generation_) return false;
+        demuxReady_ = true;
+        return true;
+    }
+    // 请求校验、落点更新和就绪发布共用一次锁，不能先 retarget 再判代。
+    bool markVideoAligned(uint64_t id, double pts = std::numeric_limits<double>::quiet_NaN()) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (id != generation_) return false;
+        if (std::isfinite(pts)) uiTarget_ = pts;
+        videoAligned_ = true;
+        return true;
+    }
+    bool markAudioAligned(uint64_t id, double pts = std::numeric_limits<double>::quiet_NaN()) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (id != generation_) return false;
+        if (std::isfinite(pts)) uiTarget_ = pts;
+        audioAligned_ = true;
+        return true;
+    }
+
+    bool demuxReady() const { std::lock_guard<std::mutex> lock(mutex_); return demuxReady_; }
+    bool videoAligned() const { std::lock_guard<std::mutex> lock(mutex_); return videoAligned_; }
+    bool audioAligned() const { std::lock_guard<std::mutex> lock(mutex_); return audioAligned_; }
+
+    bool pending() const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return !demuxReady_ || !videoAligned_ || !audioAligned_;
+    }
+
+    double uiTarget() const { std::lock_guard<std::mutex> lock(mutex_); return uiTarget_; }
+    uint64_t generation() const { std::lock_guard<std::mutex> lock(mutex_); return generation_; }
+
+    /// 忽略仍在对齐的重复目标，但允许再次请求时长端点。
+    bool shouldIgnoreDuplicate(double target, double duration) const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        SeekCoordinator::Input in;
+        in.demuxReady = demuxReady_;
+        in.videoReady = videoAligned_;
+        in.audioReady = audioAligned_;
+        return SeekCoordinator::shouldIgnoreDuplicate(in, target, uiTarget_, duration);
+    }
+
+    /// 同一次加锁内导出判定输入，避免逐字段读取时被 Worker 插队。
+    template <typename Feed>
+    Snapshot snapshot(Feed&& feed) const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        Snapshot s;
+        s.uiTarget = uiTarget_;
+        s.generation = generation_;
+        s.demuxReady = demuxReady_;
+        s.videoReady = videoAligned_;
+        s.audioReady = audioAligned_;
+        feed(s);
+        return s;
+    }
+
+private:
+    mutable std::mutex mutex_;
+    double uiTarget_ = 0.0;
+    uint64_t generation_ = 0;
+    bool demuxReady_ = false;
+    bool videoAligned_ = true;
+    bool audioAligned_ = true;
+};

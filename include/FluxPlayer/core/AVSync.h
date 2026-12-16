@@ -23,7 +23,7 @@ enum class ClockType {
  * 职责：
  * - 管理音频时钟、视频时钟和外部时钟
  * - 计算视频帧应该显示的时间
- * - 提供帧率控制和丢帧策略
+ * - 为 VideoScheduler 提供主时钟，等待和丢帧由调度器判定
  * - 支持多种同步模式
  *
  * 同步策略：
@@ -101,31 +101,6 @@ public:
      */
     double getMasterClock() const;
 
-    // ===== 同步控制 =====
-
-    /**
-     * 计算视频帧应该延迟的时间
-     * @param framePTS 当前视频帧的 PTS
-     * @param lastFramePTS 上一帧的 PTS
-     * @return 应该延迟的时间（秒），负数表示应该丢帧
-     */
-    double computeFrameDelay(double framePTS, double lastFramePTS);
-
-    /**
-     * 判断是否应该丢弃当前帧
-     * @param framePTS 当前帧的 PTS
-     * @param threshold 丢帧阈值（秒），默认 0.1 秒
-     * @return true 表示应该丢帧
-     */
-    bool shouldDropFrame(double framePTS, double threshold = 0.1) const;
-
-    /**
-     * 计算音频采样应该延迟的时间
-     * @param audioPTS 音频帧的 PTS
-     * @return 应该延迟的时间（秒）
-     */
-    double computeAudioDelay(double audioPTS);
-
     // ===== 播放控制 =====
 
     /**
@@ -158,7 +133,7 @@ public:
 
     /**
      * 设置播放速率
-     * @param rate 速率倍数（0.5 ~ 16.0），影响帧延迟计算和同步阈值
+     * @param rate 播放速率倍数（0.5 ~ 16.0）
      * 注意：会同步更新外部时钟基准，避免速率切换时时钟跳变
      */
     void setPlaybackRate(double rate);
@@ -180,22 +155,6 @@ public:
      * @return 差值（秒），正数表示视频快于音频
      */
     double getClockDiff() const;
-
-    /**
-     * 获取平均帧延迟
-     */
-    double getAverageFrameDelay() const { return averageFrameDelay_; }
-
-private:
-    /**
-     * 获取当前系统时间（秒）
-     */
-    double getCurrentTime() const;
-
-    /**
-     * 更新平均帧延迟
-     */
-    void updateAverageDelay(double delay);
 
 private:
     // 时钟类型（setClockType 写 / getMasterClock 读，跨线程 → 原子标量）
@@ -234,21 +193,11 @@ private:
     // 视频时钟更新时刻：updateVideoClock 写（解码/渲染线程），改纳秒原子避免 time_point 撕裂读
     std::atomic<int64_t> videoClockUpdateNs_;
 
-    // 暂停状态（isPaused / computeFrameDelay / shouldDropFrame 等非 external-clock 组合
-    // 计算路径使用；external clock 的暂停判定走 extClockPaused_）
+    // 外部时钟在组合锁下单独维护 extClockPaused_。
     std::atomic<bool> paused_;
-
-    // 统计信息
-    std::atomic<double> averageFrameDelay_;
-    static constexpr double FRAME_DELAY_ALPHA = 0.1;  // 平均延迟的平滑系数
 
     // 播放速率（1.0 = 正常，>1.0 快放，<1.0 慢放）
     std::atomic<double> playbackRate_{1.0};
-
-    // 同步阈值
-    static constexpr double AV_SYNC_THRESHOLD_MIN = 0.04;   // 最小同步阈值（40ms）
-    static constexpr double AV_SYNC_THRESHOLD_MAX = 0.1;    // 最大同步阈值（100ms）
-    static constexpr double AV_NOSYNC_THRESHOLD = 10.0;     // 认为不同步的阈值（10秒）
 };
 
 } // namespace FluxPlayer

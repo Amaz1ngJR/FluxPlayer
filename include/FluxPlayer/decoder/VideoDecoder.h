@@ -120,8 +120,13 @@ private:
     // ==================== 硬件降级 ====================
     /// 保存原始参数供降级重建使用，由 init() 填充，close() 释放
     AVCodecParameters* m_savedCodecParams;
-    /// 连续 sendPacket 失败计数，超过阈值触发软件降级
+    /// 连续 sendPacket 失败计数，仅用于日志节流；硬件路径不因失败自动降级
     int m_hwFailCount;
+    /// 硬件解码遇到坏包后进入「等关键帧」状态：丢弃至下一个 IDR 再恢复喂包，
+    /// 避免参考帧链断裂后持续报错。点播/直播共用，由 flush() 与 seek 清除。
+    bool m_waitingForKeyframe = false;
+    /// 本次「等关键帧」期间丢弃的包数，仅用于一次性诊断日志
+    int m_droppedUntilKeyframe = 0;
     /// 连续缺失 PTS 计数，用于日志节流；收到有效时间戳后清零
     int m_missingPtsCount;
 
@@ -131,8 +136,17 @@ private:
     /**
      * @brief 硬件解码不可恢复时，降级为纯软件解码并重建解码器上下文
      * VideoToolbox 参考帧丢失后整个线程池损坏，flush 无效，必须完全重建
+     *
+     * 仅在启动期由调用方显式请求（如零拷贝互操作不可用）时使用；
+     * 运行中的解码失败不会自动走到这里。
      */
     bool reinitAsSoftware();
+
+public:
+    /// 是否处于「等待关键帧恢复」状态（诊断/测试用）。
+    bool isWaitingForKeyframe() const { return m_waitingForKeyframe; }
+    /// 取消「等待关键帧」状态（测试与外部恢复路径用）。
+    void clearKeyframeWait() { m_waitingForKeyframe = false; m_droppedUntilKeyframe = 0; }
 };
 
 } // namespace FluxPlayer

@@ -1,5 +1,13 @@
+#include "FluxPlayer/ui/PlaybackHost.h"
+#ifdef FLUX_RECORD_PROBE
+#include "RecordMetrics.h"
+#endif
 #include "FluxPlayer/core/Player.h"
+#ifdef FLUX_SEEK_PROBE
+#include "../../tests/integration/SeekTrace.h"
+#endif
 #include "FluxPlayer/core/PlayerCommand.h"
+#include "FluxPlayer/core/CommandQueue.h"
 #include "FluxPlayer/core/TimeUtils.h"
 #include "FluxPlayer/core/RecordingService.h"
 #include "FluxPlayer/core/ClockController.h"
@@ -7,13 +15,13 @@
 #include "FluxPlayer/core/DecodeWorker.h"
 #include "FluxPlayer/core/QueueManager.h"
 #include "FluxPlayer/core/StateManager.h"
+#include "FluxPlayer/core/SeekCoordinator.h"
+#include "FluxPlayer/core/VideoScheduler.h"
+#include "FluxPlayer/recorder/WriteLatencyStats.h"
 #include "FluxPlayer/utils/Screenshot.h"
 #include "FluxPlayer/recorder/Recorder.h"
 #include "FluxPlayer/core/AVSync.h"
 #include "FluxPlayer/core/MediaInfo.h"
-#include "FluxPlayer/ui/Window.h"
-#include "FluxPlayer/ui/Controller.h"
-#include "FluxPlayer/renderer/GLRenderer.h"
 #include "FluxPlayer/decoder/Demuxer.h"
 #include "FluxPlayer/decoder/VideoDecoder.h"
 #include "FluxPlayer/decoder/AudioDecoder.h"
@@ -32,8 +40,6 @@
 #include "FluxPlayer/utils/Config.h"
 #include "FluxPlayer/utils/HardwareInfo.h"
 #include "FluxPlayer/utils/PathUtils.h"
-#include "FluxPlayer/ui/Toast.h"
-#include "FluxPlayer/ui/ScreenshotEffect.h"
 
 #include <charconv>
 #include <filesystem>
@@ -45,7 +51,7 @@
 #include "FluxPlayer/utils/StreamExtractor.h"
 #include "FluxPlayer/utils/DashMerger.h"
 
-#include <GLFW/glfw3.h>
+
 #include <algorithm>
 #include <thread>
 #include <chrono>
@@ -92,8 +98,6 @@ namespace {
 // 单次音频设备回调内最多跳过的旧音频量。追赶旧音频不能无限循环，
 // 否则设备线程迟迟不提交新 buffer，主时钟反而会停住。
 constexpr double kMaxAudioCatchupDiscardSec = 0.25;
-constexpr int kMaxHighSpeedFrameDropsPerTick = 64;
-constexpr int kMaxLiveCatchupDropsPerTick = 8; // 限制单次直播追赶工作量，避免主线程长时间不交换帧
 
 /**
  * 用 FFmpeg 将任意格式图片数据解码为 RGBA 像素
@@ -194,6 +198,9 @@ static uint8_t* loadImageFileToRGBA(const std::string& path, int* outW, int* out
 
 } // anonymous namespace
 
+PlaybackSession::PlaybackSession() = default;
+PlaybackSession::~PlaybackSession() = default;
+
 Player::Player()
     : shouldQuit_(false)
     , decodingFinished_(false)
@@ -214,7 +221,6 @@ Player::Player()
     , audioQueueDepth_(0)
     , audioUnderrunCount_(0)
     , pendingAudioOffset_(0)
-    , controller_(nullptr)
     , droppedFrames_(0)
     , currentFPS_(0.0)
     , totalBytesRead_(0)
@@ -222,18 +228,17 @@ Player::Player()
     , currentBitrate_(0.0)
 {
     commandQueue_ = std::make_unique<CommandQueue>();
-    recordingService_ = std::make_unique<RecordingService>();
-    toastManager_ = std::make_unique<ToastManager>();
-    screenshotEffect_ = std::make_unique<ScreenshotEffect>();
-    clockController_ = std::make_unique<ClockController>();
-    queueManager_ = std::make_unique<QueueManager>();
+    session_.recordingService_ = std::make_unique<RecordingService>();
+    host_ = std::make_unique<PlaybackHost>(*this);
+    session_.clockController_ = std::make_unique<ClockController>();
+    session_.queueManager_ = std::make_unique<QueueManager>();
     stateManager_ = std::make_unique<StateManager>(PlayerState::IDLE);
     // StateManager 状态变化时转发给 Player 的 stateChangeCallback_（供 UI 等订阅）
     stateManager_->setCallback([this](PlayerState s) {
         if (stateChangeCallback_) stateChangeCallback_(s);
     });
     frameInterpolator_ = std::make_unique<FrameInterpolator>();
-    ptsNormalizer_ = std::make_unique<PTSNormalizer>();
+    session_.ptsNormalizer_ = std::make_unique<PTSNormalizer>();
     LOG_INFO("Player created");
 }
 
@@ -244,7 +249,7 @@ Player::~Player() {
 
 bool Player::beginOpenPreparation() {
     if (getState() != PlayerState::IDLE && getState() != PlayerState::STOPPED) return false;
-    if (demuxWorker_ || videoDecodeWorker_ || audioDecodeWorker_) return false;
+    if (session_.demuxWorker_ || session_.videoDecodeWorker_ || session_.audioDecodeWorker_) return false;
     shouldQuit_.store(true);
     preparedOpenInput_.reset();
     preparedOpenMerger_.reset();
@@ -334,6 +339,7 @@ bool Player::open(const std::string& filePath) {
 
     // 上一次会话的 Worker 必须已回收；新 open 才能解除稳定停止标志。
     shouldQuit_.store(false);
+    userStopped_.store(false);
     firstVideoFrameStartNs_ = openStarted;
 
     // 原始网页用于会话刷新；下载直接复用当前选中的媒体地址。
@@ -457,9 +463,9 @@ bool Player::open(const std::string& filePath) {
             publishMediaSession(info);
         } else if (info.isDash) {
             // DASH 分离流：启动合并器，Demuxer 读取管道
-            dashMerger_ = std::make_unique<DashMerger>();
+            session_.dashMerger_ = std::make_unique<DashMerger>();
             const uint64_t dashGeneration = dashSeekGeneration_.load(std::memory_order_acquire);
-            if (!dashMerger_->start(info.videoUrl, info.audioUrl, info.headers, 0.0,
+            if (!session_.dashMerger_->start(info.videoUrl, info.audioUrl, info.headers, 0.0,
                                     &dashSeekGeneration_, dashGeneration,
                                     &shouldQuit_, true, info.httpCookies)) {
                 triggerError("DASH 合并器启动失败");
@@ -467,15 +473,15 @@ bool Player::open(const std::string& filePath) {
                 return false;
             }
             // 等待合并线程真正准备好；准备阶段网络失败时禁止继续打开空 pipe。
-            if (!dashMerger_->waitReady()) {
-                dashMerger_->stop();
-                dashMerger_.reset();
+            if (!session_.dashMerger_->waitReady()) {
+                session_.dashMerger_->stop();
+                session_.dashMerger_.reset();
                 triggerError("DASH 合并器准备失败");
                 setState(PlayerState::ERRORED);
                 return false;
             }
-            dashMerger_->commitPreparedStream();
-            actualPath = dashMerger_->getPipeUrl();
+            session_.dashMerger_->commitPreparedStream();
+            actualPath = session_.dashMerger_->getPipeUrl();
             LOG_INFO("Player::open: waitReady 返回, actualPath=" + actualPath);
             // 保存提取信息，用于 seek 时通过 -ss 参数重启 merger（见 restartDashMerger）
             lastExtractedInfo_ = info;
@@ -504,13 +510,13 @@ bool Player::open(const std::string& filePath) {
     // 创建并打开解复用器
     bool opened = false;
     if (preparedOpenInput_ && preparedOpenPath_ == filePath) {
-        demuxer_ = std::move(preparedOpenInput_);
-        dashMerger_ = std::move(preparedOpenMerger_);
+        session_.demuxer_ = std::move(preparedOpenInput_);
+        session_.dashMerger_ = std::move(preparedOpenMerger_);
         preparedOpenPath_.clear();
         opened = true;
     } else {
-        demuxer_ = std::make_unique<Demuxer>(&shouldQuit_);
-        opened = demuxer_->open(actualPath, httpHeaders, knownDuration, httpCookies, cctvProtection);
+        session_.demuxer_ = std::make_unique<Demuxer>(&shouldQuit_);
+        opened = session_.demuxer_->open(actualPath, httpHeaders, knownDuration, httpCookies, cctvProtection);
     }
 
     if (!opened) {
@@ -519,12 +525,12 @@ bool Player::open(const std::string& filePath) {
         return false;
     }
 
-    snapshotMediaInfo(demuxer_->getFormatContext());
+    snapshotMediaInfo(session_.demuxer_->getFormatContext());
 
     // 纯音频模式检测：无视频流但有音频流时进入音频-only 模式
-    audioOnly_ = demuxer_->getVideoStreamIndex() < 0;
+    audioOnly_ = session_.demuxer_->getVideoStreamIndex() < 0;
     if (audioOnly_) {
-        if (demuxer_->getAudioStreamIndex() < 0) {
+        if (session_.demuxer_->getAudioStreamIndex() < 0) {
             triggerError("No audio or video stream found in file");
             setState(PlayerState::ERRORED);
             return false;
@@ -533,17 +539,20 @@ bool Player::open(const std::string& filePath) {
     }
 
     // 获取媒体信息（Demuxer 返回微秒，需要转换为秒）
-    duration_ = demuxer_->getDuration() / 1000000.0;
+    duration_ = session_.demuxer_->getDuration() / 1000000.0;
     LOG_INFO("Media duration: " + std::to_string(duration_) + " seconds");
 
     // 检测是否为实时流
-    isLiveStream_ = demuxer_->isLiveStream();
+    isLiveStream_ = session_.demuxer_->isLiveStream();
+#ifdef FLUX_RECORD_PROBE
+    if (RecordMetrics::live) isLiveStream_ = true;
+#endif
     if (isLiveStream_) {
         LOG_INFO("Detected live stream, enabling special handling");
         LOG_INFO("Live stream features: PTS normalization, no seek support");
         // 直播起点等待在 Worker 启动前按最终播放拓扑配置，不能按源音轨等待。
         // 重置实时流 PTS 归一化组合状态
-        ptsNormalizer_->reset();
+        session_.ptsNormalizer_->reset();
         // 启动预缓冲：等待队列填充到安全水位再开始渲染
         prebuffering_.store(true);
         LOG_INFO("Live stream: Reset PTS normalization state, prebuffering enabled");
@@ -559,7 +568,7 @@ bool Player::open(const std::string& filePath) {
     constexpr int kLiveAudioQueueSize  = 8;
     int videoQueueSize = isLiveStream_ ? kLiveVideoQueueSize : kLocalVideoQueueSize;
     int audioQueueSize = isLiveStream_ ? kLiveAudioQueueSize : kLocalAudioQueueSize;
-    queueManager_->configure(!audioOnly_, demuxer_->getAudioStreamIndex() >= 0,
+    session_.queueManager_->configure(!audioOnly_, session_.demuxer_->getAudioStreamIndex() >= 0,
                              videoQueueSize, audioQueueSize);
     LOG_INFO("Frame queues created: video=" + std::to_string(videoQueueSize) +
              ", audio=" + std::to_string(audioQueueSize));
@@ -578,8 +587,14 @@ bool Player::open(const std::string& filePath) {
         return false;
     }
 
+#ifdef FLUX_SEEK_PROBE
+    if (Probe::headless) {
+        setState(PlayerState::STOPPED);
+        return true;
+    }
+#endif
     // 初始化窗口和渲染器
-    if (!initWindowAndRenderer()) {
+    if (!host_->initialize()) {
         triggerError("Failed to initialize window and renderer");
         setState(PlayerState::ERRORED);
         return false;
@@ -590,54 +605,14 @@ bool Player::open(const std::string& filePath) {
         loadCoverImage();
     }
 
-    // 同步画质列表到 Controller（网页视频专用）
-    if (controller_ && !lastPageUrl_.empty() && !lastExtractedInfo_.qualities.empty()) {
-        std::vector<Controller::QualityItem> qualities;
-        for (const auto& q : lastExtractedInfo_.qualities) {
-            Controller::QualityItem item;
-            item.formatId = q.formatId;
-            item.label = q.label;
-            qualities.push_back(item);
-        }
-        // 当前画质：如果有 selectedFormatId 则查找对应 label，否则取第一个（最高画质）
-        std::string currentLabel;
-        if (!lastExtractedInfo_.selectedFormatId.empty()) {
-            for (const auto& q : lastExtractedInfo_.qualities) {
-                if (q.formatId == lastExtractedInfo_.selectedFormatId) {
-                    currentLabel = q.label;
-                    break;
-                }
-            }
-        }
-        if (currentLabel.empty() && !qualities.empty()) {
-            currentLabel = qualities[0].label;
-        }
-        controller_->setQualities(qualities, currentLabel);
-
-        // 同步网页视频扩展信息到 Controller
-        controller_->setWebVideoInfo(
-            lastExtractedInfo_.uploader,
-            lastExtractedInfo_.platform,
-            lastExtractedInfo_.viewCount,
-            lastExtractedInfo_.uploadDate
-        );
-    }
+    host_->publishQualities();
 
     setState(PlayerState::STOPPED);
     LOG_INFO("File opened successfully");
     return true;
 }
 
-bool Player::open(const std::string& filePath, Window* externalWindow) {
-    // 先验证状态，拒绝重复 open 时不能覆盖当前窗口借用关系。
-    if (!externalWindow || externalWindow == ownedWindow_.get() ||
-        (stateManager_->current() != PlayerState::IDLE &&
-         stateManager_->current() != PlayerState::STOPPED)) return false;
-    // 清理旧会话（包括依赖旧 GL 上下文的资源），再安装新的借用窗口。
-    if (window_ || demuxer_) close();
-    window_ = externalWindow;
-    return open(filePath); // 失败时也由 close/析构回收资源，绝不 delete 借用窗口
-}
+
 
 void Player::setPreExtractedInfo(const std::string& pageUrl, const ExtractedStream& info) {
     preExtractedPageUrl_ = pageUrl;
@@ -654,7 +629,7 @@ bool Player::play() {
     // 图片模式：无需启动 Worker 线程，直接进入 PLAYING 让渲染循环显示图片
     if (isImageMode_) {
         shouldQuit_.store(false);
-        clockController_->avSync()->reset();
+        session_.clockController_->avSync()->reset();
         setState(PlayerState::PLAYING);
         return true;
     }
@@ -668,7 +643,7 @@ bool Player::play() {
     }
 
     // 重置同步器和播放时间
-    clockController_->avSync()->reset();
+    session_.clockController_->avSync()->reset();
     lastRenderedPTS_.store(0.0);
     decodingFinished_.store(false);
     currentAudioFramePTS_.store(0.0);  // 重置音频播放位置
@@ -688,9 +663,9 @@ bool Player::play() {
     // 重置实时流状态
     if (isLiveStream_) {
         // 起点等待按实际启用的播放分支配置，不等待已降级的源音轨。
-        ptsNormalizer_->setHasVideoStream(hasVideoStream_);
-        ptsNormalizer_->setHasAudioStream(hasAudioStream_);
-        ptsNormalizer_->reset();
+        session_.ptsNormalizer_->setHasVideoStream(hasVideoStream_);
+        session_.ptsNormalizer_->setHasAudioStream(hasAudioStream_);
+        session_.ptsNormalizer_->reset();
         // 在工作线程启动前重置源进度与追赶状态，避免重播/重新打开后沿用旧流水位。
         liveVideoLatency_.reset();
         liveAudioLatency_.reset();
@@ -704,17 +679,25 @@ bool Player::play() {
     // Worker 尚未运行；设备预填充只能交付静音，不能消费旧队列或推进音频时钟。
     shouldQuit_.store(false);
     audioPausedForSeek_.store(hasAudioStream_, std::memory_order_release);
-    if (audioOutput_ && !audioOutput_->start()) {
+    if (session_.audioOutput_ && !session_.audioOutput_->start()) {
         if (!disableAudioPlayback()) {
             shouldQuit_.store(true);
             setState(PlayerState::ERRORED);
             triggerError("Audio-only input: output device failed to start");
             return false;
         }
-        ptsNormalizer_->setHasAudioStream(false);
+        session_.ptsNormalizer_->setHasAudioStream(false);
     }
     startWorkerThreads();
     audioPausedForSeek_.store(false, std::memory_order_release);
+    // 起播时设备缓存是干净的（刚投入空队列），必须同步发布“可清缓存”状态。
+    // 否则后续任何 seek 路径调用 releaseAudioSeekGateLocked() 都会因
+    // audioDeviceFlushReady_ 仍为初值 false 而提前返回，门控永远解不开，
+    // 表现为 AClock 恒为 0、音频队列只涨不消费。
+    audioDeviceFlushReady_.store(true, std::memory_order_release);
+    // 直播起播不经过 seekInternal，门控在这里直接清空；否则 711 行发布的门控
+    // 会一直残留，音频回调永远只交付静音（AClock 恒为 0）。
+    audioResumePending_.store(false, std::memory_order_release);
 
     setState(PlayerState::PLAYING);
     return true;
@@ -722,19 +705,14 @@ bool Player::play() {
 
 void Player::pause() {
     if (pausedForQualityInstall_) { qualityInstallWantsPlaying_ = false; return; }
-    // pause 接入控制线程
-    if (stateManager_->current() != PlayerState::PLAYING) {
-        return;
-    }
+    // 状态只在控制线程推进：这里若提前用 PLAYING 过滤，会丢掉“命令仍在队列中、
+    // 状态尚未落地”时发出的暂停。真正的合法状态检查放在 pauseInternal 执行时。
     commandQueue_->post(std::make_unique<PauseCommand>());
 }
 
 void Player::resume() {
     if (pausedForQualityInstall_) { qualityInstallWantsPlaying_ = true; return; }
-    // resume 接入控制线程
-    if (stateManager_->current() != PlayerState::PAUSED) {
-        return;
-    }
+    // 同上：状态检查属于控制线程，不在投递侧提前过滤。
     commandQueue_->post(std::make_unique<ResumeCommand>());
 }
 
@@ -765,384 +743,150 @@ bool Player::seek(double seconds) {
 void Player::close() {
     LOG_INFO("Closing player");
 
-    stop();
+    // close 同步停止设备并 join；此时投递 StopCommand 会误停下一次 open。
     cleanup();
+    commandQueue_->drain(); // 旧生产者均已退出，丢弃未执行的会话命令。
     notifyRecordingErrors();
     setState(PlayerState::IDLE);
 }
 
-void Player::run() {
-    if (!window_) {
-        LOG_ERROR("Window not initialized");
-        return;
+bool Player::selectVideoFrame(Frame& selectedFrame, int64_t seekStarted, bool presentSeekFrame,
+                              double& lastFrameTime, double& waitSeconds) {
+    Frame leasedFrame;
+    bool selected = false;
+    if ((seekStarted != 0 && !presentSeekFrame) || session_.clockController_->isDecodingToTarget())
+        return false;
+
+    constexpr int maxSpeedDrops = 64;
+    constexpr int maxCatchupDrops = 8;
+    int dropped = 0;
+    auto* queue = session_.queueManager_->videoFrameQueue();
+    FrameQueue::ReadToken token;
+    while (queue->peekRef(leasedFrame, token)) {
+        VideoScheduler::Input input;
+        input.framePTS = leasedFrame.getPTS();
+        input.masterClock = session_.clockController_->avSync()->getMasterClock();
+        if (rebaseLiveVideo_) input.masterClock = input.framePTS;
+        input.playbackRate = playbackRate_.load();
+        input.presentingSeek = presentSeekFrame;
+        input.isLive = isLiveStream_;
+        input.hasAudio = session_.audioOutput_ != nullptr;
+        input.speedDrop = !presentSeekFrame && input.playbackRate > 1.0 &&
+            shouldDropFrameForSpeed(leasedFrame.getAVFrame(), input.playbackRate);
+        input.droppedThisTick = dropped;
+        input.maxCatchupDrops = maxCatchupDrops;
+        input.maxSpeedDrops = maxSpeedDrops;
+        input.rebaseLag = LiveLatencyTracker::kMaxBacklog;
+        const auto result = VideoScheduler::decide(input);
+        if (result.decision == FrameDecision::Wait) {
+            waitSeconds = result.waitSeconds;
+            break;
+        }
+        // 换代后放弃整轮旧候选，不用旧时钟判定消费新队列。
+        if (!queue->consume(token)) return false;
+        if (rebaseLiveVideo_) {
+            session_.clockController_->avSync()->seekTo(input.framePTS);
+            rebaseLiveVideo_ = false;
+        }
+        if (result.rebaseClockTo > 0.0)
+            session_.clockController_->avSync()->seekTo(result.rebaseClockTo);
+        if (result.decision == FrameDecision::DropSpeed) {
+            droppedFrames_.fetch_add(1);
+            session_.clockController_->avSync()->updateVideoClock(input.framePTS);
+            lastFrameTime = input.framePTS;
+            ++dropped;
+            continue;
+        }
+        if (selected) droppedFrames_.fetch_add(1);
+        selectedFrame.swap(leasedFrame);
+        selected = true;
+        if (result.decision != FrameDecision::DropCatchup || ++dropped >= maxCatchupDrops) break;
     }
-
-    LOG_INFO("Entering main loop");
-
-    // 外层循环用于支持循环播放
-    bool shouldLoop = true;
-    while (shouldLoop) {
-        FPSCounter fpsCounter;
-        Timer timer;
-        timer.start();
-
-        double lastFrameTime = 0.0;
-        double lastRenderTime = 0.0;  // 上一帧的真实渲染时间（用于 deltaTime 计算）
-        double lastPrint = 0.0;       // 上次打印状态的时间（随 timer 重置）
-        size_t lastBytesRead = 0;     // 上次统计码率时的累计字节数
-
-        while (!window_->shouldClose() && !shouldQuit_.load()) {
-            // 命令泵：串行执行本帧投递的所有命令
-            // 在 renderCallback_()（UI）之前执行，本帧 UI 投递的命令在下一帧开头落地，
-            // 延迟最多一帧（~16ms）用户无感，换来「命令执行绝不与 UI 回调交错」的强保证。
-            pumpCommands();
-            // 命令可能在新管线安装失败后释放渲染器，不再进入本帧渲染。
-            if (shouldQuit_.load()) break;
-            // 安装期间设备归事务所有；Worker 不再直接 resume 平台设备。
-            if (!pausedForQualityInstall_ && isPlaying() && audioOutput_ &&
-                !audioPausedForSeek_.load(std::memory_order_acquire)) {
-                const bool needsActivation = !audioOutput_->isPlaying() || audioResumePending_.exchange(false);
-                if (needsActivation && !activateAudioOutput()) break;
-            }
-
-            // 解码完成后，等帧队列消费完再退出（处理字幕流比视频流短等情况）。
-            // 按已启用的流组合判断：不存在的流视为已完成；存在的流需 decode 线程
-            // 已 drain（*DrainedEof_，EOF 后停泊但仍存活）且对应帧队列消费干净（numReadable==0）。
-            // 暂停在 EOF（队列仍有帧、render 停止消费）时 numReadable!=0，不会误判结束，
-            // 用户此时仍可 seek 唤醒停泊的三线程。
-            bool videoDone = !hasVideoStream_ ||
-                (videoDrainedEof_.load() &&
-                 (!queueManager_->videoFrameQueue() || queueManager_->videoFrameQueue()->numReadable() == 0));
-            bool audioDone = !hasAudioStream_;
-            if (hasAudioStream_) {
-                // 与填充/提交同锁：队列清空不等于设备已经播完，ALSA 还可能持有未提交尾部。
-                std::lock_guard<std::mutex> lock(audioCallbackMutex_);
-                audioDone = isAudioPlaybackDrainedLocked();
-            }
-            // 图片模式无 worker 线程，demuxFinished_ 永远不会置位，不能走此退出路径
-            if (!isImageMode_ && demuxFinished_.load() && videoDone && audioDone) {
-                shouldQuit_.store(true);
-                break;
-            }
-            double currentTime = timer.getElapsedSeconds();
-
-            // 更新截图效果动画（在渲染之前更新状态）
-            float deltaTime = static_cast<float>(currentTime - lastRenderTime);
-            if (screenshotEffect_) {
-                screenshotEffect_->update(deltaTime);
-            }
-            lastRenderTime = currentTime;
-
-            int64_t frameSeekStartNs = -1;
-            // 纯音频模式渲染静态封面，视频模式从队列取帧渲染
-            if (audioOnly_) {
-                renderer_->clear(0.0f, 0.0f, 0.0f, 1.0f);
-                if (renderer_->hasValidTexture()) renderer_->renderCachedFrame();
-            } else {
-                // 正常渲染视频帧（背景持续播放）
-                frameSeekStartNs = renderVideoFrame(lastFrameTime);
-
-                // 截图效果激活时，在视频之上叠加截图动画
-                // 注意：由于单纹理限制，叠加的实际是"上一帧"，但视觉差异可忽略
-                if (screenshotEffect_ && screenshotEffect_->isActive()) {
-                    if (renderer_->hasValidTexture()) {
-                        renderer_->renderCachedFrameWithTransform(
-                            screenshotEffect_->getScale(),
-                            screenshotEffect_->getOffsetX(),
-                            screenshotEffect_->getOffsetY(),
-                            screenshotEffect_->getAlpha()
-                        );
-                    }
-                }
-            }
-
-            // 调用渲染回调（用于渲染 UI，包括 Toast）
-            if (renderCallback_) {
-                renderCallback_();
-            }
-
-            // 更新 Toast 通知状态（渲染已在 Controller 中完成）
-            if (toastManager_) {
-                toastManager_->update(deltaTime);
-            }
-
-            // 交换缓冲区并处理事件
-            window_->swapBuffers();
-            if (frameSeekStartNs >= 0 && (firstVideoFrameStartNs_ || frameSeekStartNs)) {
-                const auto presentedNs = steadyNowNs();
-                if (firstVideoFrameStartNs_) {
-                    LOG_INFO("Playback first video frame: pts=" + std::to_string(lastFrameTime) +
-                             ", elapsedMs=" + std::to_string((presentedNs - firstVideoFrameStartNs_) / 1'000'000));
-                    firstVideoFrameStartNs_ = 0;
-                }
-                if (frameSeekStartNs) {
-                    LOG_INFO("Seek first video frame: target=" + std::to_string(clockController_->getDecodeTargetPTS()) +
-                             ", pts=" + std::to_string(lastFrameTime) +
-                             ", elapsedMs=" + std::to_string((presentedNs - frameSeekStartNs) / 1'000'000));
-                }
-            }
-            window_->pollEvents();
-
-            // 更新 FPS
-            fpsCounter.update();
-            currentFPS_.store(fpsCounter.getFPS());
-
-            // 截图效果激活时，限制主循环帧率为 60fps 以保证动画流畅
-            // 正常播放时由视频帧同步控制帧率，但截图动画需要独立的高帧率
-            if (screenshotEffect_ && screenshotEffect_->isActive()) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(16));
-            }
-
-            // 每秒打印一次状态
-            updatePlaybackStats(currentTime, lastPrint, lastBytesRead);
-
-            // 有限时长媒体达到结尾时主动结束。高倍速下 demux/decode 可能追不上
-            // 合成推进后的音频主时钟，不能只等 EOF 包到达，否则 UI 时间会越过总时长。
-            if (!isLiveStream_ && duration_ > 0.0 && getCurrentTime() >= duration_ - 0.001) {
-                LOG_INFO("Reached media duration, stopping playback");
-                shouldQuit_.store(true);
-                break;
-            }
-        }
-
-        // GLFW 右上角关闭按钮只会设置窗口的 should-close 标志，并不会经过
-        // Player::quit()，因此原来的 shouldQuit_ 仍可能是 false。下面的线程回收会先
-        // abort 队列再 join demux 线程；如果不在这里同步退出意图，demux 线程会继续
-        // 读完整个文件，并在 EOF 停泊循环里永久等待 seek，最终让主线程卡在 join()。
-        //
-        // 自然 EOF 和 ESC 退出已经会设置 shouldQuit_，重复 store(true) 是幂等的。
-        // 在调用播放完成回调前完成同步，还能保证回调之后的所有收尾路径看到一致状态。
-        if (window_->shouldClose()) {
-            LOG_INFO("Window close requested, stopping playback workers");
-            userStopped_.store(true);
-            shouldQuit_.store(true);
-        }
-
-        LOG_INFO("Exiting main loop");
-
-        // 读超时/永久错误不能触发正常完成或自动循环，回调留在主线程。
-        const int inputError = inputReadFailure_.exchange(0);
-        if (inputError != 0) {
-            setState(PlayerState::ERRORED);
-            char errorText[AV_ERROR_MAX_STRING_SIZE];
-            av_strerror(inputError, errorText, sizeof(errorText));
-            triggerError("Input read failed: " + std::string(errorText));
-        } else if (getState() != PlayerState::ERRORED && playbackFinishedCallback_) {
-            playbackFinishedCallback_();
-        }
-
-        // 检查是否需要循环播放
-        if (!handleLoopRestart()) {
-            // 非循环：可能是自然 EOF、ESC 或窗口关闭。统一停止音频输出并回收 worker，
-            // 使 run() 返回时不再有后台线程访问 Player 的队列和时钟。
-            shutdownWorkersAfterRun();
-            notifyRecordingErrors();
-            shouldLoop = false;
-        }
-    }
+    return selected;
 }
 
-/**
- * run() 辅助函数：从队列获取视频帧并渲染
- * 处理预缓冲等待、seek 期间暂停渲染、基于主时钟的帧调度、
- * 硬件/软件解码帧格式判断、暂停状态复用 GPU 纹理等逻辑
- */
-int64_t Player::renderVideoFrame(double& lastFrameTime) {
-    const auto state = stateManager_->current();
-    auto seekStarted = seekFirstFrameStartNs_.load();
-    const bool presentSeekFrame = seekStarted != 0 &&
-        seekDemuxReady_.load(std::memory_order_acquire) && seekVideoAligned_.load(std::memory_order_acquire) &&
-        !clockController_->isDecodingToTarget();
-    if (state == PlayerState::PLAYING || (state == PlayerState::PAUSED && presentSeekFrame)) {
-        // leasedFrame 持有对队列槽位帧的独立引用（peekRef 在锁内 av_frame_ref）：
-        // 渲染期间即便 decode 线程 flush 视频队列，这份引用的数据仍有效。
-        // frame 指向 leasedFrame（有效时），下方原有 frame->... 逻辑不变。
-        Frame leasedFrame;
-        Frame selectedFrame;
-        Frame* frame = nullptr;
-
-        // 预缓冲期间不取帧，等待队列填充到安全水位
-        // 网络流起播时先缓冲一定帧数，避免因网络延迟导致的起播卡顿
-        if (prebuffering_.load() && !presentSeekFrame) {
-            renderer_->clear(0.0f, 0.0f, 0.0f, 1.0f);
-            // 渲染 UI（如果有，让用户看到控制面板）
-            if (renderCallback_) {
-                renderCallback_();
-            }
-            window_->swapBuffers();
-            glfwPollEvents();
-            return -1;
+#ifdef FLUX_SEEK_PROBE
+bool Player::probeWithoutWindow(const std::string& filePath) {
+    Probe::headless = true;
+    const bool opened = open(filePath);
+    Probe::headless = false;
+    if (!opened || !hasVideoStream_ || hasAudioStream_ || !play()) return false;
+    int frames = 0;
+    double last = -1.0;
+    const auto deadline = steadyNowNs() + 5'000'000'000LL;
+    while (frames < 5 && steadyNowNs() < deadline && tick()) {
+        Frame frame;
+        double wait = 0.0;
+        if (selectVideoFrame(frame, 0, false, last, wait)) {
+            if (frame.getPTS() <= last) break;
+            last = frame.getPTS();
+            session_.clockController_->avSync()->updateVideoClock(last);
+            ++frames;
         }
-
-        // Seek期间暂停渲染，避免关键帧闪烁
-        // 在解码到目标位置的过程中，不从队列取帧，保持显示上一帧
-        if ((seekStarted == 0 || presentSeekFrame) && !clockController_->isDecodingToTarget()) {
-            // 基于主时钟决定是否取下一帧（VSync 驱动渲染循环，不再 sleep）
-            // peekRef 取独立引用看 PTS，不消费；到显示时间才 consume() 推进 keep-last。
-            int droppedThisTick = 0;
-            FrameQueue::ReadToken videoToken;
-            while (queueManager_->videoFrameQueue()->peekRef(leasedFrame, videoToken)) {
-                double nextPTS = leasedFrame.getPTS();
-                double masterClock = clockController_->avSync()->getMasterClock();
-                double rate = playbackRate_.load();
-
-                // 直播追赶只跳过中间画面：先增持本轮最新候选的独立 AVFrame 引用再消费，
-                // 即使浅队列被追空或达到工作量上限，也提交这张新画面而不是复用旧纹理。
-                if (!presentSeekFrame && isLiveStream_ && nextPTS < masterClock - 0.25 &&
-                    droppedThisTick < kMaxLiveCatchupDropsPerTick) {
-                    if (frame) {
-                        droppedFrames_.fetch_add(1);
-                    }
-                    if (!queueManager_->videoFrameQueue()->consume(videoToken)) continue;
-                    selectedFrame.swap(leasedFrame);
-                    frame = &selectedFrame;
-                    ++droppedThisTick;
-                    if (droppedThisTick >= kMaxLiveCatchupDropsPerTick) break;
-                    continue;
-                }
-
-                // 纯视频直播使用外部时钟：跳过旧输出后，将时钟重定位到新内容，
-                // 避免仍等满已丢弃的数秒。存在音频输出时保持音频主时钟，不在这里强行改写。
-                // 此处调整的是播放时钟，不修改帧 PTS。
-                if (isLiveStream_ && !audioOutput_ &&
-                    nextPTS > masterClock + LiveLatencyTracker::kMaxBacklog) {
-                    clockController_->avSync()->seekTo(nextPTS);
-                    masterClock = nextPTS;
-                }
-
-                // 下一帧还没到显示时间：保持当前画面，等待主时钟追上。
-                if (!presentSeekFrame && nextPTS > masterClock + 0.005) {
-                    if (!screenshotEffect_ || !screenshotEffect_->isActive()) {
-                        double waitSec = nextPTS - masterClock - 0.002;
-                        if (waitSec > 0.001) {
-                            int waitMs = static_cast<int>(std::min(waitSec * 800.0, 20.0));
-                            if (waitMs > 0) {
-                                std::this_thread::sleep_for(std::chrono::milliseconds(waitMs));
-                            }
-                        }
-                    }
-                    break;
-                }
-
-                // 高倍速仍以音频为主时钟。视频侧在一个渲染 tick 内持续消费
-                // 已到时的视频帧，但保留最后一个作为本轮渲染候选。否则浅队列
-                // 在 16x 下可能每轮都被“late/drop”规则清空，最终只复用缓存画面。
-                if (!presentSeekFrame && rate >= 2.0) {
-                    if (frame) {
-                        droppedFrames_.fetch_add(1);
-                    }
-                    if (!queueManager_->videoFrameQueue()->consume(videoToken)) continue;
-                    selectedFrame.swap(leasedFrame);
-                    frame = &selectedFrame;
-                    if (!isLiveStream_ && duration_ > 0.0 && std::isfinite(nextPTS)) {
-                        nextPTS = std::max(0.0, std::min(nextPTS, duration_));
-                    }
-                    clockController_->avSync()->updateVideoClock(nextPTS);
-                    lastFrameTime = nextPTS;
-                    ++droppedThisTick;
-                    if (droppedThisTick >= kMaxHighSpeedFrameDropsPerTick) {
-                        break;
-                    }
-                    continue;
-                }
-
-                bool dropFrame = false;
-                if (!presentSeekFrame && rate > 1.0) {
-                    dropFrame = shouldDropFrameForSpeed(leasedFrame.getAVFrame(), rate);
-                }
-
-                if (dropFrame && droppedThisTick < kMaxHighSpeedFrameDropsPerTick) {
-                    if (!queueManager_->videoFrameQueue()->consume(videoToken)) continue;
-                    droppedFrames_.fetch_add(1);
-                    clockController_->avSync()->updateVideoClock(nextPTS);
-                    lastFrameTime = nextPTS;
-                    ++droppedThisTick;
-                    continue;
-                }
-
-                if (frame) {
-                    droppedFrames_.fetch_add(1);
-                }
-                if (!queueManager_->videoFrameQueue()->consume(videoToken)) continue;
-                selectedFrame.swap(leasedFrame);
-                frame = &selectedFrame;
-                break;
-            }
-        }
-        // else: seek状态：不取帧，frame保持为空，后面渲染缓存纹理
-
-        if (frame) {
-            double framePTS = frame->getPTS();
-            if (!isLiveStream_ && duration_ > 0.0 && std::isfinite(framePTS)) {
-                framePTS = std::max(0.0, std::min(framePTS, duration_));
-            }
-
-            // 第一帧到来时，如果分辨率从 demux 阶段的 0x0 变为实际值，resize 窗口
-            AVFrame* avFrameCheck = frame->getAVFrame();
-            if (avFrameCheck && avFrameCheck->width > 0 && avFrameCheck->height > 0 &&
-                (videoWidth_ != avFrameCheck->width || videoHeight_ != avFrameCheck->height)) {
-                videoWidth_ = avFrameCheck->width;
-                videoHeight_ = avFrameCheck->height;
-                auto [cw, ch] = Window::clampToPrimaryMonitor(videoWidth_, videoHeight_);
-                if (cw != videoWidth_ || ch != videoHeight_) {
-                    double s = std::min(static_cast<double>(cw) / videoWidth_,
-                                        static_cast<double>(ch) / videoHeight_);
-                    cw = static_cast<int>(videoWidth_ * s);
-                    ch = static_cast<int>(videoHeight_ * s);
-                }
-                glfwSetWindowSize(window_->getGLFWWindow(), cw, ch);
-                LOG_INFO("Window resized to match video: " + std::to_string(cw) + "x" + std::to_string(ch));
-            }
-
-            // 检查 PTS 有效性，无效时不更新时钟。估算帧 PTS 单调累加，仍可驱动时钟
-            bool validPTS = (std::isfinite(framePTS) &&
-                            framePTS > -1e15 && framePTS < 1e15);
-            // 归一化后的 PTS（包括 discontinuity smoothing / 无 PTS 估算）已经是权威连续
-            // 时间轴。渲染真实帧时始终更新 VClock；是否 estimated 仅用于诊断，不应让
-            // VClock 长期停住后再突然跳跃。
-            if (validPTS) {
-                clockController_->avSync()->updateVideoClock(framePTS);
-                lastFrameTime = framePTS;
-            }
-
-            // 渲染帧
-            renderer_->clear(0.0f, 0.0f, 0.0f, 1.0f);
-            AVFrame* avFrame = frame->getAVFrame();
-            // 完整色彩描述：矩阵、量化范围、传递函数（PQ/HLG）、原色。
-            // 传递函数与原色是 HDR 能否正确的关键：缺了它们，PQ 码值会被当 SDR
-            // 直接截断，高光整片压成纯白——这是旧版本最明显的画质问题。
-            const ColorInfo colorInfo = resolveColorInfo(avFrame, nullptr, avFrame->width);
-
-            // 将完整 AVFrame 交给渲染器。硬件帧的 data[] 是原生 GPU 句柄，
-            // 不能按 CPU plane 解引用；GLRenderer 会按像素格式分派到
-            // D3D11/WGL 或 VideoToolbox/IOSurface 的零 CPU 拷贝路径。
-            if (renderer_->renderFrame(avFrame, colorInfo)) {
-                // 只有画面真正提交后才推进最后渲染 PTS，避免互操作异常时
-                // 进度条继续前进而画面停在旧帧。
-                lastRenderedPTS_.store(framePTS);
-                if (presentSeekFrame && seekFirstFrameStartNs_.compare_exchange_strong(seekStarted, 0)) {
-                    return seekStarted;
-                }
-                return 0;
-            }
-        } else {
-            // 队列为空或正在 seek：复用 GPU 纹理中的帧数据，避免重复上传
-            renderer_->clear(0.0f, 0.0f, 0.0f, 1.0f);
-            if (renderer_->hasValidTexture()) {
-                renderer_->renderCachedFrame();
-            }
-            // 队列短空时只复用最后纹理，不再把 VClock 强制写成 AClock。旧做法会让
-            // VClock 先前跳，真实视频恢复后又被较旧 PTS 覆盖，日志中出现 30→27、41→35
-            // 的倒退，并触发后续集中追帧。渲染到真实帧时再更新视频时钟。
-        }
-    } else {
-        // 暂停或其他非播放状态：复用 GPU 纹理中的帧数据
-        renderer_->clear(0.0f, 0.0f, 0.0f, 1.0f);
-        if (renderer_->hasValidTexture()) {
-            renderer_->renderCachedFrame();
-        }
+        finishTick();
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
     }
-    return -1;
+    close();
+    return frames == 5;
+}
+#endif
+
+bool Player::tick() {
+    // 命令泵：串行执行本帧投递的所有命令
+    // 在 renderCallback_()（UI）之前执行，本帧 UI 投递的命令在下一帧开头落地，
+    // 延迟最多一帧（~16ms）用户无感，换来「命令执行绝不与 UI 回调交错」的强保证。
+    pumpCommands();
+    // 命令可能在新管线安装失败后释放渲染器，不再进入本帧渲染。
+    if (shouldQuit_.load()) return false;
+    // 安装期间设备归事务所有；Worker 不再直接 resume 平台设备。
+    if (!pausedForQualityInstall_ && isPlaying() && session_.audioOutput_ &&
+        !audioPausedForSeek_.load(std::memory_order_acquire)) {
+        const bool needsActivation = !session_.audioOutput_->isPlaying() || audioResumePending_.exchange(false);
+        if (needsActivation && !activateAudioOutput()) return false;
+    }
+
+    // 解码完成后，等帧队列消费完再退出（处理字幕流比视频流短等情况）。
+    // 按已启用的流组合判断：不存在的流视为已完成；存在的流需 decode 线程
+    // 已 drain（*DrainedEof_，EOF 后停泊但仍存活）且对应帧队列消费干净（numReadable==0）。
+    // 暂停在 EOF（队列仍有帧、render 停止消费）时 numReadable!=0，不会误判结束，
+    // 用户此时仍可 seek 唤醒停泊的三线程。
+    bool videoDone = !hasVideoStream_ ||
+        (videoDrainedEof_.load() &&
+         (!session_.queueManager_->videoFrameQueue() || session_.queueManager_->videoFrameQueue()->numReadable() == 0));
+    bool audioDone = !hasAudioStream_;
+    if (hasAudioStream_) {
+        // 与填充/提交同锁：队列清空不等于设备已经播完，ALSA 还可能持有未提交尾部。
+        std::lock_guard<std::mutex> lock(audioCallbackMutex_);
+        audioDone = isAudioPlaybackDrainedLocked();
+    }
+    // 图片模式无 worker 线程，demuxFinished_ 永远不会置位，不能走此退出路径
+    if (!isImageMode_ && demuxFinished_.load() && videoDone && audioDone &&
+        !seekState_.pending()) {
+#ifdef FLUX_SEEK_PROBE
+        Probe::eof.store(true);
+#endif
+        // 定位把队列清空后 demux 可能已经读过 EOF：此时“两路都空”不代表播放结束，
+        // 必须等新位置的帧到达。否则越界拖到末尾再拖回中间会被当成自然 EOF 退出。
+        shouldQuit_.store(true);
+        return false;
+    }
+    return true;
+}
+
+void Player::finishTick() {
+    // 有限时长媒体达到结尾时主动结束。高倍速下 demux/decode 可能追不上
+    // 合成推进后的音频主时钟，不能只等 EOF 包到达，否则 UI 时间会越过总时长。
+    const bool atDuration = !isLiveStream_ && duration_ > 0.0 &&
+        getCurrentTime() >= duration_ - 0.001;
+    // 参数顺序：pendingSeek, atDuration。
+    if (SeekCoordinator::shouldStopAtEof(seekState_.pending(), atDuration)) {
+#ifdef FLUX_SEEK_PROBE
+        Probe::eof.store(true);
+#endif
+        LOG_INFO("Reached media duration, stopping playback");
+        shouldQuit_.store(true);
+        return;
+    }
 }
 
 /**
@@ -1154,8 +898,8 @@ void Player::updatePlaybackStats(double currentTime, double& lastPrint, size_t& 
         return;
     }
 
-    size_t videoQueueSize = queueManager_->videoFrameQueue() ? queueManager_->videoFrameQueue()->size() : 0;
-    size_t audioQueueSize = queueManager_->audioFrameQueue() ? queueManager_->audioFrameQueue()->size() : 0;
+    size_t videoQueueSize = session_.queueManager_->videoFrameQueue() ? session_.queueManager_->videoFrameQueue()->size() : 0;
+    size_t audioQueueSize = session_.queueManager_->audioFrameQueue() ? session_.queueManager_->audioFrameQueue()->size() : 0;
 
     // 计算实时码率（Mbps）
     size_t currentBytes = totalBytesRead_.load();
@@ -1170,8 +914,8 @@ void Player::updatePlaybackStats(double currentTime, double& lastPrint, size_t& 
 
     int underruns = audioUnderrunCount_.load();
     LOG_INFO("Status - FPS: " + std::to_string(static_cast<int>(currentFPS_.load())) +
-            " | VClock: " + std::to_string(clockController_->avSync()->getVideoClock()) + "s" +
-            " | AClock: " + std::to_string(clockController_->avSync()->getAudioClock()) + "s" +
+            " | VClock: " + std::to_string(session_.clockController_->avSync()->getVideoClock()) + "s" +
+            " | AClock: " + std::to_string(session_.clockController_->avSync()->getAudioClock()) + "s" +
             " | Dropped: " + std::to_string(droppedFrames_.load()) +
             " | VQueue: " + std::to_string(videoQueueSize) +
             " | AQueue: " + std::to_string(audioQueueSize) +
@@ -1187,9 +931,9 @@ void Player::updatePlaybackStats(double currentTime, double& lastPrint, size_t& 
  */
 bool Player::handleLoopRestart() {
     // 新画质安装失败时不允许循环重播已被释放的输入。
-    if (getState() == PlayerState::ERRORED || !demuxer_ || !renderer_) return false;
+    if (getState() == PlayerState::ERRORED || !session_.demuxer_ || !host_->ready()) return false;
     // 检查是否需要循环播放
-    if (loopPlayback_.load() && duration_ > 0.0 && !isLiveStream_ && !userStopped_.load() && !window_->shouldClose()) {
+    if (loopPlayback_.load() && duration_ > 0.0 && !isLiveStream_ && !userStopped_.load()) {
         LOG_INFO("Loop playback enabled, restarting...");
 
         // 自然 EOF 后 decode 线程不再退出而是停泊在 get()，仅 shouldQuit_ 无法唤醒。
@@ -1199,20 +943,20 @@ bool Player::handleLoopRestart() {
         // seek demuxer 到开头。线程均已 join，此处由主线程独占访问 demuxer/解码器，安全。
         // 旧 I/O 已退出后才解除停止状态，避免新一轮 Seek 被旧会话取消。
         shouldQuit_.store(false);
-        if (!demuxer_->seek(0)) {
+        if (!session_.demuxer_->seek(0)) {
             shouldQuit_.store(true);
             setState(PlayerState::ERRORED);
             triggerError("Loop restart: failed to seek input");
             return false;
         }
-        if (videoDecoder_) videoDecoder_->flush();
-        if (audioDecoder_) audioDecoder_->flush();
+        if (session_.videoDecoder_) session_.videoDecoder_->flush();
+        if (session_.audioDecoder_) session_.audioDecoder_->flush();
         // 字幕同步重置
-        if (subtitleDecoder_) subtitleDecoder_->flush();
-        if (subtitleManager_) subtitleManager_->clear();
+        if (session_.subtitleDecoder_) session_.subtitleDecoder_->flush();
+        if (session_.subtitleManager_) session_.subtitleManager_->clear();
 
         // 重置同步时钟
-        clockController_->avSync()->seekTo(0.0);
+        session_.clockController_->avSync()->seekTo(0.0);
         lastRenderedPTS_.store(0.0);
         currentAudioFramePTS_.store(0.0);
         samplesPlayedInFrame_.store(0);
@@ -1229,14 +973,8 @@ bool Player::handleLoopRestart() {
 void Player::quit() {
     LOG_INFO("Quit requested");
     cancelQualityCandidate(false);
+    userStopped_.store(true);
     shouldQuit_.store(true);
-
-    // 仅在 Player 拥有窗口时才让窗口 shouldClose=true（CLI 模式行为不变）。
-    // 共享 UiContext 模式下，窗口归 main 持有，关闭它会让整个程序退出，
-    // 而 Player::run 已经通过 shouldQuit_ 自行退出循环。
-    if (window_ && ownedWindow_) {
-        glfwSetWindowShouldClose(window_->getGLFWWindow(), true);
-    }
 }
 
 double Player::getCurrentTime() const {
@@ -1249,21 +987,19 @@ double Player::getCurrentTime() const {
 
     // seek 对齐期间禁止旧/尚未提交的 AClock 接管 UI。视频已对齐时显示实际渲染 PTS；
     // 视频尚未对齐时固定在用户目标，直到音视频两路均 ready 才恢复音频主时钟。
-    const bool demuxReady = seekDemuxReady_.load(std::memory_order_acquire);
-    const bool videoAligned = seekVideoAligned_.load(std::memory_order_acquire);
-    const bool audioAligned = seekAudioAligned_.load(std::memory_order_acquire) ||
-        (clockController_ && clockController_->avSync()->getClockType() == ClockType::EXTERNAL_CLOCK);
-    if (!demuxReady || !videoAligned || !audioAligned) {
-        const double uiPTS = videoAligned ? lastRenderedPTS_.load()
-                                          : seekUiTargetPTS_.load(std::memory_order_relaxed);
+    const auto request = seekState_.snapshot([](SeekState::Snapshot&){});
+    const bool audioAligned = request.audioReady ||
+        (session_.clockController_ && session_.clockController_->avSync()->getClockType() == ClockType::EXTERNAL_CLOCK);
+    if (!request.demuxReady || !request.videoReady || !audioAligned) {
+        const double uiPTS = request.videoReady ? lastRenderedPTS_.load() : request.uiTarget;
         return clampToDuration(uiPTS);
     }
     if (audioPausedForSeek_.load(std::memory_order_acquire)) {
         return clampToDuration(lastRenderedPTS_.load());
     }
-    if (audioOutput_ && clockController_ &&
-        clockController_->avSync()->getClockType() == ClockType::AUDIO_CLOCK) {
-        const double audioPTS = clampToDuration(clockController_->avSync()->getAudioClock());
+    if (session_.audioOutput_ && session_.clockController_ &&
+        session_.clockController_->avSync()->getClockType() == ClockType::AUDIO_CLOCK) {
+        const double audioPTS = clampToDuration(session_.clockController_->avSync()->getAudioClock());
         const double videoPTS = clampToDuration(lastRenderedPTS_.load());
         // 最后一道安全网：VOD 后退 seek 若平台音频设备仍短暂报告 seek 前时钟，不能让 UI
         // 跨数秒跳回旧位置。正常播放 A/V 差应远小于 1s，超过阈值时以实际画面为准。
@@ -1277,12 +1013,12 @@ double Player::getCurrentTime() const {
     }
     // 无音频实时流降级到外部时钟（墙钟推进），否则进度条会一直停在 0。
     // 不能直接用 lastRenderedPTS_：视频帧 PTS 抖动 + 主循环偶尔卡顿会让其非匀速增长。
-    if (isLiveStream_ && clockController_) {
-        return clockController_->avSync()->getExternalClock();
+    if (isLiveStream_ && session_.clockController_) {
+        return session_.clockController_->avSync()->getExternalClock();
     }
     // 无音频的高倍速视频只能退回外部主时钟，否则播放时间会被渲染帧率限制。
-    if (playbackRate_.load() >= 2.0 && clockController_) {
-        return clampToDuration(clockController_->avSync()->getMasterClock());
+    if (playbackRate_.load() >= 2.0 && session_.clockController_) {
+        return clampToDuration(session_.clockController_->avSync()->getMasterClock());
     }
     // 返回最后实际渲染的帧的 PTS，而不是 AVSync 的时钟。
     // seek 时 lastRenderedPTS_ 已被 seek() 立即设为目标值，且精确跳转期渲染冻结不会改写它，
@@ -1300,7 +1036,7 @@ void Player::snapshotMediaInfo(AVFormatContext* fmt) {
 }
 
 AVFormatContext* Player::getFormatContext() const {
-    return demuxer_ ? demuxer_->getFormatContext() : nullptr;
+    return session_.demuxer_ ? session_.demuxer_->getFormatContext() : nullptr;
 }
 
 PlayerStats Player::getStats() const {
@@ -1312,57 +1048,13 @@ PlayerStats Player::getStats() const {
     stats.bitrate = currentBitrate_.load();
 
     // 获取队列大小
-    stats.videoQueueSize = queueManager_->videoFrameQueue() ? queueManager_->videoFrameQueue()->size() : 0;
-    stats.audioQueueSize = queueManager_->audioFrameQueue() ? queueManager_->audioFrameQueue()->size() : 0;
+    stats.videoQueueSize = session_.queueManager_->videoFrameQueue() ? session_.queueManager_->videoFrameQueue()->size() : 0;
+    stats.audioQueueSize = session_.queueManager_->audioFrameQueue() ? session_.queueManager_->audioFrameQueue()->size() : 0;
 
     stats.state = stateManager_->current();
 
-    if (renderer_) {
-        // 统计面板展示的是渲染器当前实际画面来源，而不是仅依据配置项推断。
-        // 这样硬件互操作已初始化、但当前帧因格式变化走了软件路径时，
-        // “Hardware/Zero-copy” 会立即变为未启用，避免给排障造成误导。
-        stats.hardwareInteropReady = renderer_->isHardwareInteropReady();
-        stats.hardwareFrameActive = renderer_->isHardwareFrameActive();
-        stats.zeroCopyActive =
-            stats.hardwareInteropReady && stats.hardwareFrameActive;
-        stats.hardwareBackend = renderer_->hardwareBackendName();
-        stats.hardwareDevice = renderer_->hardwareDeviceName();
-        stats.zeroCopyMode = renderer_->zeroCopyModeName();
-    }
+    host_->populateStats(stats);
     return stats;
-}
-
-void Player::setBrightness(float brightness) {
-    const float clamped = std::clamp(brightness, 0.25f, 2.0f);
-    brightness_.store(clamped, std::memory_order_relaxed);
-    // Controller 与 OpenGL 渲染都在主线程；这里不跨线程调用 GL，只更新 renderer 缓存。
-    if (renderer_) renderer_->setBrightness(clamped);
-}
-
-void Player::applyPictureSettings() {
-    const auto settings = Config::getInstance().get();
-    PictureSettings picture;
-    parsePicturePreset(settings.picturePreset.c_str(), picture.preset);
-    parseViewportMode(settings.aspectMode.c_str(), picture.aspectMode);
-    parseScalerKind(settings.pictureScaler.c_str(), picture.scaler);
-    picture.lockAspectOnResize = settings.lockAspectOnResize;
-    picture.hdrToneMap = settings.hdrToneMap;
-    picture.targetPeakNits = static_cast<float>(settings.targetPeakNits);
-    picture.colorTemperature = static_cast<float>(settings.colorTemperature);
-    picture.gamma = static_cast<float>(settings.pictureGamma);
-    picture.saturation = static_cast<float>(settings.pictureSaturation);
-    picture.dither = static_cast<float>(settings.pictureDither);
-    if (renderer_) renderer_->setPictureSettings(picture);
-
-    // 窗口比例锁定与渲染无关，但同样来自这一份配置：视频尺寸未知时先取消约束，
-    // 否则会拿 0/0 去约束窗口。
-    if (window_) {
-        if (picture.lockAspectOnResize && !audioOnly_ && videoWidth_ > 0 && videoHeight_ > 0) {
-            window_->setAspectConstraint(videoWidth_, videoHeight_);
-        } else {
-            window_->clearAspectConstraint();
-        }
-    }
 }
 
 void Player::setVolume(float volume) {
@@ -1370,16 +1062,16 @@ void Player::setVolume(float volume) {
     volume_.store(std::clamp(volume, 0.0f, 1.0f));
     Config::getInstance().set(&Config::Settings::volume, volume_.load());
     Config::getInstance().save();
-    if (audioOutput_) {
-        audioOutput_->setVolume(muted_.load() ? 0.0f : volume_.load());
+    if (session_.audioOutput_) {
+        session_.audioOutput_->setVolume(muted_.load() ? 0.0f : volume_.load());
     }
     LOG_INFO("Volume set to: " + std::to_string(volume_.load()));
 }
 
 void Player::setMute(bool mute) {
     muted_.store(mute);
-    if (audioOutput_) {
-        audioOutput_->setVolume(mute ? 0.0f : volume_.load());
+    if (session_.audioOutput_) {
+        session_.audioOutput_->setVolume(mute ? 0.0f : volume_.load());
     }
     LOG_INFO(mute ? "Muted" : "Unmuted");
 }
@@ -1395,6 +1087,7 @@ void Player::setPlaybackSpeed(double speed) {
 }
 
 void Player::startWorkerThreads() {
+    rebaseLiveVideo_ = false;
     firstFrameSerial_.store(-1);
     firstFrameSignaled_.store(false);
     failedDashSeekSerial_.store(-1);
@@ -1407,57 +1100,80 @@ void Player::startWorkerThreads() {
     audioDrainedEof_.store(!hasAudioStream_);
 
     // 启动 packet / frame 队列（QueueManager 聚合）
-    queueManager_->startAll();
+    session_.queueManager_->startAll();
 
     const auto settings = Config::getInstance().get();
     if (settings.aiSubtitlesEnabled && hasAudioStream_) {
-        realtimeSubtitles_ = std::make_unique<RealtimeSubtitles>(
+        session_.realtimeSubtitles_ = std::make_unique<RealtimeSubtitles>(
             settings.aiSubtitleModel.empty() ? Config::getResourcePath("models/whisper/ggml-small-q3_k.bin") : settings.aiSubtitleModel,
             settings.aiSubtitleLanguage, settings.aiSubtitleGpu, settings.aiSubtitleHints);
-        realtimeSubtitles_->reset(queueManager_->audioPacketQueue()->serial());
+        session_.realtimeSubtitles_->reset(session_.queueManager_->audioPacketQueue()->serial());
     }
 
+    PipelinePorts pipeline{
+        audioCallbackMutex_, session_.clockController_, currentAudioFramePTS_,
+        inputReadFailure_, isLiveStream_, liveAudioLatency_,
+        liveVideoLatency_, prebuffering_, session_.queueManager_,
+        samplesPlayedInFrame_, seekFirstFrameStartNs_, seekState_,
+        shouldQuit_
+    };
+    DemuxPorts demux{
+        audioDeviceFlushReady_, session_.dashMerger_, dashSeekGeneration_,
+        decodingFinished_, demuxFinished_, session_.demuxer_,
+        failedDashSeekSerial_, lastExtractedInfo_, lastRenderedPTS_,
+        liveReopenCctvProtection_, liveReopenCookies_, liveReopenDuration_,
+        liveReopenHeaders_, liveReopenPath_, pendingAudioOffset_,
+        session_.recordingService_, sawFirstKeyframe_, session_.subtitleDecoder_,
+        session_.subtitleManager_, totalBytesRead_
+    };
+    DecodePorts decode{
+        allowAudioClockRebase_, audioCatchupTargetPTS_, session_.audioDecoder_,
+        audioSampleRate_, droppedFrames_, firstFrameSerial_,
+        firstFrameSignaled_, hasVideoStream_, lastEnqueuedVideoPTS_,
+        session_.ptsNormalizer_, session_.realtimeSubtitles_, session_.videoDecoder_,
+        videoFrameInterval_
+    };
     // 创建并启动 Worker 对象
-    demuxWorker_ = std::make_unique<DemuxWorker>(this);
-    demuxWorker_->start();
+    session_.demuxWorker_ = std::make_unique<DemuxWorker>(pipeline, demux, static_cast<DemuxProgress&>(*this));
+    session_.demuxWorker_->start();
 
-    if (hasVideoStream_ && queueManager_->videoPacketQueue()) {
-        videoDecodeWorker_ = std::make_unique<DecodeWorker>(this, StreamKind::Video);
-        videoDecodeWorker_->start();
+    if (hasVideoStream_ && session_.queueManager_->videoPacketQueue()) {
+        session_.videoDecodeWorker_ = std::make_unique<DecodeWorker>(pipeline, decode, static_cast<DecodeProgress&>(*this), StreamKind::Video);
+        session_.videoDecodeWorker_->start();
     }
-    if (hasAudioStream_ && queueManager_->audioPacketQueue()) {
-        audioDecodeWorker_ = std::make_unique<DecodeWorker>(this, StreamKind::Audio);
-        audioDecodeWorker_->start();
+    if (hasAudioStream_ && session_.queueManager_->audioPacketQueue()) {
+        session_.audioDecodeWorker_ = std::make_unique<DecodeWorker>(pipeline, decode, static_cast<DecodeProgress&>(*this), StreamKind::Audio);
+        session_.audioDecodeWorker_->start();
     }
 }
 
 void Player::joinWorkerThreads(bool abortQueues) {
     const auto joinStart = std::chrono::steady_clock::now();
-    const bool hadWorkers = demuxWorker_ || videoDecodeWorker_ || audioDecodeWorker_;
+    const bool hadWorkers = session_.demuxWorker_ || session_.videoDecodeWorker_ || session_.audioDecodeWorker_;
     // 中断回调读取 Player 的稳定原子成员，不跨线程访问可能由 demux 替换的输入。
     shouldQuit_.store(true, std::memory_order_release);
-    if (realtimeSubtitles_) realtimeSubtitles_->requestStop();
+    if (session_.realtimeSubtitles_) session_.realtimeSubtitles_->requestStop();
     // demux 可能正阻塞在 DASH 两路 HTTP open/read；先改变 generation，FFmpeg 的
     // interrupt_callback 才能在队列 abort 之后及时退出，避免 stop/join 再等待 15 秒。
     // 已安装的候选 merger 不借用旧 shouldQuit_，由拥有者显式中断。
     {
         std::lock_guard<std::mutex> callbackLock(audioCallbackMutex_);
-        if (dashMerger_) dashMerger_->requestStop();
+        if (session_.dashMerger_) session_.dashMerger_->requestStop();
     }
-    if (demuxWorker_) demuxWorker_->cancelPendingDashIo();
+    if (session_.demuxWorker_) session_.demuxWorker_->cancelPendingDashIo();
     if (abortQueues) {
         // 唤醒 packet get 与 frame 提交等待（QueueManager 聚合）。
-        queueManager_->abortAll();
+        session_.queueManager_->abortAll();
     }
 
     // join 顺序：先停生产（demux），再停消费（decode）
-    if (demuxWorker_) demuxWorker_->join();
-    if (videoDecodeWorker_) videoDecodeWorker_->join();
-    if (audioDecodeWorker_) audioDecodeWorker_->join();
-    demuxWorker_.reset();
-    videoDecodeWorker_.reset();
-    audioDecodeWorker_.reset();
-    realtimeSubtitles_.reset();
+    if (session_.demuxWorker_) session_.demuxWorker_->join();
+    if (session_.videoDecodeWorker_) session_.videoDecodeWorker_->join();
+    if (session_.audioDecodeWorker_) session_.audioDecodeWorker_->join();
+    session_.demuxWorker_.reset();
+    session_.videoDecodeWorker_.reset();
+    session_.audioDecodeWorker_.reset();
+    session_.realtimeSubtitles_.reset();
     if (hadWorkers) {
         LOG_INFO("Worker cancellation/join elapsed=" + std::to_string(
             std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -1465,7 +1181,7 @@ void Player::joinWorkerThreads(bool abortQueues) {
     }
 
     // 清空所有队列（QueueManager 聚合）
-    queueManager_->flushAll();
+    session_.queueManager_->flushAll();
     pendingAudioOffset_.store(0);
 }
 
@@ -1475,8 +1191,8 @@ void Player::shutdownWorkersAfterRun() {
     // 退出，再 abort/flush 队列；否则回收 worker 的同时音频回调仍会访问空队列，不但会
     // 连续打印 underrun，还会让退出阶段存在不必要的并发访问。stop() 是幂等的，随后
     // close()->cleanup() 再次调用不会重复关闭设备。
-    if (audioOutput_) {
-        audioOutput_->stop();
+    if (session_.audioOutput_) {
+        session_.audioOutput_->stop();
     }
 
     // 自然 EOF 时 decode/demux 线程会停泊等待 seek；窗口关闭和 ESC 退出时也可能有线程
@@ -1500,13 +1216,13 @@ bool Player::isPlaying() const {
 
 std::pair<std::string, std::string> Player::getSubtitleParts(std::string* correction) {
     if (correction) correction->clear();
-    if (realtimeSubtitles_) {
-        auto value = realtimeSubtitles_->parts(getCurrentTime(), queueManager_->audioPacketQueue()->serial(), correction);
+    if (session_.realtimeSubtitles_) {
+        auto value = session_.realtimeSubtitles_->parts(getCurrentTime(), session_.queueManager_->audioPacketQueue()->serial(), correction);
         if (!value.first.empty() || !value.second.empty()) return value;
-        const auto status = realtimeSubtitles_->status();
+        const auto status = session_.realtimeSubtitles_->status();
         return {status == "AI: listening..." ? std::string{} : status, {}};
     }
-    return {subtitleManager_ ? subtitleManager_->getCurrentText(getCurrentTime()) : std::string{}, {}};
+    return {session_.subtitleManager_ ? session_.subtitleManager_->getCurrentText(getCurrentTime()) : std::string{}, {}};
 }
 std::string Player::getSubtitleText() {
     const auto value = getSubtitleParts();
@@ -1514,7 +1230,7 @@ std::string Player::getSubtitleText() {
 }
 
 std::string Player::getRealtimeSubtitleStatus() const {
-    return realtimeSubtitles_ ? realtimeSubtitles_->status() : "";
+    return session_.realtimeSubtitles_ ? session_.realtimeSubtitles_->status() : "";
 }
 
 bool Player::isPaused() const {
@@ -1540,41 +1256,35 @@ void Player::cleanup() {
     preparedOpenMerger_.reset();
     preparedOpenPath_.clear();
 
-    // 录制由 demux 退出路径封口；join 后再兜底处理未启动 Worker 的情况。
+    // demux 退出时停止接收，join 后等待写入线程排空和封口。
 
     // close() 也可能在 run() 之外调用。先停止音频回调线程，再回收其所消费的帧队列，
     // 保证 cleanup 的独立调用路径与 run() 正常退出路径拥有相同的线程关闭顺序。
-    if (audioOutput_) {
-        audioOutput_->stop();
-        audioOutput_.reset();
+    if (session_.audioOutput_) {
+        session_.audioOutput_->stop();
+        session_.audioOutput_.reset();
     }
 
     // abort 队列唤醒阻塞线程，join demux + video/audio decode 三线程并清空队列
     joinWorkerThreads(/*abortQueues=*/true);
-    if (recordingService_) recordingService_->finishForStreamReplacement();
+    if (session_.recordingService_) {
+        session_.recordingService_->joinWriters();
+        logRecordingWriteLatencyIfEnabled();
+    }
 
     // GLRenderer 的硬件互操作对象必须在创建它的 OpenGL 上下文仍然有效且当前时
     // 注销 WGL/CGL 资源。共享窗口模式中 Controller/其他页面可能切换过上下文，
     // 因此清理前显式恢复 Player 所使用的 GLFW 上下文，避免显卡驱动收到跨上下文
     // 的纹理、renderbuffer 或 fence 句柄。
-    if (renderer_ && window_ && window_->getGLFWWindow()) {
-        glfwMakeContextCurrent(window_->getGLFWWindow());
-    }
-
-    // 清理组件；回调捕获 Player，借用窗口继续存活时也必须解除。
-    if (window_) window_->setKeyCallback({});
-    renderer_.reset();
-    // 借用窗口从不进入 owning pointer，无需 release 补救。
-    window_ = nullptr;
-    ownedWindow_.reset();
-    audioDecoder_.reset();
-    videoDecoder_.reset();
+    host_->releaseWindow();
+    session_.audioDecoder_.reset();
+    session_.videoDecoder_.reset();
     // packet 队列在解码器之后释放（解码器线程已 join，无人再访问）
-    queueManager_->resetPackets();
-    // 字幕模块必须在 demuxer_ 之前释放（SubtitleDecoder 不直接依赖 demuxer，
-    // 但 subtitleManager_ 的 Entry 被 Controller 引用，顺序释放保险起见）
-    subtitleDecoder_.reset();
-    subtitleManager_.reset();
+    session_.queueManager_->resetPackets();
+    // 字幕模块必须在 session_.demuxer_ 之前释放（SubtitleDecoder 不直接依赖 demuxer，
+    // 但 session_.subtitleManager_ 的 Entry 被 Controller 引用，顺序释放保险起见）
+    session_.subtitleDecoder_.reset();
+    session_.subtitleManager_.reset();
     frameInterpolator_.reset();
 
     // 释放音频变速重采样器
@@ -1582,14 +1292,14 @@ void Player::cleanup() {
         swr_free(reinterpret_cast<SwrContext**>(&speedSwrContext_));
         speedSwrContext_ = nullptr;
     }
-    demuxer_.reset();
+    session_.demuxer_.reset();
     // merger 的中断回调借用 Player 原子状态，必须在成员开始析构前 join。
-    dashMerger_.reset();
+    session_.dashMerger_.reset();
 
-    // 清空帧队列（audioOutput_ 已停止，时钟 seek 状态归零，clockController_ 保留供复用）
-    if (queueManager_->videoFrameQueue()) queueManager_->videoFrameQueue()->flush();
-    if (queueManager_->audioFrameQueue()) queueManager_->audioFrameQueue()->flush();
-    if (clockController_) clockController_->resetSeekState();
+    // 清空帧队列（session_.audioOutput_ 已停止，时钟 seek 状态归零，session_.clockController_ 保留供复用）
+    if (session_.queueManager_->videoFrameQueue()) session_.queueManager_->videoFrameQueue()->flush();
+    if (session_.queueManager_->audioFrameQueue()) session_.queueManager_->audioFrameQueue()->flush();
+    if (session_.clockController_) session_.clockController_->resetSeekState();
 
     // 关闭使未执行的画质请求失效，递增身份但不回退序号。
     ++qualitySwitch_.requestId;
@@ -1612,6 +1322,10 @@ void Player::cleanup() {
     droppedFrames_.store(0);
     currentFPS_.store(0.0);
     isImageMode_ = false;
+    isLiveStream_ = false;
+    prebuffering_.store(false);
+    firstFrameSerial_.store(-1);
+    firstFrameSignaled_.store(false);
 
     // 重置音频相关统计
     audioUnderrunCount_.store(0);
@@ -1623,299 +1337,87 @@ void Player::cleanup() {
     audioBufferDelay_ = 0.0;
 }
 
-bool Player::initWindowAndRenderer() {
-    LOG_INFO("Initializing window and renderer");
 
-    // 纯音频模式：使用固定窗口尺寸展示封面
-    if (audioOnly_) {
-        videoWidth_ = 480;
-        videoHeight_ = 480;
-    }
-
-    // 实时流在 demux 阶段分辨率未知（0x0），用默认值先建窗口，收到第一帧后 resize
-    if (videoWidth_ <= 0 || videoHeight_ <= 0) {
-        videoWidth_ = 1280;
-        videoHeight_ = 720;
-    }
-
-    // 将视频原始分辨率限制在屏幕 80% 以内，保持宽高比
-    auto [clampedW, clampedH] = Window::clampToPrimaryMonitor(videoWidth_, videoHeight_);
-    if (clampedW != videoWidth_ || clampedH != videoHeight_) {
-        // 按比例缩放，取较小的缩放因子
-        double scale = std::min(static_cast<double>(clampedW) / videoWidth_,
-                                static_cast<double>(clampedH) / videoHeight_);
-        clampedW = static_cast<int>(videoWidth_ * scale);
-        clampedH = static_cast<int>(videoHeight_ * scale);
-        LOG_INFO("Window size clamped to screen: " + std::to_string(clampedW) + "x" + std::to_string(clampedH));
-    }
-
-    // 创建窗口（外部窗口模式下跳过创建，但需要 resize 适配内容尺寸）
-    if (!window_) {
-        ownedWindow_ = std::make_unique<Window>(clampedW, clampedH,
-                                               "FluxPlayer - " + filePath_);
-        window_ = ownedWindow_.get();
-        if (!window_->init()) {
-            LOG_ERROR("Failed to initialize window");
-            return false;
-        }
-    } else {
-        // 共享窗口：调整尺寸以匹配视频/图片原始分辨率（保持宽高比，限制在屏幕80%以内）
-        glfwSetWindowSize(window_->getGLFWWindow(), clampedW, clampedH);
-    }
-
-    // 设置键盘回调
-    window_->setKeyCallback([this](int key, int action) {
-        if (action == GLFW_PRESS) {
-            switch (key) {
-                case GLFW_KEY_ESCAPE:
-                    quit();
-                    break;
-                case GLFW_KEY_F:
-                    window_->setFullscreen(!window_->isFullscreen());
-                    break;
-                case GLFW_KEY_SPACE:
-                    if (isPlaying()) {
-                        pause();
-                    } else if (isPaused()) {
-                        resume();
-                    }
-                    break;
-                case GLFW_KEY_LEFT:
-                    {
-                        double currentTime = getCurrentTime();
-                        double targetTime = std::max(0.0, currentTime - 16.0);
-                        LOG_INFO("LEFT key: current=" + std::to_string(currentTime) +
-                                ", target=" + std::to_string(targetTime));
-                        seek(targetTime);
-                    }
-                    break;
-                case GLFW_KEY_RIGHT:
-                    {
-                        double currentTime = getCurrentTime();
-                        double targetTime = std::min(duration_, currentTime + 16.0);
-                        LOG_INFO("RIGHT key: current=" + std::to_string(currentTime) +
-                                ", target=" + std::to_string(targetTime) +
-                                ", duration=" + std::to_string(duration_));
-                        seek(targetTime);
-                    }
-                    break;
-                case GLFW_KEY_I:
-                    if (controller_) {
-                        controller_->toggleMediaInfo();
-                        LOG_INFO("Toggle media info panel");
-                    }
-                    break;
-                case GLFW_KEY_S:
-                    if (controller_) {
-                        controller_->toggleStats();
-                        LOG_INFO("Toggle statistics panel");
-                    }
-                    break;
-                case GLFW_KEY_H:
-                    if (controller_) {
-                        controller_->toggleVisible();
-                        LOG_INFO("Toggle UI visibility");
-                    }
-                    break;
-                case GLFW_KEY_P:
-                    {
-                        // 从视频队列的 keep-last 槽获取最后渲染帧的独立引用（不阻塞渲染线程，
-                        // 也不被并发 flush 影响）。leased 持有引用，saveFrame 期间数据有效。
-                        Frame leased;
-                        if (queueManager_->videoFrameQueue() && queueManager_->videoFrameQueue()->peekLastRef(leased)) {
-                            // 仅在动画未激活时触发新动画（避免连续截图时动画被打断）
-                            // 但截图文件和音效始终执行
-                            // 闪光动画是可选反馈（Config.screenshotFlash）。关闭时直接跳过，
-                            // 文件与音效/Toast 不受影响。
-                            const auto cfg = Config::getInstance().get();
-                            const bool flashEnabled = cfg.screenshotFlash;
-                            bool shouldTriggerAnimation = flashEnabled &&
-                                (!screenshotEffect_ || !screenshotEffect_->isActive());
-                            if (shouldTriggerAnimation && screenshotEffect_) {
-                                screenshotEffect_->trigger();
-                            }
-
-                            std::string savedPath;
-
-                            // 根据格式分发：yuv/nv12 走原始 YUV 写出（无编码），png/jpg 走编码
-                            if (cfg.screenshotFormat == "yuv" || cfg.screenshotFormat == "nv12") {
-                                savedPath = Screenshot::saveFrameYUV(&leased, cfg.screenshotDir, cfg.screenshotFormat);
-                            } else {
-                                savedPath = Screenshot::saveFrame(&leased, cfg.screenshotDir, cfg.screenshotFormat);
-                            }
-
-                            // 显示 Toast 反馈
-                            if (toastManager_ && cfg.screenshotToast) {
-                                ToastMessage msg;
-                                if (!savedPath.empty()) {
-                                    // 成功
-                                    msg.type = ToastType::Success;
-                                    msg.title = "Screenshot saved";
-
-                                    // 截断长路径
-                                    if (savedPath.length() > 50) {
-                                        size_t lastSlash = savedPath.find_last_of("/\\");
-                                        if (lastSlash != std::string::npos) {
-                                            std::string filename = savedPath.substr(lastSlash + 1);
-                                            msg.content = ".../" + filename;
-                                        } else {
-                                            msg.content = savedPath.substr(0, 47) + "...";
-                                        }
-                                    } else {
-                                        msg.content = savedPath;
-                                    }
-
-                                    // 添加文件大小和分辨率信息
-                                    try {
-                                        auto fileSize = std::filesystem::file_size(savedPath);
-                                        std::string sizeStr;
-                                        if (fileSize < 1024) {
-                                            sizeStr = std::to_string(fileSize) + " B";
-                                        } else if (fileSize < 1024 * 1024) {
-                                            sizeStr = std::to_string(fileSize / 1024) + " KB";
-                                        } else {
-                                            sizeStr = std::to_string(fileSize / (1024 * 1024)) + " MB";
-                                        }
-
-                                        const AVFrame* avFrame = leased.getAVFrame();
-                                        if (avFrame) {
-                                            msg.detail = std::to_string(avFrame->width) + "x" +
-                                                        std::to_string(avFrame->height) + " • " + sizeStr;
-                                        } else {
-                                            msg.detail = sizeStr;
-                                        }
-                                    } catch (...) {
-                                        // 文件大小获取失败，忽略
-                                    }
-
-                                    msg.duration = 3.0f;
-                                } else {
-                                    // 失败
-                                    msg.type = ToastType::Error;
-                                    msg.title = "Screenshot failed";
-                                    msg.content = "Unable to save screenshot";
-                                    msg.detail = "Check logs or try disabling hardware decoding";
-                                    msg.duration = 5.0f;
-                                }
-
-                                toastManager_->show(msg);
-                            }
-                        } else {
-                            LOG_WARN("Screenshot: no frame available");
-
-                            // 显示无帧可用的 Toast
-                            if (toastManager_ && Config::getInstance().read(&Config::Settings::screenshotToast)) {
-                                ToastMessage msg;
-                                msg.type = ToastType::Warning;
-                                msg.title = "Screenshot unavailable";
-                                msg.content = "No video frame available";
-                                msg.detail = "Wait for video to start playing";
-                                msg.duration = 3.0f;
-                                toastManager_->show(msg);
-                            }
-                        }
-                    }
-                    break;
-            }
-        }
-    });
-
-    return initRenderer();
+void Player::logRecordingWriteLatencyIfEnabled() {
+    if (!session_.recordingService_) return;
+    if (!Config::getInstance().read(&Config::Settings::recordWriteLatencyStats)) return;
+    // 只能在 demux 线程完成封口后读取：写入发生在该线程，过早读取会漏掉尾部样本。
+    LOG_INFO("Recording write latency video: " +
+             WriteLatency::format(session_.recordingService_->videoWriteLatencySummary()));
+    LOG_INFO("Recording write latency audio: " +
+             WriteLatency::format(session_.recordingService_->audioWriteLatencySummary()));
+    session_.recordingService_->resetWriteLatency();
 }
 
-bool Player::initRenderer() {
-    glfwMakeContextCurrent(window_->getGLFWWindow());
-    // 创建渲染器；旧硬件引用先在当前 GL 上下文释放。
-    renderer_.reset();
-    renderer_ = std::make_unique<GLRenderer>();
-    if (!renderer_->init(videoWidth_, videoHeight_)) {
-        LOG_ERROR("Failed to initialize renderer");
-        return false;
-    }
-    renderer_->setBrightness(brightness_.load(std::memory_order_relaxed));
-    // 比例模式与去色带依赖这份缓存；漏掉这一句会让设置面板的改动在
-    // 换片重建渲染器后悄悄退回默认值。
-    applyPictureSettings();
-
-    if (videoDecoder_ && videoDecoder_->isHWAccelActive()) {
-        const AVHWDeviceType deviceType = videoDecoder_->getHWDeviceType();
-        if (!renderer_->initHardwareInterop(
-                deviceType, videoDecoder_->getHWDeviceContext())) {
-            // 原生互操作能力必须在 worker 启动前确定。若驱动不支持 WGL interop
-            // 或当前 macOS OpenGL 上下文无法导入 IOSurface，就重建为软件解码器；
-            // 绝不能保留硬解码，再在每帧执行 GPU->CPU->GPU 往返。
-            if (!videoDecoder_->disableHardwareAcceleration()) {
-                LOG_ERROR("Failed to fall back after zero-copy interop initialization failure");
-                return false;
-            }
-            LOG_INFO("Video decoder is using software mode because zero-copy interop is unavailable");
-        }
-    }
-
-    LOG_INFO("Window and renderer initialized successfully");
-    return true;
-}
 
 bool Player::initAudioOutput() {
     // 仅在 Worker 启动前（或旧回调及 Worker 已退出后）确定最终播放拓扑。
-    audioOutput_.reset();
+    session_.audioOutput_.reset();
     audioSampleRate_ = audioChannels_ = 0;
     audioBufferDelay_ = 0.0;
-    clockController_->avSync()->setClockType(ClockType::EXTERNAL_CLOCK);
-    if (audioDecoder_) {
+    session_.clockController_->avSync()->setClockType(ClockType::EXTERNAL_CLOCK);
+    if (session_.audioDecoder_) {
         AudioOutput::AudioFormat format;
-        format.sampleRate = audioDecoder_->getSampleRate();
-        format.channels = audioDecoder_->getChannels();
+        format.sampleRate = session_.audioDecoder_->getSampleRate();
+        format.channels = session_.audioDecoder_->getChannels();
         format.bitsPerSample = 16;
         // 无效格式不能交给平台缓冲区尺寸计算（可能出现除零）。
         if (format.sampleRate > 0 && format.channels > 0) {
-            audioOutput_ = std::make_unique<AudioOutput>();
-            if (!audioOutput_->init(format, [this](uint8_t* buffer, size_t size) {
+            session_.audioOutput_ = std::make_unique<AudioOutput>();
+            if (!session_.audioOutput_->init(format, [this](uint8_t* buffer, size_t size) {
                     return audioOutputCallback(buffer, size);
-                })) audioOutput_.reset();
+                })) session_.audioOutput_.reset();
         }
-        if (audioOutput_) {
-            const size_t frames = audioOutput_->bufferCapacity() / (format.channels * sizeof(int16_t));
+        if (session_.audioOutput_) {
+            const size_t frames = session_.audioOutput_->bufferCapacity() / (format.channels * sizeof(int16_t));
             audioCoverageStarts_.resize(frames);
             audioCoverageEnds_.resize(frames);
             audioCoverageCount_ = audioSubmittedFrames_ = 0;
-            clockController_->avSync()->prepareAudioCoverage(frames * 8);
-            audioOutput_->setSubmitCallback([this](size_t offset, size_t count, double delay) {
+            session_.clockController_->avSync()->prepareAudioCoverage(frames * 8);
+            session_.audioOutput_->setSubmitCallback([this](size_t offset, size_t count, double delay) {
                 std::lock_guard<std::mutex> lock(audioCallbackMutex_);
                 if (audioPausedForSeek_.load() || offset >= audioCoverageCount_) return;
                 count = std::min(count, audioCoverageCount_ - offset);
-                clockController_->avSync()->submitAudioCoverage(audioCoverageStarts_.data() + offset,
+                session_.clockController_->avSync()->submitAudioCoverage(audioCoverageStarts_.data() + offset,
                     audioCoverageEnds_.data() + offset, count, audioSampleRate_, delay);
                 audioSubmittedFrames_ = std::max(audioSubmittedFrames_, offset + count);
-                if (count && !seekAudioAligned_.load()) markSeekAudioAligned(audioCoverageStarts_[offset]);
+#ifdef FLUX_SEEK_PROBE
+                if (count && !Probe::firstAudio.load()) Probe::firstAudio.store(true);
+                if (count && Probe::current && !Probe::current->ta) {
+                    Probe::current->ta = steadyNowNs();
+                    Probe::current->audio = audioCoverageStarts_[offset];
+                    Probe::audioCount.fetch_add(1);
+                }
+#endif
+                if (count && !seekState_.audioAligned()) markSeekAudioAligned(audioCoverageStarts_[offset]);
             });
             audioSampleRate_ = format.sampleRate;
             audioChannels_ = format.channels;
-            audioOutput_->setVolume(muted_.load() ? 0.0f : volume_.load());
-            clockController_->avSync()->setClockType(ClockType::AUDIO_CLOCK);
+            session_.audioOutput_->setVolume(muted_.load() ? 0.0f : volume_.load());
+            session_.clockController_->avSync()->setClockType(ClockType::AUDIO_CLOCK);
         }
     }
-    hasAudioStream_ = (audioOutput_ != nullptr);
+    hasAudioStream_ = (session_.audioOutput_ != nullptr);
     if (hasAudioStream_) return true;
     return disableAudioPlayback();
 }
 
 bool Player::disableAudioPlayback() {
-    if (audioOutput_) { audioOutput_->stop(); audioOutput_.reset(); }
+    if (session_.audioOutput_) { session_.audioOutput_->stop(); session_.audioOutput_.reset(); }
     hasAudioStream_ = false;
     audioResumePending_.store(false);
     audioSampleRate_ = audioChannels_ = 0;
     audioBufferDelay_ = 0.0;
-    clockController_->avSync()->setClockType(ClockType::EXTERNAL_CLOCK);
+    session_.clockController_->avSync()->setClockType(ClockType::EXTERNAL_CLOCK);
     // 源音轨仍由 Demuxer 保留供录制/媒体信息使用；只拆除无人消费的播放分支。
     // 输入已停止，释放最后一次回调持有的引用和工作区。
     audioCoverageStarts_.clear();
     audioCoverageEnds_.clear();
     audioCoverageCount_ = 0;
-    audioDecoder_.reset();
-    queueManager_->disableAudio();
+    session_.audioDecoder_.reset();
+    session_.queueManager_->disableAudio();
     audioDrainedEof_.store(true);
-    seekAudioAligned_.store(true);
+    seekState_.markAudioAligned(seekState_.generation());
     audioPausedForSeek_.store(false);
     audioDeviceFlushReady_.store(true);
     allowAudioClockRebase_.store(false);
@@ -1928,22 +1430,16 @@ bool Player::disableAudioPlayback() {
         LOG_ERROR("Audio-only input has no usable audio decoder/output");
         return false;
     }
-    if (demuxer_->getAudioStreamIndex() >= 0) {
+    if (session_.demuxer_->getAudioStreamIndex() >= 0) {
         LOG_WARN("Audio playback unavailable; continuing video with external clock");
-        if (toastManager_) {
-            ToastMessage message;
-            message.type = ToastType::Warning;
-            message.title = "Audio unavailable";
-            message.content = "Continuing video without audio output";
-            toastManager_->show(message);
-        }
+        host_->notifyAudioUnavailable();
     }
     return true;
 }
 
 bool Player::activateAudioOutput() {
-    if (!audioOutput_) return true;
-    const bool ok = audioOutput_->isPlaying() ? audioOutput_->resume() : audioOutput_->start();
+    if (!session_.audioOutput_) return true;
+    const bool ok = session_.audioOutput_->isPlaying() ? session_.audioOutput_->resume() : session_.audioOutput_->start();
     if (ok) return true;
     return handleAudioOutputFailure();
 }
@@ -1957,30 +1453,30 @@ bool Player::handleAudioOutputFailure() {
     qualitySwitch_.error = "音频故障使候选失效";
     // 先停设备回调，再取消/join；拆除音频分支只发生在所有使用者退出之后。
     shouldQuit_.store(true);
-    if (audioOutput_) audioOutput_->stop();
+    if (session_.audioOutput_) session_.audioOutput_->stop();
     joinWorkerThreads(/*abortQueues=*/true);
-    if (!hasVideoStream_ || !demuxer_ || !disableAudioPlayback()) {
-        clockController_->avSync()->pause();
+    if (!hasVideoStream_ || !session_.demuxer_ || !disableAudioPlayback()) {
+        session_.clockController_->avSync()->pause();
         setState(PlayerState::ERRORED);
         triggerError("Audio output failed; no usable video playback remains");
         return false;
     }
-    ptsNormalizer_->setHasAudioStream(false);
-    clockController_->resetSeekState();
+    session_.ptsNormalizer_->setHasAudioStream(false);
+    session_.clockController_->resetSeekState();
     cancelSeekAlignment();
-    clockController_->avSync()->seekTo(position);
-    if (wasPaused) clockController_->avSync()->pause();
-    else clockController_->avSync()->resume();
+    session_.clockController_->avSync()->seekTo(position);
+    if (wasPaused) session_.clockController_->avSync()->pause();
+    else session_.clockController_->avSync()->resume();
     // 已停止旧使用者；重启前先清门控，重启后经完整 Seek 事务建立新 serial/落点。
     shouldQuit_.store(false);
     startWorkerThreads();
     if (!isLiveStream_) seekInternal(position);
     else if (lastExtractedInfo_.isDash) {
         std::lock_guard<std::mutex> callbackLock(audioCallbackMutex_);
-        demuxWorker_->postSeek(position);
+        session_.demuxWorker_->postSeek(position, seekState_.generation());
     }
-    if (wasPaused) clockController_->avSync()->pause();
-    else clockController_->avSync()->resume();
+    if (wasPaused) session_.clockController_->avSync()->pause();
+    else session_.clockController_->avSync()->resume();
     setState(wasPaused ? PlayerState::PAUSED : PlayerState::PLAYING);
     LOG_WARN("Audio device failed; continuing video with external clock");
     return true;
@@ -1991,15 +1487,15 @@ bool Player::initDecoders() {
 
     // 初始化视频解码器（纯音频模式跳过）
     if (!audioOnly_) {
-        videoDecoder_ = std::make_unique<VideoDecoder>();
-        AVCodecParameters* videoParams = demuxer_->getVideoCodecParams();
-        AVStream* videoStream = demuxer_->getVideoStream();
-        const double fps = demuxer_->getFrameRate();
+        session_.videoDecoder_ = std::make_unique<VideoDecoder>();
+        AVCodecParameters* videoParams = session_.demuxer_->getVideoCodecParams();
+        AVStream* videoStream = session_.demuxer_->getVideoStream();
+        const double fps = session_.demuxer_->getFrameRate();
         bool preferSoftware = false;
 #if defined(__APPLE__) && defined(__aarch64__)
         // FFmpeg VideoToolbox 等待每帧解码完成。录像一个 GOP 可能近 8 秒，
         // 逐帧等待拖慢精确 Seek；对已验证的轻负载规格优先用多线程软解。
-        const auto* input = demuxer_->getFormatContext();
+        const auto* input = session_.demuxer_->getFormatContext();
         preferSoftware = Config::getInstance().read(&Config::Settings::hwaccel) &&
             !isLiveStream_ && videoParams && videoParams->codec_id == AV_CODEC_ID_HEVC &&
             (videoParams->format == AV_PIX_FMT_YUV420P || videoParams->format == AV_PIX_FMT_YUVJ420P) &&
@@ -2011,14 +1507,14 @@ bool Player::initDecoders() {
             LOG_INFO("HLS VOD: preferring software HEVC decoding for low-latency seek");
 #endif
 
-        if (!videoDecoder_->init(videoParams, videoStream->time_base, preferSoftware) &&
-            !(preferSoftware && videoDecoder_->init(videoParams, videoStream->time_base))) {
+        if (!session_.videoDecoder_->init(videoParams, videoStream->time_base, preferSoftware) &&
+            !(preferSoftware && session_.videoDecoder_->init(videoParams, videoStream->time_base))) {
             LOG_ERROR("Failed to initialize video decoder");
             return false;
         }
 
-        videoWidth_ = videoDecoder_->getWidth();
-        videoHeight_ = videoDecoder_->getHeight();
+        videoWidth_ = session_.videoDecoder_->getWidth();
+        videoHeight_ = session_.videoDecoder_->getHeight();
         videoFrameInterval_ = (fps > 0) ? (1.0 / fps) : 0.04;  // 默认 25fps
         LOG_INFO("Video resolution: " + std::to_string(videoWidth_) + "x" +
                  std::to_string(videoHeight_) +
@@ -2026,31 +1522,31 @@ bool Player::initDecoders() {
     }
 
     // 初始化音频解码器（如果有音频流）
-    if (demuxer_->getAudioStreamIndex() >= 0) {
-        audioDecoder_ = std::make_unique<AudioDecoder>();
-        AVCodecParameters* audioParams = demuxer_->getAudioCodecParams();
-        AVStream* audioStream = demuxer_->getAudioStream();
+    if (session_.demuxer_->getAudioStreamIndex() >= 0) {
+        session_.audioDecoder_ = std::make_unique<AudioDecoder>();
+        AVCodecParameters* audioParams = session_.demuxer_->getAudioCodecParams();
+        AVStream* audioStream = session_.demuxer_->getAudioStream();
 
-        if (!audioDecoder_->init(audioParams, audioStream->time_base)) {
+        if (!session_.audioDecoder_->init(audioParams, audioStream->time_base)) {
             LOG_WARN("Failed to initialize audio decoder");
-            audioDecoder_.reset();
+            session_.audioDecoder_.reset();
         } else {
             LOG_INFO("Audio decoder initialized successfully");
         }
     }
 
     // 初始化字幕解码器（仅当媒体含字幕流且配置启用时）
-    // 字幕初始化失败不影响音视频播放，仅置空 subtitleDecoder_ 使渲染层不再工作
-    if (demuxer_->getSubtitleStreamIndex() >= 0 &&
+    // 字幕初始化失败不影响音视频播放，仅置空 session_.subtitleDecoder_ 使渲染层不再工作
+    if (session_.demuxer_->getSubtitleStreamIndex() >= 0 &&
         Config::getInstance().read(&Config::Settings::subtitleEnabled)) {
-        AVCodecParameters* subParams = demuxer_->getSubtitleCodecParams();
-        AVStream* subStream = demuxer_->getSubtitleStream();
+        AVCodecParameters* subParams = session_.demuxer_->getSubtitleCodecParams();
+        AVStream* subStream = session_.demuxer_->getSubtitleStream();
 
         if (subParams && subStream) {
             auto decoder = std::make_unique<SubtitleDecoder>();
             if (decoder->init(subParams, subStream->time_base)) {
-                subtitleDecoder_ = std::move(decoder);
-                subtitleManager_ = std::make_unique<SubtitleManager>();
+                session_.subtitleDecoder_ = std::move(decoder);
+                session_.subtitleManager_ = std::make_unique<SubtitleManager>();
                 LOG_INFO("Subtitle decoder initialized successfully");
             } else {
                 LOG_WARN("Failed to initialize subtitle decoder, subtitles disabled");
@@ -2060,22 +1556,22 @@ bool Player::initDecoders() {
 
     // 此处先记录解码能力；initAudioOutput 随后在 Worker 启动前确定最终音频播放分支。
     // EOF/Seek/直播等待只读最终拓扑，不以源音轨是否存在为准。
-    hasVideoStream_ = (videoDecoder_ != nullptr);
-    hasAudioStream_ = (audioDecoder_ != nullptr);
+    hasVideoStream_ = (session_.videoDecoder_ != nullptr);
+    hasAudioStream_ = (session_.audioDecoder_ != nullptr);
 
-    if (hasVideoStream_ && queueManager_->videoPacketQueue()) {
-        AVStream* vs = demuxer_->getVideoStream();
-        if (vs) queueManager_->videoPacketQueue()->setTimeBase(vs->time_base);
+    if (hasVideoStream_ && session_.queueManager_->videoPacketQueue()) {
+        AVStream* vs = session_.demuxer_->getVideoStream();
+        if (vs) session_.queueManager_->videoPacketQueue()->setTimeBase(vs->time_base);
     } else {
         // 无视频解码器：不需要视频 packet 队列（纯音频模式或视频流缺失）
-        queueManager_->disableVideoPackets();
+        session_.queueManager_->disableVideoPackets();
     }
-    if (hasAudioStream_ && queueManager_->audioPacketQueue()) {
-        AVStream* as = demuxer_->getAudioStream();
-        if (as) queueManager_->audioPacketQueue()->setTimeBase(as->time_base);
+    if (hasAudioStream_ && session_.queueManager_->audioPacketQueue()) {
+        AVStream* as = session_.demuxer_->getAudioStream();
+        if (as) session_.queueManager_->audioPacketQueue()->setTimeBase(as->time_base);
     } else {
         // 音频解码器初始化失败：丢弃音频 packet 队列，不创建音频 decode 线程
-        queueManager_->disableAudioPackets();
+        session_.queueManager_->disableAudioPackets();
     }
 
     LOG_INFO("Decoders initialized successfully");
@@ -2100,14 +1596,14 @@ size_t Player::audioOutputCallback(uint8_t* buffer, size_t bufferSize) {
         return bufferSize;
     }
 
-    if (!audioDecoder_ || audioSampleRate_ == 0 || audioChannels_ == 0) {
+    if (!session_.audioDecoder_ || audioSampleRate_ == 0 || audioChannels_ == 0) {
         // 音频解码器未初始化，填充静音
         std::memset(buffer, 0, bufferSize);
         return bufferSize;
     }
 
     const size_t frames = bufferSize / (audioChannels_ * sizeof(int16_t));
-    auto* queue = queueManager_->audioFrameQueue();
+    auto* queue = session_.queueManager_->audioFrameQueue();
     if (queue && frames <= audioCoverageStarts_.size()) {
         audioCoverageCount_ = queue->renderAudio(buffer, frames, audioChannels_, audioSampleRate_,
             playbackRate_.load(), audioCoverageStarts_.data(), audioCoverageEnds_.data());
@@ -2136,27 +1632,27 @@ void Player::stopAudioRecording() {
 }
 
 bool Player::isVideoRecording() const {
-    return recordingService_ ? recordingService_->isVideoRecording() : false;
+    return session_.recordingService_ ? session_.recordingService_->isVideoRecording() : false;
 }
 
 bool Player::isAudioRecording() const {
-    return recordingService_ ? recordingService_->isAudioRecording() : false;
+    return session_.recordingService_ ? session_.recordingService_->isAudioRecording() : false;
 }
 
 double Player::getVideoRecordingTime() const {
-    return recordingService_ ? recordingService_->getVideoRecordingTime() : 0.0;
+    return session_.recordingService_ ? session_.recordingService_->getVideoRecordingTime() : 0.0;
 }
 
 double Player::getAudioRecordingTime() const {
-    return recordingService_ ? recordingService_->getAudioRecordingTime() : 0.0;
+    return session_.recordingService_ ? session_.recordingService_->getAudioRecordingTime() : 0.0;
 }
 
 int64_t Player::getVideoRecordingSize() const {
-    return recordingService_ ? recordingService_->getVideoRecordingSize() : 0;
+    return session_.recordingService_ ? session_.recordingService_->getVideoRecordingSize() : 0;
 }
 
 int64_t Player::getAudioRecordingSize() const {
-    return recordingService_ ? recordingService_->getAudioRecordingSize() : 0;
+    return session_.recordingService_ ? session_.recordingService_->getAudioRecordingSize() : 0;
 }
 
 bool Player::shouldDropFrameForSpeed(const AVFrame* avFrame, double rate) {
@@ -2245,13 +1741,13 @@ bool Player::switchQuality(const std::string& formatId, double seekTime) {
  * 优先使用 AV_DISPOSITION_ATTACHED_PIC，无封面时加载 source/pic2.png 兜底
  */
 void Player::loadCoverImage() {
-    if (!renderer_ || !demuxer_) return;
+    if (!host_->ready() || !session_.demuxer_) return;
 
     int w = 0, h = 0;
     uint8_t* rgba = nullptr;
 
     // 遍历流，查找内嵌封面（MP3/FLAC 的 ID3 封面标记为 ATTACHED_PIC）
-    AVFormatContext* fmtCtx = demuxer_->getFormatContext();
+    AVFormatContext* fmtCtx = session_.demuxer_->getFormatContext();
     for (unsigned i = 0; i < fmtCtx->nb_streams && !rgba; i++) {
         AVStream* st = fmtCtx->streams[i];
         if (st->disposition & AV_DISPOSITION_ATTACHED_PIC) {
@@ -2273,22 +1769,29 @@ void Player::loadCoverImage() {
         }
     }
 
-    renderer_->renderStaticImage(rgba, w, h);
+    host_->uploadCover(rgba, w, h);
     av_free(rgba);
 }
 
 // 命令队列与控制流
 
 void Player::notifyRecordingErrors() {
-    if (recordingService_) {
-        const unsigned errors = recordingService_->takeErrors();
+    if (session_.recordingService_) {
+        const unsigned errors = session_.recordingService_->takeErrors();
+        if (errors & 12u) {
+            const char* message = (errors & 12u) == 12u ? "写入过慢，录像和录音已停止，正在保存已接收的数据。" :
+                (errors & 4u) ? "写入过慢，录像已停止，正在保存已接收的数据。" :
+                                "写入过慢，录音已停止，正在保存已接收的数据。";
+            triggerError(message);
+            host_->notifyRecordingOverload(message);
+        }
         if ((errors & 1u) != 0) {
             triggerError("录像启动、写入或封口失败");
-            if (toastManager_) toastManager_->show({ToastType::Error, "录像失败", "无法启动、写入或完成封口，请检查输出文件和日志。"});
+            host_->notifyRecordingFailure(true);
         }
         if ((errors & 2u) != 0) {
             triggerError("录音启动、写入或封口失败");
-            if (toastManager_) toastManager_->show({ToastType::Error, "录音失败", "无法启动、写入或完成封口，请检查输出文件和日志。"});
+            host_->notifyRecordingFailure(false);
         }
     }
 }
@@ -2300,16 +1803,19 @@ void Player::pumpCommands() {
     auto commands = commandQueue_->drain();
 
     // 串行执行所有命令（锁外执行，避免持锁跑重活）
-    for (auto& cmd : commands) {
-        if (cmd) {
-            cmd->execute(*this);
-        }
+    for (size_t i = 0; i < commands.size(); ++i) {
+        auto& cmd = commands[i];
+        if (!cmd) continue;
+        // 剩余数量含当前条：执行体据此判断“后面是否还有更新的同类请求”。
+        commandsRemainingInBatch_ = static_cast<int>(commands.size() - i);
+        cmd->execute(*this);
     }
+    commandsRemainingInBatch_ = 0;
     pollQualityCandidate();
     checkSeekProgress();
     const int failedSerial = failedDashSeekSerial_.exchange(-1);
-    const auto& videoPackets = queueManager_->videoPacketQueue();
-    const auto& packets = videoPackets ? videoPackets : queueManager_->audioPacketQueue();
+    const auto& videoPackets = session_.queueManager_->videoPacketQueue();
+    const auto& packets = videoPackets ? videoPackets : session_.queueManager_->audioPacketQueue();
     if (!shouldQuit_.load() && failedSerial >= 0 && packets && packets->serial() == failedSerial) {
         triggerError("DASH 流 seek 失败，请重试");
     }
@@ -2318,7 +1824,7 @@ void Player::pumpCommands() {
         !firstFrameSignaled_.exchange(true)) {
         if (firstFrameCallback_) firstFrameCallback_();
     }
-    if (!shouldQuit_.load() && !pausedForQualityInstall_ && audioOutput_ && audioOutput_->hasFailed()) {
+    if (!shouldQuit_.load() && !pausedForQualityInstall_ && session_.audioOutput_ && session_.audioOutput_->hasFailed()) {
         handleAudioOutputFailure();
     }
 }
@@ -2330,9 +1836,9 @@ void Player::pumpCommands() {
 
 bool Player::isAudioPlaybackDrainedLocked() const {
     return audioDrainedEof_.load() &&
-        (!queueManager_->audioFrameQueue() || queueManager_->audioFrameQueue()->numReadable() == 0) &&
+        (!session_.queueManager_->audioFrameQueue() || session_.queueManager_->audioFrameQueue()->numReadable() == 0) &&
         audioSubmittedFrames_ >= audioCoverageCount_ &&
-        !clockController_->avSync()->hasPendingAudioCoverage();
+        !session_.clockController_->avSync()->hasPendingAudioCoverage();
 }
 
 void Player::checkSeekProgress() {
@@ -2340,67 +1846,79 @@ void Player::checkSeekProgress() {
     {
         // 与 Seek 发布、解码完成及设备提交同锁，不能用上一代 EOF 解除新门控。
         std::lock_guard<std::mutex> lock(audioCallbackMutex_);
-        if (shouldQuit_.load() || !seekDemuxReady_.load() || isLiveStream_) return;
-        auto* sync = clockController_->avSync();
-        const bool audioEnded = hasAudioStream_ && isAudioPlaybackDrainedLocked();
-        const bool videoReady = seekVideoAligned_.load();
-        const bool videoEnded = videoDrainedEof_.load() &&
-            (!queueManager_->videoFrameQueue() || queueManager_->videoFrameQueue()->numReadable() == 0);
-        if (audioEnded && hasVideoStream_ && videoReady && !videoEnded &&
-            sync->getClockType() == ClockType::AUDIO_CLOCK) {
+        auto* sync = session_.clockController_->avSync();
+        // 同一次加锁内导出请求状态，避免逐字段读取时被 Worker 插队。
+        // 其余播放侧字段在此快照内补齐，保持不变。
+        SeekCoordinator::Input state = seekState_.snapshot([&](SeekState::Snapshot& s) {
+            s.shouldQuit = shouldQuit_.load();
+            s.isLiveStream = isLiveStream_;
+            s.hasVideoStream = hasVideoStream_;
+            s.hasAudioStream = hasAudioStream_;
+            s.videoEnded = videoDrainedEof_.load() &&
+                (!session_.queueManager_->videoFrameQueue() ||
+                 session_.queueManager_->videoFrameQueue()->numReadable() == 0);
+            s.audioEnded = hasAudioStream_ && isAudioPlaybackDrainedLocked();
+            s.isPaused = isPaused();
+            s.audioBuffered =
+                session_.queueManager_->audioFrameQueue() && session_.queueManager_->audioFrameQueue()->numReadable() > 0;
+            s.audioPendingSubmit = audioSubmittedFrames_ < audioCoverageCount_;
+            s.audioCoveragePending = sync->hasPendingAudioCoverage();
+            s.audioClockActive = sync->getClockType() == ClockType::AUDIO_CLOCK;
+            s.seekTimedOut = session_.clockController_->isSeekTimedOut(seekTimeoutSeconds());
+        });
+
+        // 完成判定规则集中在 SeekCoordinator，执行副作用仍留在本线程。
+        const auto result = SeekCoordinator::evaluate(
+            state, lastRenderedPTS_.load(), sync->getAudioClock());
+        switch (result.decision) {
+        case SeekCoordinator::Decision::Idle:
+        case SeekCoordinator::Decision::Waiting:
+        case SeekCoordinator::Decision::Completed:
+            return;
+        case SeekCoordinator::Decision::AudioDrained:
             // 不把 EOF 伪装成音频对齐。视频落点来自本代实际入队帧；普通尾部续播
             // 还保留已消费音频覆盖的尾端，避免回退。seekTo 保留暂停和倍速。
-            const double position = std::max(lastRenderedPTS_.load(), sync->getAudioClock());
-            sync->seekTo(position);
+            sync->seekTo(result.externalPosition);
             sync->setClockType(ClockType::EXTERNAL_CLOCK);
             releaseAudioSeekGateLocked();
-            LOG_INFO("Audio drained: continue video with external clock at " + std::to_string(position));
-        }
-        const bool audioReady = !hasAudioStream_ || seekAudioAligned_.load() || audioEnded;
-        if ((videoReady || videoEnded) && audioReady) return;
-        // 暂停不消费 PCM，不能把已经入队但未提交的音频当成缺包。
-        if (isPaused() && videoReady &&
-            ((queueManager_->audioFrameQueue() && queueManager_->audioFrameQueue()->numReadable() > 0) ||
-             audioSubmittedFrames_ < audioCoverageCount_ || sync->hasPendingAudioCoverage())) return;
-        if (clockController_->isSeekTimedOut(seekTimeoutSeconds())) {
-            // 没有 EOF 证据就不解除门控/发布对齐，也不让静音推进媒体时钟。
-            audioPausedForSeek_.store(hasAudioStream_);
-            audioResumePending_.store(false);
-            shouldQuit_.store(true, std::memory_order_release);
-            queueManager_->abortAll();
-            timedOut = true;
+            LOG_INFO("Audio drained: continue video with external clock at " +
+                     std::to_string(result.externalPosition));
+            return;
+        case SeekCoordinator::Decision::TimedOut:
+            {
+                // 没有 EOF 证据就不解除门控/发布对齐，也不让静音推进媒体时钟。
+                audioPausedForSeek_.store(hasAudioStream_);
+                audioResumePending_.store(false);
+                shouldQuit_.store(true, std::memory_order_release);
+                session_.queueManager_->abortAll();
+                timedOut = true;
+            }
+            break;  // 退出 switch，释放回调锁后再暂停设备并发布错误。
         }
     }
     if (timedOut) {
         // 设备及外部回调不能在 audioCallbackMutex_ 内调用。
-        if (audioOutput_ && !audioOutput_->pause())
+        if (session_.audioOutput_ && !session_.audioOutput_->pause())
             LOG_WARN("Audio device pause failed after Seek timeout");
-        clockController_->avSync()->pause();
+        session_.clockController_->avSync()->pause();
         setState(PlayerState::ERRORED);
         triggerError("Seek alignment timed out: required media data did not arrive");
     }
 }
 
-void Player::markSeekVideoAligned(double pts) {
-    if (std::isfinite(pts)) {
-        lastRenderedPTS_.store(pts);
-        // 视频实际落点可晚于用户目标（关键帧/时间戳偏移）；在音频尚未提交前 UI 应跟随
-        // 这个真实画面位置，而不是继续显示旧目标。
-        seekUiTargetPTS_.store(pts, std::memory_order_relaxed);
-    }
-    seekVideoAligned_.store(true, std::memory_order_release);
+bool Player::markSeekVideoAligned(uint64_t requestId, double pts) {
+    if (!seekState_.markVideoAligned(requestId, pts)) return false;
+    if (std::isfinite(pts)) lastRenderedPTS_.store(pts);
+    return true;
 }
 
 void Player::markSeekAudioAligned(double pts) {
-    if (std::isfinite(pts)) seekUiTargetPTS_.store(pts, std::memory_order_relaxed);
-    seekAudioAligned_.store(true, std::memory_order_release);
+    seekState_.markAudioAligned(audioSeekId_, pts);
 }
 
 void Player::cancelSeekAlignment() {
     seekFirstFrameStartNs_.store(0);
-    seekVideoAligned_.store(true, std::memory_order_release);
-    seekAudioAligned_.store(true, std::memory_order_release);
-    seekDemuxReady_.store(true, std::memory_order_release);
+    seekState_.cancelAll();
 }
 
 bool Player::releaseAudioSeekGate() {
@@ -2417,6 +1935,9 @@ bool Player::releaseAudioSeekGateLocked() {
 }
 
 void Player::seekInternal(double seconds, int64_t requestNs) {
+#ifdef FLUX_SEEK_PROBE
+    const auto commandNs = steadyNowNs();
+#endif
     if (stateManager_->current() == PlayerState::IDLE || stateManager_->current() == PlayerState::ERRORED) {
         LOG_WARN("Cannot seek: invalid state");
         return;
@@ -2433,15 +1954,20 @@ void Player::seekInternal(double seconds, int64_t requestNs) {
         LOG_WARN("Cannot seek: non-finite or out-of-range target");
         return;
     }
-    seconds = std::max(0.0, seconds);
-    if (duration_ > 0.0) seconds = std::min(seconds, duration_);
+    // 先按时长钳制再判重：否则“拖到末尾外再拖回”会被钳成同一目标而整体丢弃。
+    seconds = SeekCoordinator::clampTarget(seconds, duration_);
+
+    // 同一批里后面还有命令：它代表更新的用户意图，当前这条不能因为“目标与上一条
+    // 相同”而被丢弃（拖动末尾外→→中间的中间值可能正好等于钳制后的端点）。
+    // 用本批剩余计数判断，不能查队列——命令 drain 后已离开队列。
+    const bool superseded = commandsRemainingInBatch_ > 1;
+    LOG_DEBUG("Seek accepted: " + std::to_string(seconds) + " batch=" +
+              std::to_string(commandsRemainingInBatch_));
 
     // Slider release can repeat the last dispatched target. While alignment is
     // pending, that duplicate must not flush the new queues or interrupt HLS I/O.
-    if ((!seekDemuxReady_.load(std::memory_order_acquire) ||
-         !seekVideoAligned_.load(std::memory_order_acquire) ||
-         !seekAudioAligned_.load(std::memory_order_acquire)) &&
-        std::abs(seconds - seekUiTargetPTS_.load()) < .001) {
+    // 落在时长端点的目标除外：上一条被钳制到末尾时，拖回中间的中间值会与端点重合。
+    if (!superseded && seekState_.shouldIgnoreDuplicate(seconds, duration_)) {
         LOG_DEBUG("Ignoring duplicate pending seek: " + std::to_string(seconds));
         return;
     }
@@ -2462,11 +1988,24 @@ void Player::seekInternal(double seconds, int64_t requestNs) {
         audioPausedForSeek_.store(hasAudioStream_, std::memory_order_release);
         audioDeviceFlushReady_.store(false, std::memory_order_release);
     }
-    if (audioOutput_ && !audioOutput_->pauseAndFlush()) {
+#ifdef FLUX_SEEK_PROBE
+    const auto beforeId = seekState_.generation();
+    auto* packets = session_.queueManager_->audioPacketQueue();
+    const int beforeSerial = packets ? packets->serial() : -1;
+    const bool flushFailed = session_.audioOutput_ && (Probe::failFlush || !session_.audioOutput_->pauseAndFlush());
+#else
+    const bool flushFailed = session_.audioOutput_ && !session_.audioOutput_->pauseAndFlush();
+#endif
+    if (flushFailed) {
         // Reset 未确认成功时保持门控，绝不发布新目标/代际或恢复旧 PCM。
         setState(PlayerState::ERRORED);
         shouldQuit_.store(true);
         triggerError("Seek failed: audio device cache could not be cleared");
+#ifdef FLUX_SEEK_PROBE
+        Probe::flushRejected = Probe::failFlush && packets && packets->serial() == beforeSerial &&
+            seekState_.generation() == beforeId && audioPausedForSeek_.load() &&
+            !audioDeviceFlushReady_.load();
+#endif
         return;
     }
     audioDeviceFlushReady_.store(true, std::memory_order_release);
@@ -2483,20 +2022,21 @@ void Player::seekInternal(double seconds, int64_t requestNs) {
         // 顺序不能反过来：若先 flush、后 postSeek，demux 正好在两者之间读完一个旧 packet，
         // pending 仍为 false，它会把旧 packet 按 flush 后的新 serial 入队。
         lastRenderedPTS_.store(seconds);
-        seekUiTargetPTS_.store(seconds, std::memory_order_relaxed);
         seekFirstFrameStartNs_.store(hasVideoStream_ ? seekStarted : 0);
-        seekDemuxReady_.store(false, std::memory_order_release);
-        seekVideoAligned_.store(!hasVideoStream_, std::memory_order_release);
-        seekAudioAligned_.store(!hasAudioStream_, std::memory_order_release);
+        // 发布目标与分支就绪状态，并拿到本次请求的代际；Worker 的完成通知需对它核对。
+        audioSeekId_ = seekState_.begin(seconds, hasVideoStream_, hasAudioStream_);
+#ifdef FLUX_SEEK_PROBE
+        Probe::begin(seekStarted, commandNs, seconds);
+#endif
         currentAudioFramePTS_.store(seconds);
         samplesPlayedInFrame_.store(0);
-        clockController_->avSync()->setClockType(
+        session_.clockController_->avSync()->setClockType(
             hasAudioStream_ ? ClockType::AUDIO_CLOCK : ClockType::EXTERNAL_CLOCK);
-        clockController_->startSeekToTarget(seconds);
+        session_.clockController_->startSeekToTarget(seconds);
 
-        if (demuxWorker_) {
+        if (session_.demuxWorker_) {
             // postSeek 在 seekMutex 内原子发布 pending、推进 serial 并清 frame queue。
-            demuxWorker_->postSeek(seconds);
+            session_.demuxWorker_->postSeek(seconds, audioSeekId_);
         }
         pendingAudioOffset_.store(0);
         audioCoverageCount_ = audioSubmittedFrames_ = 0;
@@ -2505,8 +2045,8 @@ void Player::seekInternal(double seconds, int64_t requestNs) {
         audioUnderrunCount_.store(0);
     }
 
-    if (!demuxWorker_) {
-        clockController_->finishSeekToTarget();
+    if (!session_.demuxWorker_) {
+        session_.clockController_->finishSeekToTarget();
         cancelSeekAlignment();
         releaseAudioSeekGate();
         LOG_ERROR("Cannot seek: demux worker is unavailable");
@@ -2525,11 +2065,12 @@ void Player::pauseInternal() {
     }
 
     LOG_INFO("Pausing playback");
-    if (audioOutput_ && !audioOutput_->pause()) {
+    if (session_.audioOutput_ && !session_.audioOutput_->pause()) {
         triggerError("Audio device could not pause while preserving queued audio");
         return;
     }
-    clockController_->avSync()->pause();
+    session_.clockController_->avSync()->pause();
+    if (session_.demuxWorker_) session_.demuxWorker_->pausePlayback();
     setState(PlayerState::PAUSED);
 }
 
@@ -2540,17 +2081,30 @@ void Player::resumeInternal() {
     }
 
     LOG_INFO("Resuming playback");
+    if (session_.demuxWorker_ && session_.demuxWorker_->beginResume()) {
+        if (session_.audioOutput_ && !session_.audioOutput_->pauseAndFlush()) {
+            triggerError("Could not discard paused live audio");
+            return;
+        }
+        std::lock_guard<std::mutex> lock(audioCallbackMutex_);
+        audioCoverageCount_ = audioSubmittedFrames_ = 0;
+        pendingAudioOffset_.store(0);
+        audioCatchupTargetPTS_.store(-1.0);
+        allowAudioClockRebase_.store(true);
+        rebaseLiveVideo_ = !hasAudioStream_;
+        session_.demuxWorker_->resumeAtLiveEdge();
+    }
     {
         std::lock_guard<std::mutex> lock(audioCallbackMutex_);
-        if (seekDemuxReady_.load() && (!seekVideoAligned_.load() || !seekAudioAligned_.load()))
-            clockController_->resetSeekTimer(); // 暂停中未消费的目标 PCM 在恢复后获得完整提交窗口。
+        if (seekState_.demuxReady() && (!seekState_.videoAligned() || !seekState_.audioAligned()))
+            session_.clockController_->resetSeekTimer(); // 暂停中未消费的目标 PCM 在恢复后获得完整提交窗口。
     }
-    clockController_->avSync()->resume();
+    session_.clockController_->avSync()->resume();
     // 新画质在暂停中安装时设备只 init，首次恢复需要 start 而非 resume。
-    if (audioOutput_ && !audioPausedForSeek_.load(std::memory_order_acquire)) {
+    if (session_.audioOutput_ && !audioPausedForSeek_.load(std::memory_order_acquire)) {
         if (!activateAudioOutput()) return;
     }
-    clockController_->avSync()->resume(); // 设备降级可能重建时钟，确保最新 Resume 意图生效。
+    session_.clockController_->avSync()->resume(); // 设备降级可能重建时钟，确保最新 Resume 意图生效。
     setState(PlayerState::PLAYING);
 }
 
@@ -2567,8 +2121,8 @@ void Player::stopInternal() {
     shouldQuit_.store(true);
 
     // 停止音频输出
-    if (audioOutput_) {
-        audioOutput_->stop();
+    if (session_.audioOutput_) {
+        session_.audioOutput_->stop();
     }
 
     // abort 队列唤醒阻塞线程，join demux + video/audio decode 线程，再清空队列
@@ -2592,7 +2146,7 @@ void Player::setPlaybackSpeedInternal(double speed) {
     playbackRate_.store(speed);
     frameRenderCounter_ = 0;
     // 不 flush、不跳 Seek、不按视频时钟丢音频；队列相位和已提交覆盖保持连续。
-    if (clockController_) clockController_->avSync()->setPlaybackRate(speed);
+    if (session_.clockController_) session_.clockController_->avSync()->setPlaybackRate(speed);
 
     // 释放旧的重采样器（如有）
     if (speedSwrContext_) {
@@ -2734,12 +2288,12 @@ bool Player::installQualityStream(const ExtractedStream& info, double seekTime, 
     qualityInstallWantsPlaying_ = wasPlaying;
     // 候选不能借用旧管线退出标志，否则 join 旧 Worker 会取消最终定位。
     input->bindStopFlag(nullptr);
-    clockController_->avSync()->pause();
+    session_.clockController_->avSync()->pause();
     shouldQuit_.store(true);
     // 门控先于设备 stop；不持回调锁调用平台 API。等待旧 Worker 后才销毁回调依赖。
     audioDeviceFlushReady_.store(false);
     audioPausedForSeek_.store(true);
-    if (audioOutput_) audioOutput_->stop();
+    if (session_.audioOutput_) session_.audioOutput_->stop();
     joinWorkerThreads(true);
     // 冻结后真正重定位候选，不靠从准备起点解码追赶。定位失败进入错误态。
     seekTime = isLiveStream_ ? 0.0 : getCurrentTime();
@@ -2767,44 +2321,37 @@ bool Player::installQualityStream(const ExtractedStream& info, double seekTime, 
         return false;
     }
     input->bindStopFlag(&shouldQuit_);
-    audioOutput_.reset();
+    session_.audioOutput_.reset();
     // 旧录制必须在旧输入销毁前封口；丢弃尚未执行的 Start，不能带到新会话。
-    if (recordingService_) {
+    if (session_.recordingService_) {
         const bool wasRecording = isVideoRecording() || isAudioRecording();
-        recordingService_->finishForStreamReplacement();
-        if (wasRecording && toastManager_) {
-            ToastMessage message;
-            message.type = ToastType::Info;
-            message.title = "Recording stopped";
-            message.content = "Quality changed; start a new recording if needed";
-            toastManager_->show(message);
-        }
+        session_.recordingService_->finishForStreamReplacement();
+        if (wasRecording) host_->notifyRecordingStopped();
     }
-    glfwMakeContextCurrent(window_->getGLFWWindow());
-    renderer_.reset();
-    videoDecoder_.reset();
-    audioDecoder_.reset();
-    subtitleDecoder_.reset();
-    subtitleManager_.reset();
-    demuxer_.reset();
-    dashMerger_.reset();
-    demuxer_ = std::move(input);
-    dashMerger_ = std::move(merger);
-    queueManager_->reset();
-    audioOnly_ = demuxer_->getVideoStreamIndex() < 0;
-    isLiveStream_ = demuxer_->isLiveStream();
-    duration_ = demuxer_->getDuration() / 1000000.0;
+    host_->resetRenderer();
+    session_.videoDecoder_.reset();
+    session_.audioDecoder_.reset();
+    session_.subtitleDecoder_.reset();
+    session_.subtitleManager_.reset();
+    session_.demuxer_.reset();
+    session_.dashMerger_.reset();
+    session_.demuxer_ = std::move(input);
+    session_.dashMerger_ = std::move(merger);
+    session_.queueManager_->reset();
+    audioOnly_ = session_.demuxer_->getVideoStreamIndex() < 0;
+    isLiveStream_ = session_.demuxer_->isLiveStream();
+    duration_ = session_.demuxer_->getDuration() / 1000000.0;
     constexpr int kVideoFrames = 4, kAudioFrames = 10;
     constexpr int kLiveVideoFrames = 3, kLiveAudioFrames = 8; // 保持直播浅队列策略。
-    queueManager_->configure(!audioOnly_, demuxer_->getAudioStreamIndex() >= 0,
+    session_.queueManager_->configure(!audioOnly_, session_.demuxer_->getAudioStreamIndex() >= 0,
         isLiveStream_ ? kLiveVideoFrames : kVideoFrames,
         isLiveStream_ ? kLiveAudioFrames : kAudioFrames);
-    if (!initDecoders() || !initRenderer() || !initAudioOutput()) {
-        if (audioOutput_) { audioOutput_->stop(); audioOutput_.reset(); }
-        renderer_.reset();
-        videoDecoder_.reset(); audioDecoder_.reset();
-        subtitleDecoder_.reset(); subtitleManager_.reset();
-        demuxer_.reset(); dashMerger_.reset();
+    if (!initDecoders() || !host_->initRenderer() || !initAudioOutput()) {
+        if (session_.audioOutput_) { session_.audioOutput_->stop(); session_.audioOutput_.reset(); }
+        host_->resetRenderer();
+        session_.videoDecoder_.reset(); session_.audioDecoder_.reset();
+        session_.subtitleDecoder_.reset(); session_.subtitleManager_.reset();
+        session_.demuxer_.reset(); session_.dashMerger_.reset();
         setState(PlayerState::ERRORED);
         triggerError("Quality switch: failed to initialize the new playback pipeline");
         pausedForQualityInstall_ = false;
@@ -2815,8 +2362,8 @@ bool Player::installQualityStream(const ExtractedStream& info, double seekTime, 
     startWorkerThreads();
     // 安装期设备操作仍在事务内执行，不能经通用 ResumeCommand 重入。
     if (qualityInstallWantsPlaying_) {
-        clockController_->avSync()->resume();
-        if (audioOutput_ && !audioPausedForSeek_.load(std::memory_order_acquire)) {
+        session_.clockController_->avSync()->resume();
+        if (session_.audioOutput_ && !audioPausedForSeek_.load(std::memory_order_acquire)) {
             if (!activateAudioOutput()) {
                 qualityInstallWantsPlaying_ = false;
                 pausedForQualityInstall_ = false;
@@ -2825,6 +2372,7 @@ bool Player::installQualityStream(const ExtractedStream& info, double seekTime, 
         }
     }
     const bool resumeWanted = qualityInstallWantsPlaying_;
+    if (!resumeWanted && session_.demuxWorker_) session_.demuxWorker_->pausePlayback();
     qualityInstallWantsPlaying_ = false;
     pausedForQualityInstall_ = false;
     setState(resumeWanted ? PlayerState::PLAYING : PlayerState::PAUSED);
@@ -2838,9 +2386,9 @@ void Player::resetQualityPlayback(const ExtractedStream& info, double seekTime) 
     liveReopenCookies_ = info.isDash ? "" : info.httpCookies;
     liveReopenCctvProtection_ = info.isDash ? CctvProtectionMode::None : info.cctvProtection;
     liveReopenDuration_ = info.duration;
-    ptsNormalizer_->setHasVideoStream(hasVideoStream_);
-    ptsNormalizer_->setHasAudioStream(hasAudioStream_);
-    ptsNormalizer_->reset();
+    session_.ptsNormalizer_->setHasVideoStream(hasVideoStream_);
+    session_.ptsNormalizer_->setHasAudioStream(hasAudioStream_);
+    session_.ptsNormalizer_->reset();
     liveVideoLatency_.reset(); liveAudioLatency_.reset();
     prebuffering_.store(isLiveStream_);
     sawFirstKeyframe_.store(false);
@@ -2850,18 +2398,18 @@ void Player::resetQualityPlayback(const ExtractedStream& info, double seekTime) 
     lastEnqueuedVideoPTS_.store(0.0);
     lastRenderedPTS_.store(seekTime);
     currentAudioFramePTS_.store(seekTime); samplesPlayedInFrame_.store(0);
-    clockController_->resetSeekState();
-    clockController_->avSync()->seekTo(seekTime);
-    if (!isLiveStream_) clockController_->startSeekToTarget(seekTime);
+    session_.clockController_->resetSeekState();
+    session_.clockController_->avSync()->seekTo(seekTime);
+    if (!isLiveStream_) session_.clockController_->startSeekToTarget(seekTime);
     cancelSeekAlignment();
-    seekUiTargetPTS_.store(seekTime);
-    seekVideoAligned_.store(!hasVideoStream_ || isLiveStream_);
-    seekAudioAligned_.store(!hasAudioStream_);
+    // 播放入口会先定位到 seekTime：直播不等待视频对齐（不支持精确 seek）。
+    seekState_.begin(seekTime, hasVideoStream_ && !isLiveStream_, hasAudioStream_);
+    seekState_.cancelAll();
     allowAudioClockRebase_.store(true);
     audioPausedForSeek_.store(hasAudioStream_);
     audioDeviceFlushReady_.store(true);
     failedDashSeekSerial_.store(-1);
-    snapshotMediaInfo(demuxer_->getFormatContext());
+    snapshotMediaInfo(session_.demuxer_->getFormatContext());
     if (audioOnly_) loadCoverImage();
     publishMediaSession(info);
     lastExtractedInfo_ = info; // DemuxWorker 启动前发布，不能与其读 isDash 竞争。
@@ -2869,7 +2417,7 @@ void Player::resetQualityPlayback(const ExtractedStream& info, double seekTime) 
 
 void Player::startVideoRecordingInternal() {
     if (getState() != PlayerState::PLAYING && getState() != PlayerState::PAUSED) return;
-    if (!recordingService_) {
+    if (!session_.recordingService_) {
         LOG_WARN("RecordingService not available");
         return;
     }
@@ -2896,19 +2444,23 @@ void Player::startVideoRecordingInternal() {
     std::strftime(buf, sizeof(buf), "%Y%m%d_%H%M%S", &tm);
     std::string outputPath = Config::getInstance().read(&Config::Settings::recordDir) + "/FluxPlayer_" + buf + "." + ext;
 
+    // P5 诊断：按配置开启写包耗时采集（默认关闭，不增加实时路径负担）。
+    session_.recordingService_->setWriteLatencyEnabled(
+        Config::getInstance().read(&Config::Settings::recordWriteLatencyStats));
+
     // 投递请求到 RecordingService，demux 线程串行处理
-    recordingService_->requestStartVideo(outputPath);
+    session_.recordingService_->requestStartVideo(outputPath);
 }
 
 void Player::stopVideoRecordingInternal() {
-    if (recordingService_) {
-        recordingService_->requestStopVideo();
-    }
+    if (!session_.recordingService_) return;
+    session_.recordingService_->requestStopVideo();
+    // 统计放在写入线程封口之后输出（见 logRecordingWriteLatencyIfEnabled）。
 }
 
 void Player::startAudioRecordingInternal() {
     if (getState() != PlayerState::PLAYING && getState() != PlayerState::PAUSED) return;
-    if (!recordingService_) {
+    if (!session_.recordingService_) {
         LOG_WARN("RecordingService not available");
         return;
     }
@@ -2927,12 +2479,12 @@ void Player::startAudioRecordingInternal() {
     std::string outputPath = Config::getInstance().read(&Config::Settings::recordDir) + "/FluxPlayer_" + buf + ".m4a";
 
     // 投递请求到 RecordingService
-    recordingService_->requestStartAudio(outputPath);
+    session_.recordingService_->requestStartAudio(outputPath);
 }
 
 void Player::stopAudioRecordingInternal() {
-    if (recordingService_) {
-        recordingService_->requestStopAudio();
+    if (session_.recordingService_) {
+        session_.recordingService_->requestStopAudio();
     }
 }
 
@@ -3148,22 +2700,22 @@ bool Player::openImageFile(const std::string& path) {
     videoWidth_  = imgFrame->width;
     videoHeight_ = imgFrame->height;
 
-    if (!initWindowAndRenderer()) {
+    if (!host_->initialize()) {
         LOG_ERROR("openImageFile: initWindowAndRenderer failed");
         return false;
     }
 
     // 图片无音频，使用外部时钟
-    clockController_->avSync()->setClockType(ClockType::EXTERNAL_CLOCK);
+    session_.clockController_->avSync()->setClockType(ClockType::EXTERNAL_CLOCK);
 
     // 创建视频帧队列（大小 2，keep-last 让暂停后继续复用 GPU 纹理）
-    queueManager_->configureImage();
-    queueManager_->videoFrameQueue()->start();
+    session_.queueManager_->configureImage();
+    session_.queueManager_->videoFrameQueue()->start();
 
     // 图片也走私有帧提交，不暴露内部槽位。
     prepared.setPTS(0.0);
     prepared.setType(FrameType::VIDEO);
-    auto* imageQueue = queueManager_->videoFrameQueue();
+    auto* imageQueue = session_.queueManager_->videoFrameQueue();
     const auto result = imageQueue->trySubmit(prepared, imageQueue->outputTag(0));
     if (result != FrameQueue::SubmitResult::Committed) {
         LOG_ERROR("openImageFile: frame submission failed");

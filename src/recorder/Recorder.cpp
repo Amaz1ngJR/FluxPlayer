@@ -41,7 +41,8 @@ Recorder::~Recorder() {
 }
 
 bool Recorder::start(const std::string& outputPath, Mode mode,
-                      AVFormatContext* inputFmtCtx, int videoStreamIdx, int audioStreamIdx) {
+                      AVFormatContext* inputFmtCtx, int videoStreamIdx, int audioStreamIdx,
+                      const AVIOInterruptCB* interrupt) {
     std::lock_guard<std::mutex> lock(mutex_);
 
     if (recording_.load()) {
@@ -171,7 +172,7 @@ bool Recorder::start(const std::string& outputPath, Mode mode,
 
     // 打开输出文件
     if (!(outputFmtCtx_->oformat->flags & AVFMT_NOFILE)) {
-        ret = avio_open(&outputFmtCtx_->pb, outputPath_.c_str(), AVIO_FLAG_WRITE);
+        ret = avio_open2(&outputFmtCtx_->pb, outputPath_.c_str(), AVIO_FLAG_WRITE, interrupt, nullptr);
         if (ret < 0) {
             char errBuf[AV_ERROR_MAX_STRING_SIZE];
             av_strerror(ret, errBuf, sizeof(errBuf));

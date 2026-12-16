@@ -2,7 +2,7 @@
 cmake_minimum_required(VERSION 3.16)
 
 # 声明项目名称、版本，启用 C 和 C++ 两种语言
-project(FluxPlayer VERSION 0.10.1 LANGUAGES C CXX)
+project(FluxPlayer VERSION 0.10.2 LANGUAGES C CXX)
 
 # macOS 上需要 Objective-C++ 才能编译 WebLogin_mac.mm（WKWebView 桥接层）
 if(APPLE)
@@ -275,6 +275,121 @@ target_compile_definitions(FluxPlayer PRIVATE
 # 后续每个 .cpp 直接复用，避免重复解析，显著加快编译速度
 target_precompile_headers(FluxPlayer PRIVATE "include/FluxPlayer/pch.h")
 target_compile_options(FluxPlayer PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)
+
+# ========================
+# 6.1 测试目标
+# ========================
+# 核心规则库：只含不依赖窗口/GL/设备的核心源文件，供单测和播放器共同链接。
+# 新增可单测的核心源文件时同时加入这里，并保持既有的编译选项与标准。
+include(CTest)
+if(BUILD_TESTING)
+    add_library(FluxPlayerCore STATIC
+        src/core/SeekCoordinator.cpp
+        src/core/FrameQueue.cpp
+        src/core/PacketQueue.cpp
+        src/utils/Logger.cpp
+        src/utils/Config.cpp
+        src/utils/AtomicFile.cpp
+        src/renderer/DisplayGeometry.cpp
+        src/renderer/PictureSettings.cpp
+        src/decoder/Frame.cpp
+        src/core/AVSync.cpp
+        src/core/PTSNormalizer.cpp
+        src/core/CommandQueue.cpp
+        src/core/VideoScheduler.cpp
+        src/recorder/WriteLatencyStats.cpp
+        src/ui/PlaybackShortcuts.cpp
+        src/decoder/VideoDecoder.cpp
+    )
+    target_include_directories(FluxPlayerCore PUBLIC
+        include
+        ${FFMPEG_ROOT}/include
+    )
+    target_link_directories(FluxPlayerCore PUBLIC ${FFMPEG_ROOT}/lib)
+    target_link_libraries(FluxPlayerCore PUBLIC avcodec avutil swresample swscale)
+    target_compile_features(FluxPlayerCore PUBLIC cxx_std_17)
+    target_compile_options(FluxPlayerCore PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)
+
+    add_executable(FluxPlayerCoreTests
+        tests/core/TestMain.cpp
+        tests/core/SeekCoordinatorTests.cpp
+        tests/core/SeekStateTests.cpp
+        tests/core/CommandQueueTests.cpp
+        tests/core/PlaybackShortcutsTests.cpp
+        tests/core/VideoSchedulerTests.cpp
+        tests/core/WriteLatencyStatsTests.cpp
+        tests/core/RecordingPolicyTests.cpp
+        tests/core/FrameQueueTests.cpp
+        tests/core/PacketQueueTests.cpp
+        tests/core/AVSyncTests.cpp
+        tests/core/VideoDecoderRecoveryTests.cpp
+        tests/core/PTSNormalizerCalibrationTests.cpp
+    )
+    target_link_libraries(FluxPlayerCoreTests PRIVATE FluxPlayerCore)
+    target_compile_features(FluxPlayerCoreTests PRIVATE cxx_std_17)
+    target_compile_options(FluxPlayerCoreTests PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)
+    # 与主程序一致：产物落在 build/bin，紧邻随包分发的 FFmpeg dylib。
+    set_target_properties(FluxPlayerCoreTests PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${FLUXPLAYER_RUNTIME_OUTPUT_DIR}")
+    if(APPLE)
+        set_target_properties(FluxPlayerCoreTests PROPERTIES
+            BUILD_RPATH "@executable_path"
+            INSTALL_RPATH "@executable_path")
+    endif()
+    add_test(NAME FluxPlayerCoreTests COMMAND FluxPlayerCoreTests)
+    set_tests_properties(FluxPlayerCoreTests PROPERTIES
+        ENVIRONMENT "DYLD_LIBRARY_PATH=${FLUXPLAYER_RUNTIME_OUTPUT_DIR};LD_LIBRARY_PATH=${FLUXPLAYER_RUNTIME_OUTPUT_DIR}")
+
+    # 真实播放器集成探针：复用主程序全部源文件与链接项，只替换入口。
+    # 不注册为 CTest 用例（需要窗口和媒体样本），由人/脚本按需运行。
+    add_executable(FluxPlayerProbe tests/integration/ProbeMain.cpp ${FLUXPLAYER_SOURCES})
+    target_compile_definitions(FluxPlayerProbe PRIVATE FLUX_SEEK_PROBE)
+    foreach(_prop IN ITEMS COMPILE_DEFINITIONS COMPILE_OPTIONS COMPILE_FEATURES
+                             INCLUDE_DIRECTORIES LINK_LIBRARIES LINK_DIRECTORIES LINK_OPTIONS)
+        # 读取主程序已解析的构建/链接属性，避免两处维护同一份依赖列表。
+        set(_values "$<TARGET_PROPERTY:FluxPlayer,${_prop}>")
+        if(_prop STREQUAL "COMPILE_DEFINITIONS" OR _prop STREQUAL "COMPILE_OPTIONS"
+           OR _prop STREQUAL "COMPILE_FEATURES" OR _prop STREQUAL "LINK_OPTIONS")
+            set_property(TARGET FluxPlayerProbe APPEND PROPERTY "${_prop}" "${_values}")
+        else()
+            set_target_properties(FluxPlayerProbe PROPERTIES "${_prop}" "${_values}")
+        endif()
+    endforeach()
+    # 只对探针目标重命名入口：用生成器表达式按目标名限定（多个探针共用同一条规则），
+    # 否则源文件属性会串到主程序的 main.cpp，造成 _main 缺失。
+    set_source_files_properties(src/main.cpp PROPERTIES COMPILE_DEFINITIONS
+        "$<$<OR:$<STREQUAL:$<TARGET_PROPERTY:NAME>,FluxPlayerProbe>,$<STREQUAL:$<TARGET_PROPERTY:NAME>,FluxPlayerRecordProbe>>:main=fluxplayer_app_main>")
+    set_target_properties(FluxPlayerProbe PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${FLUXPLAYER_RUNTIME_OUTPUT_DIR}")
+
+    # 录制测量探针（P5）：同一生产代码路径下对比录制/不录制的写包耗时。
+    add_executable(FluxPlayerRecordProbe tests/integration/RecordProbe.cpp ${FLUXPLAYER_SOURCES})
+    target_compile_definitions(FluxPlayerRecordProbe PRIVATE FLUX_RECORD_PROBE)
+    foreach(_prop IN ITEMS COMPILE_DEFINITIONS COMPILE_OPTIONS COMPILE_FEATURES
+                             INCLUDE_DIRECTORIES LINK_LIBRARIES LINK_DIRECTORIES LINK_OPTIONS)
+        set(_values "$<TARGET_PROPERTY:FluxPlayer,${_prop}>")
+        if(_prop STREQUAL "COMPILE_DEFINITIONS" OR _prop STREQUAL "COMPILE_OPTIONS"
+           OR _prop STREQUAL "COMPILE_FEATURES" OR _prop STREQUAL "LINK_OPTIONS")
+            set_property(TARGET FluxPlayerRecordProbe APPEND PROPERTY "${_prop}" "${_values}")
+        else()
+            set_target_properties(FluxPlayerRecordProbe PROPERTIES "${_prop}" "${_values}")
+        endif()
+    endforeach()
+    target_include_directories(FluxPlayerRecordProbe PRIVATE tests/integration)
+    set_target_properties(FluxPlayerRecordProbe PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${FLUXPLAYER_RUNTIME_OUTPUT_DIR}")
+    if(APPLE)
+        set_target_properties(FluxPlayerRecordProbe PROPERTIES
+            BUILD_RPATH "@executable_path"
+            INSTALL_RPATH "@executable_path")
+    endif()
+
+    if(APPLE)
+        set_target_properties(FluxPlayerProbe PROPERTIES
+            BUILD_RPATH "@executable_path"
+            INSTALL_RPATH "@executable_path")
+    endif()
+endif()
 
 # 项目自身的头文件搜索路径（PRIVATE：只对 FluxPlayer 自身生效）
 target_include_directories(FluxPlayer PRIVATE

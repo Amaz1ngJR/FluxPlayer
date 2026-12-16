@@ -246,6 +246,23 @@ bool VideoDecoder::sendPacket(AVPacket* packet) {
         return false;
     }
 
+    // 硬件解码在坏包后进入「等关键帧」状态：直到见到 IDR 才恢复喂包，
+    // 否则解码器会在缺失参考帧的 P/B 帧上反复报错并输出花屏。
+    if (m_waitingForKeyframe && isHWAccelActive()) {
+        const bool isKeyframe = packet && (packet->flags & AV_PKT_FLAG_KEY);
+        if (!isKeyframe) {
+            ++m_droppedUntilKeyframe;
+            // 视为「本包已消费」，让调用方继续取下一包；不返回失败以免上层当作致命错误。
+            lastResult_ = 0;
+            return true;
+        }
+        LOG_INFO("HW decode recovered at keyframe after dropping " +
+                 std::to_string(m_droppedUntilKeyframe) + " packet(s)");
+        m_waitingForKeyframe = false;
+        m_droppedUntilKeyframe = 0;
+        m_hwFailCount = 0;
+    }
+
     int ret = lastResult_ = avcodec_send_packet(m_codecCtx, packet);
     if (ret < 0) {
         if (ret == AVERROR(EAGAIN)) {
@@ -258,23 +275,26 @@ bool VideoDecoder::sendPacket(AVPacket* packet) {
         } else {
             char errBuf[AV_ERROR_MAX_STRING_SIZE];
             av_strerror(ret, errBuf, sizeof(errBuf));
-            LOG_ERROR("Failed to send packet to decoder: " + std::string(errBuf));
 
-            // 硬件解码器遇到损坏帧后可能持续失败，连续失败超过阈值则降级到软件解码
-            // 阈值设为 3：单次偶发错误不触发，持续性损坏才降级
+            // 硬件解码保持硬件路径：坏包（如 VideoToolbox -12909 后参考帧链断裂）
+            // 不降级到软件解码，而是进入「等关键帧」状态，丢弃到下一个 IDR 再恢复。
+            // 这样既不会把 GPU 零拷贝路径换成每帧 CPU 回读，也不会在残缺参考帧上
+            // 持续解码产生花屏与 concealing 开销。
             if (isHWAccelActive()) {
                 m_hwFailCount++;
-                if (m_hwFailCount >= 3) {
-                    LOG_WARN("HW decoder failed " + std::to_string(m_hwFailCount) +
-                             " times, falling back to software decoding");
-                    reinitAsSoftware();
-                    // 降级后重新发送当前包
-                    if (m_codecCtx) {
-                        lastResult_ = avcodec_send_packet(m_codecCtx, packet);
-                        return lastResult_ >= 0;
-                    }
+                if (m_hwFailCount == 1) {
+                    // 每个失败序列只打印一次，避免坏流刷屏。
+                    LOG_WARN("HW decode rejected a packet: " + std::string(errBuf) +
+                             "; waiting for the next keyframe");
                 }
+                if (!m_waitingForKeyframe) {
+                    m_waitingForKeyframe = true;
+                    m_droppedUntilKeyframe = 0;
+                }
+                return false;
             }
+
+            LOG_ERROR("Failed to send packet to decoder: " + std::string(errBuf));
             return false;
         }
     }
@@ -360,6 +380,11 @@ void VideoDecoder::flush() {
         avcodec_flush_buffers(m_codecCtx);
     }
     m_missingPtsCount = 0;
+    // 换流/seek 后参考帧上下文已重建：旧的「等关键帧」状态与失败计数必须清除，
+    // 否则新流会继承上一段的丢弃状态，正常帧被误丢。
+    m_hwFailCount = 0;
+    m_waitingForKeyframe = false;
+    m_droppedUntilKeyframe = 0;
 }
 
 AVHWDeviceType VideoDecoder::getHWDeviceType() const {

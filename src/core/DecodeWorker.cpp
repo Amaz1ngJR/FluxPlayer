@@ -1,5 +1,8 @@
 #include "FluxPlayer/core/DecodeWorker.h"
-#include "FluxPlayer/core/Player.h"
+#ifdef FLUX_SEEK_PROBE
+#include "../../tests/integration/SeekTrace.h"
+#endif
+
 #include "FluxPlayer/core/TimeUtils.h"
 #include "FluxPlayer/core/ClockController.h"
 #include "FluxPlayer/core/AVSync.h"
@@ -27,8 +30,8 @@ namespace FluxPlayer {
 // 音频追赶容差 kAudioCatchupToleranceSec 定义在 core/TimeUtils.h，
 // 与 Player 的音频回调侧共用同一阈值。
 
-DecodeWorker::DecodeWorker(Player* player, StreamKind kind)
-    : player_(player), kind_(kind) {}
+DecodeWorker::DecodeWorker(PipelinePorts pipeline, DecodePorts ports, DecodeProgress& progress, StreamKind kind)
+    : pipeline_(pipeline), ports_(ports), progress_(progress), kind_(kind) {}
 
 DecodeWorker::~DecodeWorker() {
     // 兜底 join（正常路径已由 joinWorkerThreads 处理）
@@ -61,15 +64,15 @@ void DecodeWorker::run() {
 void DecodeWorker::runVideo() {
     LOG_INFO("Video decode thread started");
 
-    auto& shouldQuit_ = player_->shouldQuit_;
-    auto* videoPktQueue_ = player_->queueManager_->videoPacketQueue();
-    auto* videoQueue_ = player_->queueManager_->videoFrameQueue();
-    auto& videoDecoder_ = player_->videoDecoder_;
-    auto& clockController_ = player_->clockController_;
+    auto& shouldQuit_ = pipeline_.shouldQuit_;
+    auto* videoPktQueue_ = pipeline_.queueManager_->videoPacketQueue();
+    auto* videoQueue_ = pipeline_.queueManager_->videoFrameQueue();
+    auto& videoDecoder_ = ports_.videoDecoder_;
+    auto& clockController_ = pipeline_.clockController_;
 
     AVPacket* packet = av_packet_alloc();
     if (!packet) {
-        player_->inputReadFailure_.store(AVERROR(ENOMEM));
+        pipeline_.inputReadFailure_.store(AVERROR(ENOMEM));
         shouldQuit_.store(true);
         return;
     }
@@ -87,12 +90,11 @@ void DecodeWorker::runVideo() {
         // 新 serial 同时解除 EOF 停泊，旧引用和凭证不能推进新队列。
         if (serial != lastSerial) {
             videoDecoder_->flush();
-            if (auto start = player_->seekFirstFrameStartNs_.load())
+            if (auto start = pipeline_.seekFirstFrameStartNs_.load())
                 LOG_DEBUG("Seek first video packet: pts=" + std::to_string(packet->pts) +
                           ", elapsedMs=" + std::to_string((steadyNowNs() - start) / 1'000'000));
             // 帧代际由控制路径发布，解码线程不能用迟到 serial 覆盖新边界。
-            player_->lastEnqueuedVideoPTS_.store(0.0);
-            player_->videoDrainedEof_.store(false);  // 退出 EOF 停泊态，恢复消费
+            progress_.reportStreamResumed(/*video=*/true);  // 退出 EOF 停泊态，恢复消费
             lastSerial = serial;
         }
 
@@ -108,7 +110,7 @@ void DecodeWorker::runVideo() {
         if (sendResult < 0 && !retryPacket && sendResult != AVERROR_EOF) {
             // 普通坏包由解码器记录并跳过，保留硬件连续失败降级策略；drain 失败必须报错。
             if (isEof) {
-                player_->inputReadFailure_.store(sendResult);
+                pipeline_.inputReadFailure_.store(sendResult);
                 shouldQuit_.store(true);
             }
             break;
@@ -122,7 +124,7 @@ void DecodeWorker::runVideo() {
                 const int result = videoDecoder_->lastResult();
                 decoderEof = result == AVERROR_EOF;
                 if (result != AVERROR(EAGAIN) && !decoderEof) {
-                    player_->inputReadFailure_.store(result);
+                    pipeline_.inputReadFailure_.store(result);
                     shouldQuit_.store(true);
                 }
                 break;
@@ -155,7 +157,7 @@ void DecodeWorker::runVideo() {
             ((retryPacket && !receivedFrame && !decoderEof) ||
              (isEof && !retryPacket && !decoderEof))) {
             // send/receive 不能同时 EAGAIN；已接受 drain 后也不能请求新包。
-            player_->inputReadFailure_.store(AVERROR(EIO));
+            pipeline_.inputReadFailure_.store(AVERROR(EIO));
             shouldQuit_.store(true);
         }
         } while (retryPacket && !decoderEof && !shouldQuit_.load() && videoPktQueue_->serial() == serial);
@@ -165,13 +167,13 @@ void DecodeWorker::runVideo() {
             // 只有 receive 明确返回 EOF 才发布 drained，不以空包本身作依据。
             // 阻塞在空队列上等待 seek 唤醒（新 serial 的包到达）或 abort（shouldQuit_/stop）。
             // 这样 EOF 后 seek 恢复时本线程仍存活，能消费 demux 恢复读取的新包。
-            std::lock_guard<std::mutex> lock(player_->audioCallbackMutex_);
-            if (videoPktQueue_->serial() == serial) player_->videoDrainedEof_.store(true);
+            std::lock_guard<std::mutex> lock(pipeline_.audioCallbackMutex_);
+            if (videoPktQueue_->serial() == serial) progress_.reportStreamDrained(true, true);
         }
     }
 
     av_packet_free(&packet);
-    player_->videoDrainedEof_.store(true);
+    progress_.reportStreamDrained(true, true);
     LOG_INFO("Video decode thread stopped");
 }
 
@@ -180,15 +182,15 @@ void DecodeWorker::runVideo() {
 void DecodeWorker::runAudio() {
     LOG_INFO("Audio decode thread started");
 
-    auto& shouldQuit_ = player_->shouldQuit_;
-    auto* audioPktQueue_ = player_->queueManager_->audioPacketQueue();
-    auto* audioQueue_ = player_->queueManager_->audioFrameQueue();
-    auto& audioDecoder_ = player_->audioDecoder_;
-    auto& clockController_ = player_->clockController_;
+    auto& shouldQuit_ = pipeline_.shouldQuit_;
+    auto* audioPktQueue_ = pipeline_.queueManager_->audioPacketQueue();
+    auto* audioQueue_ = pipeline_.queueManager_->audioFrameQueue();
+    auto& audioDecoder_ = ports_.audioDecoder_;
+    auto& clockController_ = pipeline_.clockController_;
 
     AVPacket* packet = av_packet_alloc();
     if (!packet) {
-        player_->inputReadFailure_.store(AVERROR(ENOMEM));
+        pipeline_.inputReadFailure_.store(AVERROR(ENOMEM));
         shouldQuit_.store(true);
         return;
     }
@@ -204,9 +206,9 @@ void DecodeWorker::runAudio() {
 
         if (serial != lastSerial) {
             audioDecoder_->flush();
-            if (player_->realtimeSubtitles_) player_->realtimeSubtitles_->reset(serial);
+            if (ports_.realtimeSubtitles_) ports_.realtimeSubtitles_->reset(serial);
             // 帧队列已由控制路径清空，残留消费偏移按凭证身份失效。
-            player_->audioDrainedEof_.store(false);  // 退出 EOF 停泊态，恢复消费
+            progress_.reportStreamDrained(false, false);  // 退出 EOF 停泊态，恢复消费
             lastSerial = serial;
         }
 
@@ -220,7 +222,7 @@ void DecodeWorker::runAudio() {
         retryPacket = sendResult == AVERROR(EAGAIN);
         if (sendResult < 0 && !retryPacket && sendResult != AVERROR_EOF) {
             if (isEof) {
-                player_->inputReadFailure_.store(sendResult);
+                pipeline_.inputReadFailure_.store(sendResult);
                 shouldQuit_.store(true);
             }
             break;
@@ -233,7 +235,7 @@ void DecodeWorker::runAudio() {
                 const int result = audioDecoder_->lastResult();
                 decoderEof = result == AVERROR_EOF;
                 if (result != AVERROR(EAGAIN) && !decoderEof) {
-                    player_->inputReadFailure_.store(result);
+                    pipeline_.inputReadFailure_.store(result);
                     shouldQuit_.store(true);
                 }
                 break;
@@ -260,7 +262,8 @@ void DecodeWorker::runAudio() {
                 continue;  // 无效帧已在 normalize 内丢弃
             }
             bool audioEnqueued = false;
-            if (!enqueueAudioFrame(rawFrame, serial, &audioEnqueued)) {
+            const auto request = pipeline_.seekState_.snapshot([](SeekState::Snapshot&){});
+            if (!enqueueAudioFrame(rawFrame, serial, request.generation, request.demuxReady, &audioEnqueued)) {
                 rawFrame.unreference();
                 if (shouldQuit_.load() || audioPktQueue_->serial() != serial) break;
                 continue;
@@ -268,13 +271,13 @@ void DecodeWorker::runAudio() {
             // 只有目标帧完成格式转换并真正入队后才能恢复设备；目标前丢弃帧返回 true
             // 但 enqueued=false，不能过早解除门控重现 underrun/AClock 回跳。
             if (audioEnqueued) {
-                if (player_->realtimeSubtitles_ && audioPktQueue_->serial() == serial)
-                    player_->realtimeSubtitles_->push(rawFrame.getAVFrame(), rawFrame.getPTS(), serial);
-                std::lock_guard<std::mutex> lock(player_->audioCallbackMutex_);
-                if (audioPktQueue_->serial() == serial &&
-                    player_->seekDemuxReady_.load(std::memory_order_acquire) &&
-                    player_->audioPausedForSeek_.load(std::memory_order_acquire)) {
-                    player_->releaseAudioSeekGateLocked();
+                if (ports_.realtimeSubtitles_ && audioPktQueue_->serial() == serial)
+                    ports_.realtimeSubtitles_->push(rawFrame.getAVFrame(), rawFrame.getPTS(), serial);
+                std::lock_guard<std::mutex> lock(pipeline_.audioCallbackMutex_);
+                if (audioPktQueue_->serial() == serial && request.demuxReady &&
+                    pipeline_.seekState_.generation() == request.generation &&
+                    progress_.isAudioGatedForSeek()) {
+                    progress_.releaseAudioSeekGateLocked();
                 }
             }
             rawFrame.unreference();
@@ -284,22 +287,22 @@ void DecodeWorker::runAudio() {
         if (!shouldQuit_.load() && audioPktQueue_->serial() == serial &&
             ((retryPacket && !receivedFrame && !decoderEof) ||
              (isEof && !retryPacket && !decoderEof))) {
-            player_->inputReadFailure_.store(AVERROR(EIO));
+            pipeline_.inputReadFailure_.store(AVERROR(EIO));
             shouldQuit_.store(true);
         }
         } while (retryPacket && !decoderEof && !shouldQuit_.load() && audioPktQueue_->serial() == serial);
         av_packet_unref(packet);
 
         if (isEof && decoderEof) {
-            if (player_->realtimeSubtitles_) player_->realtimeSubtitles_->finish(serial);
+            if (ports_.realtimeSubtitles_) ports_.realtimeSubtitles_->finish(serial);
             // 确认 receive EOF 后停泊，等待 Seek 的新 serial 或 abort。
-            std::lock_guard<std::mutex> lock(player_->audioCallbackMutex_);
-            if (audioPktQueue_->serial() == serial) player_->audioDrainedEof_.store(true);
+            std::lock_guard<std::mutex> lock(pipeline_.audioCallbackMutex_);
+            if (audioPktQueue_->serial() == serial) progress_.reportStreamDrained(false, true);
         }
     }
 
     av_packet_free(&packet);
-    player_->audioDrainedEof_.store(true);
+    progress_.reportStreamDrained(false, true);
     LOG_INFO("Audio decode thread stopped");
 }
 
@@ -308,14 +311,14 @@ void DecodeWorker::runAudio() {
 bool DecodeWorker::dropLiveFrame(double sourcePTS) {
     // 起播预缓冲先建立真实时间轴；否则有效首帧被追赶丢弃，无 PTS 帧又无法估算，
     // 两路 normalizer 与视频预缓冲会一直等不到启动条件。点播不启用追赶。
-    if (!player_->isLiveStream_ || player_->prebuffering_.load()) return false;
+    if (!pipeline_.isLiveStream_ || pipeline_.prebuffering_.load()) return false;
     // 缺失时间戳不代表追赶结束，也不能用它输出“恢复”汇总日志。
     if (!std::isfinite(sourcePTS) || sourcePTS <= -1e15 || sourcePTS >= 1e15) return false;
     auto& tracker = kind_ == StreamKind::Video
-        ? player_->liveVideoLatency_ : player_->liveAudioLatency_;
+        ? pipeline_.liveVideoLatency_ : pipeline_.liveAudioLatency_;
     if (tracker.shouldDrop(sourcePTS)) {
         ++liveDropped_;
-        if (kind_ == StreamKind::Video) player_->droppedFrames_.fetch_add(1);
+        if (kind_ == StreamKind::Video) ports_.droppedFrames_.fetch_add(1);
         return true;
     }
     if (liveDropped_ > 0) {
@@ -328,37 +331,51 @@ bool DecodeWorker::dropLiveFrame(double sourcePTS) {
 }
 
 void DecodeWorker::checkPrebufferComplete() {
-    auto& prebuffering_ = player_->prebuffering_;
+    auto& prebuffering_ = pipeline_.prebuffering_;
     if (!prebuffering_.load()) {
         return;
     }
 
     // 有视频时仅视频生产者完成预缓冲；纯音频时由音频生产者完成。
     // 避免两线程重复重置时钟，且必须在解除渲染/音频门控前发布新时钟基准。
-    if (player_->shouldQuit_.load() ||
-        (player_->hasVideoStream_ && kind_ != StreamKind::Video)) {
+    if (pipeline_.shouldQuit_.load()) {
         return;
     }
-    auto* queue = player_->hasVideoStream_
-        ? player_->queueManager_->videoFrameQueue()
-        : player_->queueManager_->audioFrameQueue();
+    const bool videoFirst = ports_.hasVideoStream_ && kind_ == StreamKind::Video;
+    if (!videoFirst) {
+        // 音频生产者：纯音频流直接完成；有视频流时正常不参与，
+        // 但视频长期产不出帧（硬件解码持续失败/坏流/超长 GOP）时不能在等，
+        // 否则 prebuffering 永远不解除，AClock 恒为 0。累计够阈值后单独完成。
+        if (ports_.hasVideoStream_ &&
+            ++audioFramesWhileWaitingVideo_ < kAudioPrebufferFallbackFrames) {
+            return;
+        }
+    }
+    auto* queue = videoFirst
+        ? pipeline_.queueManager_->videoFrameQueue()
+        : pipeline_.queueManager_->audioFrameQueue();
     const size_t buffered = queue ? queue->size() : 0;
-    const size_t threshold = player_->isLiveStream_ ? 2 : 5;
+    const size_t threshold = pipeline_.isLiveStream_ ? 2 : 5;
     if (buffered >= threshold) {
-        if (player_->clockController_) player_->clockController_->avSync()->resetExternalClock();
+        if (pipeline_.clockController_) pipeline_.clockController_->avSync()->resetExternalClock();
         prebuffering_.store(false, std::memory_order_release);
-        LOG_INFO("Prebuffering complete (" + std::to_string(buffered) + " frames buffered)");
+        if (!videoFirst && ports_.hasVideoStream_) {
+            LOG_WARN("Prebuffering completed by audio: video produced no frame while waiting ("
+                     + std::to_string(audioFramesWhileWaitingVideo_) + " audio frames)");
+        } else {
+            LOG_INFO("Prebuffering complete (" + std::to_string(buffered) + " frames buffered)");
+        }
     }
 }
 
 bool DecodeWorker::normalizeVideoPTS(Frame& rawFrame) {
-    if (!player_->isLiveStream_) {
+    if (!pipeline_.isLiveStream_) {
         return true;
     }
 
     // 组合状态（首帧记录 + 统一基准 + 回绕 + 估算）集中在 PTSNormalizer 内以 mutex 保护，
     // video/audio 两个 decode 线程共用，避免拆线程后多个 atomic 拼接状态竞态。
-    PTSNormalizer::Result r = player_->ptsNormalizer_->normalizeVideo(rawFrame.getPTS(), player_->videoFrameInterval_);
+    PTSNormalizer::Result r = ports_.ptsNormalizer_->normalizeVideo(rawFrame.getPTS(), ports_.videoFrameInterval_);
     if (r.drop) {
         rawFrame.unreference();
         return false;
@@ -369,17 +386,17 @@ bool DecodeWorker::normalizeVideoPTS(Frame& rawFrame) {
 }
 
 bool DecodeWorker::normalizeAudioPTS(Frame& rawFrame) {
-    if (!player_->isLiveStream_) {
+    if (!pipeline_.isLiveStream_) {
         return true;
     }
 
     AVFrame* avFrame = rawFrame.getAVFrame();
     // 音频帧间隔由采样率与样本数计算，用于无效/估算帧
-    double audioFrameInterval = (player_->audioSampleRate_ > 0 && avFrame && avFrame->nb_samples > 0)
-        ? static_cast<double>(avFrame->nb_samples) / static_cast<double>(player_->audioSampleRate_)
+    double audioFrameInterval = (ports_.audioSampleRate_ > 0 && avFrame && avFrame->nb_samples > 0)
+        ? static_cast<double>(avFrame->nb_samples) / static_cast<double>(ports_.audioSampleRate_)
         : 0.02;  // 默认 20ms
 
-    PTSNormalizer::Result r = player_->ptsNormalizer_->normalizeAudio(rawFrame.getPTS(), audioFrameInterval);
+    PTSNormalizer::Result r = ports_.ptsNormalizer_->normalizeAudio(rawFrame.getPTS(), audioFrameInterval);
     if (r.drop) {
         rawFrame.unreference();
         return false;
@@ -391,7 +408,7 @@ bool DecodeWorker::normalizeAudioPTS(Frame& rawFrame) {
 
 bool DecodeWorker::submitPreparedFrame(FrameQueue* queue, PacketQueue* packets, FrameQueue::Tag tag) {
     for (;;) {
-        if (player_->shouldQuit_.load() || packets->serial() != tag.serial || dropLiveFrame(sourcePTS_)) {
+        if (pipeline_.shouldQuit_.load() || packets->serial() != tag.serial || dropLiveFrame(sourcePTS_)) {
             preparedFrame_.unreference();
             return false;
         }
@@ -406,10 +423,10 @@ bool DecodeWorker::submitPreparedFrame(FrameQueue* queue, PacketQueue* packets, 
 }
 
 bool DecodeWorker::enqueueVideoFrame(Frame& rawFrame, int serial) {
-    auto* videoPktQueue_ = player_->queueManager_->videoPacketQueue();
-    auto* videoQueue_ = player_->queueManager_->videoFrameQueue();
-    auto& videoDecoder_ = player_->videoDecoder_;
-    auto& clockController_ = player_->clockController_;
+    auto* videoPktQueue_ = pipeline_.queueManager_->videoPacketQueue();
+    auto* videoQueue_ = pipeline_.queueManager_->videoFrameQueue();
+    auto& videoDecoder_ = ports_.videoDecoder_;
+    auto& clockController_ = pipeline_.clockController_;
 
     double framePTS = rawFrame.getPTS();
 
@@ -425,8 +442,8 @@ bool DecodeWorker::enqueueVideoFrame(Frame& rawFrame, int serial) {
 
     // seek 已发布但 Demuxer 尚未完成重定位时，任何解码输出都属于旧 read/decoder 残留。
     // 即使 serial 防线因极端调度未拦住，也不能让它进入新 frame queue 或完成视频对齐。
-    if (!player_->seekDemuxReady_.load(std::memory_order_acquire) &&
-        !player_->seekVideoAligned_.load(std::memory_order_acquire)) {
+    const auto request = pipeline_.seekState_.snapshot([](SeekState::Snapshot&){});
+    if (!request.demuxReady && !request.videoReady) {
         rawFrame.unreference();
         return true;
     }
@@ -437,7 +454,7 @@ bool DecodeWorker::enqueueVideoFrame(Frame& rawFrame, int serial) {
     if (clockController_->isDecodingToTarget()) {
         const double targetPTS = clockController_->getDecodeTargetPTS();
         if (framePTS < targetPTS - 0.001) {
-            if (!clockController_->isSeekTimedOut(player_->seekTimeoutSeconds())) {
+            if (!clockController_->isSeekTimedOut(progress_.seekTimeoutSeconds())) {
                 rawFrame.unreference();
                 return true;
             }
@@ -453,12 +470,12 @@ bool DecodeWorker::enqueueVideoFrame(Frame& rawFrame, int serial) {
     // 高倍速下会直接把 VClock 拉回旧位置，表现为画面和进度突然倒退后卡住。
     // seek/flush 时 lastEnqueuedVideoPTS_ 会随 serial 变化清零，因此这里可覆盖本地文件和实时流。
     if (std::isfinite(framePTS)) {
-        double lastEnq = player_->lastEnqueuedVideoPTS_.load();
+        double lastEnq = ports_.lastEnqueuedVideoPTS_.load();
         if (lastEnq > 0.0 && framePTS < lastEnq + 0.001) {
             framePTS = lastEnq + 0.001;
             rawFrame.setPTS(framePTS);
         }
-        player_->lastEnqueuedVideoPTS_.store(framePTS);
+        ports_.lastEnqueuedVideoPTS_.store(framePTS);
     }
 
     // 转换仅访问私有帧，代际在取解码输出前捕获；提交成功才发布首帧。
@@ -472,32 +489,41 @@ bool DecodeWorker::enqueueVideoFrame(Frame& rawFrame, int serial) {
     if (!submitPreparedFrame(videoQueue_, videoPktQueue_, outputTag_)) return false;
     {
         // Seek 控制路径持同一锁发布新边界；迟到提交不得完成新 Seek。
-        std::lock_guard<std::mutex> lock(player_->audioCallbackMutex_);
+        std::lock_guard<std::mutex> lock(pipeline_.audioCallbackMutex_);
         if (videoPktQueue_->serial() != serial) return false;
         if (alignVideo) {
+            if (!progress_.markSeekVideoAligned(request.generation, framePTS)) return false;
             if (rebaseVideo) {
                 clockController_->avSync()->seekTo(framePTS);
-                player_->currentAudioFramePTS_.store(framePTS);
-                player_->samplesPlayedInFrame_.store(0);
+                pipeline_.currentAudioFramePTS_.store(framePTS);
+                pipeline_.samplesPlayedInFrame_.store(0);
             }
-            player_->markSeekVideoAligned(framePTS);
-            if (auto start = player_->seekFirstFrameStartNs_.load())
+#ifdef FLUX_SEEK_PROBE
+            if (auto* s = Probe::current; s && !s->t3) {
+                s->t3 = steadyNowNs();
+                s->queued = framePTS;
+                s->serial = serial;
+                s->epoch = outputTag_.epoch;
+            }
+#endif
+            if (auto start = pipeline_.seekFirstFrameStartNs_.load())
                 LOG_DEBUG("Seek video enqueued: pts=" + std::to_string(framePTS) +
                           ", elapsedMs=" + std::to_string((steadyNowNs() - start) / 1'000'000));
             clockController_->finishSeekToTarget();
         }
-        if (!player_->firstFrameSignaled_.load()) player_->firstFrameSerial_.store(serial);
+        if (!ports_.firstFrameSignaled_.load()) ports_.firstFrameSerial_.store(serial);
     }
     rawFrame.unreference();
     return true;
 }
 
-bool DecodeWorker::enqueueAudioFrame(Frame& rawFrame, int serial, bool* enqueued) {
+bool DecodeWorker::enqueueAudioFrame(Frame& rawFrame, int serial, uint64_t requestId,
+                                     bool demuxReady, bool* enqueued) {
     if (enqueued) *enqueued = false;
-    auto* audioPktQueue_ = player_->queueManager_->audioPacketQueue();
-    auto* audioQueue_ = player_->queueManager_->audioFrameQueue();
-    auto& audioDecoder_ = player_->audioDecoder_;
-    auto& clockController_ = player_->clockController_;
+    auto* audioPktQueue_ = pipeline_.queueManager_->audioPacketQueue();
+    auto* audioQueue_ = pipeline_.queueManager_->audioFrameQueue();
+    auto& audioDecoder_ = ports_.audioDecoder_;
+    auto& clockController_ = pipeline_.clockController_;
 
     double audioPTS = rawFrame.getPTS();
     AVFrame* avFrame = rawFrame.getAVFrame();
@@ -515,10 +541,10 @@ bool DecodeWorker::enqueueAudioFrame(Frame& rawFrame, int serial, bool* enqueued
     // 预读出来的压缩包；这些包解码后 PTS 仍早于当前播放位置。
     // 如果把它们继续转成 S16 并入队，音频回调会被迫一帧帧跳过，日志和延迟都会变差。
     // 因此这里在入队前直接丢弃目标 PTS 之前的完整音频帧，让解码线程快速追到当前位置。
-    double catchupTarget = player_->audioCatchupTargetPTS_.load();
+    double catchupTarget = ports_.audioCatchupTargetPTS_.load();
     if (catchupTarget >= 0.0 && std::isfinite(audioPTS)) {
-        double frameDuration = (player_->audioSampleRate_ > 0 && avFrame && avFrame->nb_samples > 0)
-            ? static_cast<double>(avFrame->nb_samples) / player_->audioSampleRate_
+        double frameDuration = (ports_.audioSampleRate_ > 0 && avFrame && avFrame->nb_samples > 0)
+            ? static_cast<double>(avFrame->nb_samples) / ports_.audioSampleRate_
             : 0.0;
         // 整帧都落在追赶目标之前：无需做格式转换，直接丢弃，继续解下一帧。
         if (audioPTS + frameDuration < catchupTarget - kAudioCatchupToleranceSec) {
@@ -528,7 +554,7 @@ bool DecodeWorker::enqueueAudioFrame(Frame& rawFrame, int serial, bool* enqueued
         // 当前帧已经到达目标附近，清除追赶任务。后面会按普通路径转换并入队，
         // 音频回调若还需要跳过帧内的几十毫秒，会用 pendingAudioOffset_ 做细粒度处理。
         if (audioPTS >= catchupTarget - kAudioCatchupToleranceSec) {
-            player_->audioCatchupTargetPTS_.store(-1.0);
+            ports_.audioCatchupTargetPTS_.store(-1.0);
             // 日志节流：用真实时钟，避免高倍速时刷屏
             static auto lastLogTime = std::chrono::steady_clock::now();
             auto now = std::chrono::steady_clock::now();
@@ -542,13 +568,11 @@ bool DecodeWorker::enqueueAudioFrame(Frame& rawFrame, int serial, bool* enqueued
 
     // 音频 seek 门控必须独立于 decodingToTarget：视频通常先到目标并清除共享标志，
     // 音频仍可能落后数秒。Demuxer 未完成重定位前的所有输出都是旧残留，直接丢弃。
-    if (!player_->seekDemuxReady_.load(std::memory_order_acquire) &&
-        player_->audioPausedForSeek_.load(std::memory_order_acquire)) {
+    if (!demuxReady && progress_.isAudioGatedForSeek()) {
         rawFrame.unreference();
         return true;
     }
-    const bool alignAudio = player_->seekDemuxReady_.load(std::memory_order_acquire) &&
-        player_->audioPausedForSeek_.load(std::memory_order_acquire);
+    const bool alignAudio = demuxReady && progress_.isAudioGatedForSeek();
     if (alignAudio && audioPTS < clockController_->getDecodeTargetPTS() - 0.001) {
         rawFrame.unreference();
         return true;
@@ -566,14 +590,14 @@ bool DecodeWorker::enqueueAudioFrame(Frame& rawFrame, int serial, bool* enqueued
     preparedFrame_.setType(FrameType::AUDIO);
     if (!submitPreparedFrame(audioQueue_, audioPktQueue_, outputTag_)) return false;
     {
-        std::lock_guard<std::mutex> lock(player_->audioCallbackMutex_);
-        if (audioPktQueue_->serial() != serial) return false;
-        if (alignAudio && player_->audioPausedForSeek_.load(std::memory_order_acquire)) {
+        std::lock_guard<std::mutex> lock(pipeline_.audioCallbackMutex_);
+        if (audioPktQueue_->serial() != serial || pipeline_.seekState_.generation() != requestId) return false;
+        if (alignAudio && progress_.isAudioGatedForSeek()) {
             // 设备仍被门控；只有真正入队的新音频才可校准时钟并允许回调重定位。
             clockController_->avSync()->updateAudioClock(audioPTS);
-            player_->currentAudioFramePTS_.store(audioPTS);
-            player_->samplesPlayedInFrame_.store(0);
-            player_->allowAudioClockRebase_.store(true, std::memory_order_release);
+            pipeline_.currentAudioFramePTS_.store(audioPTS);
+            pipeline_.samplesPlayedInFrame_.store(0);
+            ports_.allowAudioClockRebase_.store(true, std::memory_order_release);
         }
     }
     if (enqueued) *enqueued = true;

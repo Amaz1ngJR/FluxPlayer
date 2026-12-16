@@ -10,6 +10,7 @@
  */
 
 #include "FluxPlayer/core/Player.h"
+#include "FluxPlayer/ui/PlaybackHost.h"
 #include "FluxPlayer/core/MediaInfo.h"
 #include "FluxPlayer/ui/Controller.h"
 #include "FluxPlayer/ui/HomeScreen.h"
@@ -246,7 +247,7 @@ static std::string playMediaShared(UiContext& ui, Player& player, const std::str
     LOG_INFO("========================================");
 
     // 主循环：注意 ESC 仅退出当前播放（Player::quit 不会关共享窗口），返回 HomeScreen
-    player.run();
+    PlaybackHost::run(player);
 
     // 回写退出时的播放位置（为断点续播预留数据，本期 UI 不消费）
     HistoryStore::updatePosition(mediaPath, player.getCurrentTime());
@@ -301,7 +302,7 @@ static std::string playMediaCli(const std::string& mediaPath) {
         controller->render();
     });
 
-    player.run();
+    PlaybackHost::run(player);
     HistoryStore::updatePosition(mediaPath, player.getCurrentTime());
     controller->destroy();
     player.close();

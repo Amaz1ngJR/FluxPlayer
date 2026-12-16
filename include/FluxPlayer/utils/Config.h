@@ -48,6 +48,10 @@ public:
         double playbackSpeed = 1.0;           ///< 默认播放速度（0.5 / 0.75 / 1.0 / 1.25 / 1.5 / 2.0 / 4.0 / 8.0 / 16.0）
         bool frameInterpolation = true;       ///< 慢放时是否启用帧插值（关闭则使用简单重复帧）
 
+        // ==================== 诊断设置 ====================
+        /// 采集录制写包耗时（P5 测量）。默认关闭，开启后退出录制时输出分位数统计。
+        bool recordWriteLatencyStats = false;
+
         // ==================== 皮肤系统 ====================
         /// 当前激活皮肤 id（皮肤包目录名）。无效时回退到内置 cyberpunk-neon。
         std::string skinId = "cyberpunk-neon";

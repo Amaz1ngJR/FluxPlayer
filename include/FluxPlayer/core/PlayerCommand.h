@@ -1,9 +1,6 @@
 #pragma once
 
 #include <cstdint>
-#include <memory>
-#include <vector>
-#include <mutex>
 #include <string>
 
 namespace FluxPlayer {
@@ -29,44 +26,6 @@ struct PlayerCommand {
     virtual void execute(Player& player) = 0;
 };
 
-/**
- * 命令队列：线程安全，支持任意线程投递、控制线程批量取走
- *
- * 设计要点：
- * - post() 非阻塞，临界区极短（move 指针）
- * - drain() 一次性取走全部待执行命令，锁外串行 execute
- * - 不在队列内做命令合并（连续 seek 等），由 Player::pumpCommands() 归并后执行
- */
-class CommandQueue {
-public:
-    CommandQueue() = default;
-
-    // 禁止拷贝
-    CommandQueue(const CommandQueue&) = delete;
-    CommandQueue& operator=(const CommandQueue&) = delete;
-
-    /**
-     * 投递命令（任意线程，非阻塞）
-     * @param cmd 命令智能指针（转移所有权）
-     */
-    void post(std::unique_ptr<PlayerCommand> cmd);
-
-    /**
-     * 取走全部待执行命令（仅控制线程调用）
-     * @return 命令列表（可能为空）
-     */
-    std::vector<std::unique_ptr<PlayerCommand>> drain();
-
-    /**
-     * 查询当前待执行命令数（调试用，结果可能立即过时）
-     */
-    size_t size() const;
-
-private:
-    mutable std::mutex mutex_;
-    std::vector<std::unique_ptr<PlayerCommand>> pending_;
-};
-
 // ===== 具体命令类型（后续阶段逐步补充）=====
 
 /**
@@ -80,6 +39,7 @@ struct SeekCommand : PlayerCommand {
     SeekCommand(double target, int64_t startNs) : targetSec(target), requestNs(startNs) {}
     void execute(Player& player) override;
 };
+
 
 /**
  * 暂停命令

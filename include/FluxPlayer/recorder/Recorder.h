@@ -37,7 +37,8 @@ public:
      * @return 成功返回 true
      */
     bool start(const std::string& outputPath, Mode mode,
-               AVFormatContext* inputFmtCtx, int videoStreamIdx, int audioStreamIdx);
+               AVFormatContext* inputFmtCtx, int videoStreamIdx, int audioStreamIdx,
+               const AVIOInterruptCB* interrupt = nullptr);
 
     /**
      * 写入原始压缩包（转封装）

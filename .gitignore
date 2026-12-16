@@ -5,6 +5,7 @@ build/
 __pycache__/
 
 # CMake build files
+/build-*/
 *.cmake
 
 # Compiled files
