@@ -34,6 +34,13 @@ Result decide(const Input& in) {
         return out;
     }
 
+    // 点播快放按主时钟合并已经到期的帧，下一帧未到时仍显示最后一张候选。
+    if (!in.presentingSeek && !in.isLive && in.playbackRate > 1.0 && pts < in.masterClock &&
+        in.droppedThisTick < in.maxCatchupDrops && !in.speedDrop) {
+        out.decision = FrameDecision::DropCatchup;
+        return out;
+    }
+
     // 4) 高倍速：先按解码器给出的丢帧策略丢，且保证单轮工作量有上限。
     if (!in.presentingSeek && in.playbackRate > 1.0 && in.speedDrop &&
         in.droppedThisTick < in.maxSpeedDrops) {

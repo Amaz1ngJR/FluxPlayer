@@ -22,6 +22,34 @@ AVPacket* makePacket(int streamIndex, int size, int64_t pts) {
 
 }  // namespace
 
+TEST(PacketQueue_FastPlaybackKeepsLatestDueKeyAndEof) {
+    PacketQueue q;
+    q.setTimeBase(AVRational{1, 1000});
+    for (int i = 0; i < 9; ++i) {
+        auto* p = makePacket(1, 64, i * 100);
+        p->duration = 100;
+        if (i % 3 == 0) p->flags |= AV_PKT_FLAG_KEY;
+        CHECK(q.put(p));
+        av_packet_free(&p);
+    }
+    q.putNullPacket(1);
+    const int serial = q.serial();
+    const auto bytes = q.byteSize();
+    CHECK(q.skipToKeyframe(0.7, serial + 1) == 0);
+    CHECK(q.skipToKeyframe(0.29, serial) == 0);
+    CHECK(q.skipToKeyframe(0.7, serial) == 6);
+    CHECK(q.size() == 4 && q.serial() == serial && q.byteSize() < bytes);
+    CHECK_NEAR(q.duration(), 0.3, 1e-9);
+    auto* out = av_packet_alloc();
+    for (int i = 6; i < 9; ++i) {
+        CHECK(q.get(out, false, nullptr) == 1 && out->pts == i * 100);
+        av_packet_unref(out);
+    }
+    CHECK(q.get(out, false, nullptr) == 1 && !out->data);
+    CHECK(q.byteSize() == 0);
+    av_packet_free(&out);
+}
+
 TEST(PacketQueue_PutAndGetCarriesSerial) {
     PacketQueue q;
     q.setTimeBase(AVRational{1, 48000});

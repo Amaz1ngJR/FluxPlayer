@@ -2,6 +2,7 @@
 #include "FluxPlayer/core/WorkerPorts.h"
 
 #include "FluxPlayer/core/FrameQueue.h"
+#include "FluxPlayer/audio/AudioTempo.h"
 #include "FluxPlayer/decoder/Frame.h"
 
 #include <memory>
@@ -53,8 +54,10 @@ private:
     bool normalizeAudioPTS(Frame& rawFrame);
     bool enqueueVideoFrame(Frame& rawFrame, int serial);
     bool enqueueAudioFrame(Frame& rawFrame, int serial, uint64_t requestId,
-                           bool demuxReady, bool* enqueued);
-    bool submitPreparedFrame(FrameQueue* queue, PacketQueue* packets, FrameQueue::Tag tag);
+                           bool demuxReady, bool* accepted);
+    bool submitAudio(Frame& pcm, int serial, uint64_t requestId, bool align);
+    bool submitPreparedFrame(Frame& frame, FrameQueue* queue, PacketQueue* packets, FrameQueue::Tag tag);
+    AudioTempo tempo_;
     Frame preparedFrame_; ///< 仅本解码线程访问，格式转换不借用队列槽位。
     FrameQueue::Tag outputTag_; ///< 在 receive 前捕获，flush 后不可给旧输出重新贴标签。
 

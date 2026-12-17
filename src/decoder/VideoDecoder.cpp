@@ -374,6 +374,10 @@ bool VideoDecoder::receiveFrame(Frame& frame) {
  * 刷新解码器缓冲区
  * 在 seek 操作后需要调用此函数，清除解码器内部的缓存帧
  */
+void VideoDecoder::setSkipNonReference(bool skip) {
+    if (m_codecCtx) m_codecCtx->skip_frame = skip ? AVDISCARD_NONREF : AVDISCARD_DEFAULT;
+}
+
 void VideoDecoder::flush() {
     if (m_codecCtx) {
         LOG_DEBUG("Flushing video decoder buffers");

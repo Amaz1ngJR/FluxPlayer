@@ -108,10 +108,11 @@ size_t FrameQueue::renderAudio(uint8_t* out, size_t frames, int channels, int sa
             }
             const auto index = static_cast<size_t>(audioPhase_);
             std::memcpy(out + written * bytes, av->data[0] + index * bytes, bytes);
-            pts[written] = frame.getPTS() + audioPhase_ / sampleRate;
+            const double secondsPerSample = frame.audioTempo() / sampleRate;
+            pts[written] = frame.getPTS() + audioPhase_ * secondsPerSample;
             // 跨帧步长不越过已知有效帧尾，PTS 间隙不作为真实覆盖。
             end[written] = frame.getPTS() + std::min(audioPhase_ + rate,
-                static_cast<double>(av->nb_samples)) / sampleRate;
+                static_cast<double>(av->nb_samples)) * secondsPerSample;
             audioPhase_ += rate;
             ++written;
         }

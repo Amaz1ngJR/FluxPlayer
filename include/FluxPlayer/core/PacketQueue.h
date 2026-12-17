@@ -81,6 +81,9 @@ public:
      */
     int get(AVPacket* pkt, bool block, int* serial);
 
+    // 视频消费者专用：仅当队首过期时，保留时钟及预解码窗口内最近的关键帧。
+    int skipToKeyframe(double clock, int expectedSerial, double lead = 0.0);
+
     // 控制接口
 
     /**
@@ -137,6 +140,7 @@ private:
 
     /// 内部清空实现（调用方须已持有 mutex_）
     void flushLocked();
+    void popLocked(AVPacket* out);
 
     Node* first_;            ///< 队首（消费端）
     Node* last_;             ///< 队尾（生产端）

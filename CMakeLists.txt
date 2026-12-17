@@ -2,7 +2,7 @@
 cmake_minimum_required(VERSION 3.16)
 
 # 声明项目名称、版本，启用 C 和 C++ 两种语言
-project(FluxPlayer VERSION 0.10.2 LANGUAGES C CXX)
+project(FluxPlayer VERSION 0.10.3 LANGUAGES C CXX)
 
 # macOS 上需要 Objective-C++ 才能编译 WebLogin_mac.mm（WKWebView 桥接层）
 if(APPLE)
@@ -284,6 +284,7 @@ target_compile_options(FluxPlayer PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)
 include(CTest)
 if(BUILD_TESTING)
     add_library(FluxPlayerCore STATIC
+        src/audio/AudioTempo.cpp
         src/core/SeekCoordinator.cpp
         src/core/FrameQueue.cpp
         src/core/PacketQueue.cpp
@@ -306,7 +307,7 @@ if(BUILD_TESTING)
         ${FFMPEG_ROOT}/include
     )
     target_link_directories(FluxPlayerCore PUBLIC ${FFMPEG_ROOT}/lib)
-    target_link_libraries(FluxPlayerCore PUBLIC avcodec avutil swresample swscale)
+    target_link_libraries(FluxPlayerCore PUBLIC avfilter avcodec avutil swresample swscale)
     target_compile_features(FluxPlayerCore PUBLIC cxx_std_17)
     target_compile_options(FluxPlayerCore PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)
 
@@ -405,9 +406,8 @@ target_link_libraries(FluxPlayer PRIVATE imgui tinyfiledialogs lua_static)
 # FFmpeg：添加头文件路径和库搜索路径，然后链接各个模块
 target_include_directories(FluxPlayer PRIVATE ${FFMPEG_ROOT}/include)
 target_link_directories(FluxPlayer PRIVATE ${FFMPEG_ROOT}/lib)
-target_link_libraries(FluxPlayer PRIVATE avformat avcodec avutil swscale swresample)
+target_link_libraries(FluxPlayer PRIVATE avformat avfilter avcodec avutil swscale swresample)
 if(WIN32 OR EXISTS "${FFMPEG_ROOT}/lib/libavfilter.dylib")
-    target_link_libraries(FluxPlayer PRIVATE avfilter)
     target_compile_definitions(FluxPlayer PRIVATE FLUXPLAYER_HAVE_SR_COLOR_FILTERS)
 endif()
 

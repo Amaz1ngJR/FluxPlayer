@@ -61,6 +61,8 @@ public:
 
     /** @brief 刷新解码器缓冲区，seek 操作后必须调用以清除残留帧 */
     void flush();
+    // 仅解码线程在送包前调用，参考帧判定交给 codec。
+    void setSkipNonReference(bool skip);
 
     // ==================== 视频属性 ====================
 

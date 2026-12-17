@@ -5,6 +5,11 @@
 
 #include "FluxPlayer/core/PacketQueue.h"
 #include "FluxPlayer/utils/Logger.h"
+#include <cmath>
+
+extern "C" {
+#include <libavutil/avutil.h>
+}
 
 namespace FluxPlayer {
 
@@ -85,6 +90,41 @@ void PacketQueue::putNullPacket(int streamIndex) {
     av_packet_free(&pkt);
 }
 
+void PacketQueue::popLocked(AVPacket* out) {
+    Node* node = first_;
+    first_ = node->next;
+    if (!first_) last_ = nullptr;
+    --nbPackets_;
+    byteSize_ -= node->pkt->size + static_cast<int64_t>(sizeof(Node));
+    durationTs_ -= node->pkt->duration;
+    if (out) av_packet_move_ref(out, node->pkt);
+    av_packet_free(&node->pkt);
+    delete node;
+}
+
+int PacketQueue::skipToKeyframe(double clock, int expectedSerial, double lead) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!first_ || abort_.load() || serial_ != expectedSerial || !std::isfinite(clock) ||
+        timeBase_.num <= 0 || timeBase_.den <= 0) return 0;
+    const double unit = av_q2d(timeBase_);
+    const auto head = first_->pkt->pts;
+    if (head == AV_NOPTS_VALUE || head * unit >= clock + lead - 0.25) return 0;
+
+    Node* target = nullptr;
+    for (auto* node = first_; node && node->pkt->data; node = node->next) {
+        const auto* pkt = node->pkt;
+        if (pkt->pts == AV_NOPTS_VALUE) break;
+        // 含 B 帧时 PTS 不是单调的，只在关键帧处判断是否越过时钟。
+        if (!(pkt->flags & AV_PKT_FLAG_KEY)) continue;
+        if (pkt->pts * unit > clock + lead) break;
+        if (pkt->pts > head) target = node;
+    }
+    if (!target) return 0;
+    const int before = nbPackets_;
+    while (first_ != target) popLocked(nullptr);
+    return before - nbPackets_;
+}
+
 int PacketQueue::get(AVPacket* pkt, bool block, int* serial) {
     std::unique_lock<std::mutex> lock(mutex_);
 
@@ -94,21 +134,8 @@ int PacketQueue::get(AVPacket* pkt, bool block, int* serial) {
         }
 
         if (first_) {
-            Node* node = first_;
-            first_ = node->next;
-            if (!first_) {
-                last_ = nullptr;
-            }
-            --nbPackets_;
-            byteSize_ -= node->pkt->size + static_cast<int64_t>(sizeof(Node));
-            durationTs_ -= node->pkt->duration;
-            // 转移数据所有权到调用方的 pkt
-            av_packet_move_ref(pkt, node->pkt);
-            if (serial) {
-                *serial = node->serial;
-            }
-            av_packet_free(&node->pkt);
-            delete node;
+            if (serial) *serial = first_->serial;
+            popLocked(pkt);
             return 1;
         }
 

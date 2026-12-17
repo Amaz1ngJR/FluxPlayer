@@ -1,8 +1,10 @@
 // FrameQueue：提交代际、消费凭证、keep-last 与音频相位。
 #include "FluxPlayer/core/FrameQueue.h"
+#include "FluxPlayer/audio/AudioTempo.h"
 #include "FluxPlayer/decoder/Frame.h"
 #include "TestHarness.h"
 
+#include <cmath>
 #include <vector>
 
 using FluxPlayer::Frame;
@@ -173,6 +175,76 @@ TEST(FrameQueue_AudioPhaseAdvancesAcrossCalls) {
     AudioSink after(1000, 1);
     CHECK(after.render(q, 1000, 1, 8000, 1.0) == 1000);
     CHECK_NEAR(after.pts[0], 20.0, 1e-6);
+}
+
+TEST(FrameQueue_TempoBelongsToQueuedPcmAcrossSpeedChange) {
+    FrameQueue q(4, false);
+    auto fast = makeAudioFrame(10.0, 8000, 1, 40);
+    fast.setAudioTempo(4.0);
+    auto normal = makeAudioFrame(10.02, 8000, 1, 40);
+    CHECK(q.trySubmit(fast, q.outputTag(0)) == FrameQueue::SubmitResult::Committed);
+    CHECK(q.trySubmit(normal, q.outputTag(0)) == FrameQueue::SubmitResult::Committed);
+    AudioSink sink(80, 1);
+    CHECK(sink.render(q, 80, 1, 8000, 1.0) == 80);
+    CHECK_NEAR(sink.end[39], 10.02, 1e-9);
+    CHECK_NEAR(sink.pts[40], 10.02, 1e-9);
+    CHECK_NEAR(sink.end[79], 10.025, 1e-9);
+}
+
+TEST(AudioTempo_SeekDropsHistoryAndSwitchDrainsOldRate) {
+    FluxPlayer::AudioTempo tempo;
+    int outputs = 0;
+    auto sink = [&](Frame& f) {
+        CHECK(f.getPTS() >= 20.0);
+        if (f.getPTS() < 21.0) CHECK(f.audioTempo() == 4.0);
+        else CHECK(f.audioTempo() == 1.0);
+        ++outputs;
+        return true;
+    };
+    auto push = [&](double start, double rate) {
+        auto f = makeAudioFrame(start, 48000, 1, 960);
+        av_samples_set_silence(f.getAVFrame()->data, 0, 960, 1, AV_SAMPLE_FMT_S16);
+        CHECK(tempo.push(f, rate, sink));
+    };
+    push(0.0, 4.0);
+    tempo.reset();
+    for (int i = 0; i < 50; ++i) push(20.0 + i * 0.02, 4.0);
+    CHECK(outputs > 0);
+    const int before = outputs;
+    push(21.0, 1.0);
+    CHECK(outputs > before + 1);
+    CHECK(tempo.finish(sink));
+}
+
+TEST(AudioTempo_PreservesPitchAndMediaTime) {
+    constexpr int hz = 48000;
+    for (double rate : {0.5, 1.0, 1.5, 2.0, 4.0, 8.0, 16.0}) {
+        FluxPlayer::AudioTempo tempo;
+        int count = 0, crossings = 0, last = 0;
+        auto sink = [&](Frame& f) {
+            CHECK_NEAR(f.getPTS(), count * rate / hz, 1e-6);
+            CHECK_NEAR(f.audioTempo(), rate, 1e-9);
+            const auto* av = f.getAVFrame();
+            const auto* samples = reinterpret_cast<const int16_t*>(av->data[0]);
+            for (int i = 0; i < av->nb_samples; ++i) {
+                if (last <= 0 && samples[i] > 0) ++crossings;
+                last = samples[i];
+            }
+            count += av->nb_samples;
+            return true;
+        };
+        for (int start = 0; start < 4 * hz; start += 960) {
+            auto f = makeAudioFrame(double(start) / hz, hz, 1, 960);
+            auto* samples = reinterpret_cast<int16_t*>(f.getAVFrame()->data[0]);
+            for (int i = 0; i < 960; ++i)
+                samples[i] = static_cast<int16_t>(12000 * std::sin(6.283185307 * 440 * (start + i) / hz));
+            CHECK(tempo.push(f, rate, sink));
+        }
+        CHECK(tempo.finish(sink));
+        CHECK_NEAR(double(count) / hz, 4.0 / rate, 0.05);
+        CHECK(count > 0);
+        if (count) CHECK_NEAR(double(crossings) * hz / count, 440.0, 8.0);
+    }
 }
 
 TEST(FrameQueue_AudioRejectsMismatchedFormat) {

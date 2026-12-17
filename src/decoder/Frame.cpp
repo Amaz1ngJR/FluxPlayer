@@ -30,7 +30,8 @@ Frame::Frame(Frame&& other) noexcept
     , m_pts(other.m_pts)
     , m_duration(other.m_duration)
     , m_type(other.m_type)
-    , m_ptsEstimated(other.m_ptsEstimated) {
+    , m_ptsEstimated(other.m_ptsEstimated)
+    , m_audioTempo(other.m_audioTempo) {
     other.m_frame = nullptr;
     other.m_ptsEstimated = false;
 }
@@ -45,6 +46,7 @@ Frame& Frame::operator=(Frame&& other) noexcept {
         m_duration = other.m_duration;
         m_type = other.m_type;
         m_ptsEstimated = other.m_ptsEstimated;
+        m_audioTempo = other.m_audioTempo;
         other.m_frame = nullptr;
         other.m_ptsEstimated = false;
     }
@@ -147,6 +149,7 @@ bool Frame::refFrom(const Frame& src) {
     m_duration = src.m_duration;
     m_type = src.m_type;
     m_ptsEstimated = src.m_ptsEstimated;
+    m_audioTempo = src.m_audioTempo;
     return true;
 }
 
@@ -157,9 +160,11 @@ void Frame::swap(Frame& other) noexcept {
     swap(m_duration, other.m_duration);
     swap(m_type, other.m_type);
     swap(m_ptsEstimated, other.m_ptsEstimated);
+    swap(m_audioTempo, other.m_audioTempo);
 }
 
 void Frame::unreference() {
+    m_audioTempo = 1.0;
     if (m_frame) {
         av_frame_unref(m_frame);
     }

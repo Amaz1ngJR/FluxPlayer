@@ -81,6 +81,8 @@ public:
 
     /** @brief 标记该帧 PTS 是否为估算值，详见 isPTSEstimated() */
     void setPTSEstimated(bool v) { m_ptsEstimated = v; }
+    double audioTempo() const { return m_audioTempo; }
+    void setAudioTempo(double rate) { m_audioTempo = rate; }
 
     /**
      * @brief 获取帧持续时间
@@ -197,6 +199,7 @@ private:
     double m_duration;      ///< 帧持续时间（秒）
     FrameType m_type;       ///< 帧类型（视频/音频）
     bool m_ptsEstimated = false;  ///< PTS 是否为帧间隔估算值（不应用于驱动主时钟）
+    double m_audioTempo = 1.0;  ///< 每秒输出 PCM 覆盖的媒体秒数，随帧跨越切速边界。
 };
 
 } // namespace FluxPlayer

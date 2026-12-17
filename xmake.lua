@@ -5,7 +5,7 @@
 add_rules("mode.debug", "mode.release")
 
 -- ===== 版本号（需与 CMakeLists.txt 的 project VERSION 保持同步） =====
-local version = "0.10.2"
+local version = "0.10.3"
 
 -- 项目基本信息
 set_project("FluxPlayer")
@@ -374,9 +374,8 @@ target("FluxPlayer")
     -- FFmpeg：添加头文件路径、库搜索路径，然后链接各模块
     add_includedirs(ffmpeg_root .. "/include")
     add_linkdirs(ffmpeg_root .. "/lib")
-    add_links("avformat", "avcodec", "avutil", "swscale", "swresample")
+    add_links("avformat", "avfilter", "avcodec", "avutil", "swscale", "swresample")
     if is_plat("windows") or os.isfile(ffmpeg_root .. "/lib/libavfilter.dylib") then
-        add_links("avfilter")
         add_defines("FLUXPLAYER_HAVE_SR_COLOR_FILTERS")
     end
 
@@ -570,6 +569,7 @@ target("FluxPlayerCoreTests")
     set_default(false)
     set_languages("c++17")
     add_files("tests/core/*.cpp")
+    add_files("src/audio/AudioTempo.cpp")
     add_files("src/core/SeekCoordinator.cpp")
     add_files("src/core/CommandQueue.cpp")
     add_files("src/ui/PlaybackShortcuts.cpp")
@@ -589,7 +589,7 @@ target("FluxPlayerCoreTests")
     add_includedirs("include")
     add_includedirs(ffmpeg_root .. "/include")
     add_linkdirs(ffmpeg_root .. "/lib")
-    add_links("avcodec", "avutil", "swscale", "swresample")
+    add_links("avfilter", "avcodec", "avutil", "swscale", "swresample")
     add_cxxflags("/utf-8", {tools = {"cl", "clang_cl"}})
     if is_plat("macosx") then
         add_rpathdirs("@executable_path")

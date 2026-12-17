@@ -52,10 +52,22 @@ TEST(Video_LiveCatchupDropsLaggingFramesUpToLimit) {
     CHECK(VS::decide(in).decision != FrameDecision::DropCatchup);
 }
 
-TEST(Video_NonLiveNeverCatchupDrops) {
+TEST(Video_NormalSpeedNonLiveDoesNotCatchupDrop) {
     auto in = base(9.0, 10.0);
     in.maxCatchupDrops = 5;
     CHECK(VS::decide(in).decision == FrameDecision::Present);
+}
+
+TEST(Video_FastPlaybackCoalescesDueFramesExceptSeek) {
+    auto in = base(9.8, 10.0);
+    in.playbackRate = 4.0;
+    in.maxCatchupDrops = 8;
+    CHECK(VS::decide(in).decision == FrameDecision::DropCatchup);
+    in.presentingSeek = true;
+    CHECK(VS::decide(in).decision == FrameDecision::Present);
+    in.presentingSeek = false;
+    in.framePTS = 10.5;
+    CHECK(VS::decide(in).decision == FrameDecision::Wait);
 }
 
 TEST(Video_SpeedDropRespectsLimit) {

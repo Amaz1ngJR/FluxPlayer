@@ -541,7 +541,7 @@ Rename-Item -LiteralPath "$env:TEMP\.xmake0\2.9.9+dev.a6af349ad" -NewName "2.9.9
 
 ```bash
 # Ubuntu / Debian
-sudo apt install libavformat-dev libavcodec-dev libavutil-dev libswscale-dev libswresample-dev libasound2-dev
+sudo apt install libavformat-dev libavcodec-dev libavfilter-dev libavutil-dev libswscale-dev libswresample-dev libasound2-dev
 
 # Fedora
 sudo dnf install ffmpeg-devel alsa-lib-devel
@@ -1174,11 +1174,9 @@ ffmpeg -re -stream_loop -1 -i test.mp4 -c copy -f flv rtmp://localhost:1935/stre
 ### 高倍速播放
 
 - 候选倍速档位：0.5x / 0.75x / 1.0x / 1.25x / 1.5x / 2.0x / 4.0x / 8.0x / 16.0x；菜单只显示不超过当前能力上限的档位，不表示所有设备都支持到 16x。启动时即触发后台检测，打开媒体后根据当前分辨率更新，Lua 每帧刷新，设置入口再次校验。
-- 音频变速：最近邻重采样（改��音调），8x 时每次回调消耗 8 倍音频数据并压缩播放
-- 智能抽帧（≥2x，本地文件 + 硬件加速）：按固定间隔保留帧（8x 时每 8 帧保留 1 帧），保持原视频 fps 渲染，避免高倍速时渲染性能瓶颈
-- 帧类型优先级：永不丢弃 I 帧（关键帧），优先丢弃 B 帧（双向预测帧），按间隔保留 P 帧（前向预测帧）
-- 时钟推进：音频时钟通过插值按 `elapsed × playbackRate` 推进，视频时钟跟随，进度条以倍速推进
-- 自动降级：网络流或软件解码时使用概率丢帧策略（低倍速兼容模式）
+- 音频变速：1x 直接播放原始 PCM，其他档位由音频解码线程使用 FFmpeg `atempo` 保持音调，超过 2x 时串联多级滤镜。设备回调按正常采样率读取，不跳样。
+- 音频时钟：每帧 PCM 记录自己的媒体时间跨度，切速前已排队的音频按原速率结算。跳转会丢弃旧滤镜历史，自然结束时先排空尾音。
+- 点播快放：按主时钟选取已到期的最新画面。解码负载较高时允许解码器跳过非参考帧，持续落后时从已缓存的关键帧追赶，不改变音频播放位置。实际画面流畅度仍受源帧率、关键帧间隔和设备性能影响。
 
 ### 网络流处理
 

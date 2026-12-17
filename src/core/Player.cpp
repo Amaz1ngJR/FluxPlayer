@@ -771,7 +771,7 @@ bool Player::selectVideoFrame(Frame& selectedFrame, int64_t seekStarted, bool pr
         input.presentingSeek = presentSeekFrame;
         input.isLive = isLiveStream_;
         input.hasAudio = session_.audioOutput_ != nullptr;
-        input.speedDrop = !presentSeekFrame && input.playbackRate > 1.0 &&
+        input.speedDrop = isLiveStream_ && !presentSeekFrame && input.playbackRate > 1.0 &&
             shouldDropFrameForSpeed(leasedFrame.getAVFrame(), input.playbackRate);
         input.droppedThisTick = dropped;
         input.maxCatchupDrops = maxCatchupDrops;
@@ -913,9 +913,14 @@ void Player::updatePlaybackStats(double currentTime, double& lastPrint, size_t& 
     }
 
     int underruns = audioUnderrunCount_.load();
-    LOG_INFO("Status - FPS: " + std::to_string(static_cast<int>(currentFPS_.load())) +
-            " | VClock: " + std::to_string(session_.clockController_->avSync()->getVideoClock()) + "s" +
-            " | AClock: " + std::to_string(session_.clockController_->avSync()->getAudioClock()) + "s" +
+    const auto* sync = session_.clockController_->avSync();
+    const double videoTime = sync->getVideoClock();
+    const double audioTime = sync->getAudioClock();
+    LOG_INFO("Status - LoopFPS: " + std::to_string(static_cast<int>(currentFPS_.load())) +
+            " | Rate: " + std::to_string(playbackRate_.load()) + "x" +
+            " | VClock: " + std::to_string(videoTime) + "s" +
+            " | AClock: " + std::to_string(audioTime) + "s" +
+            (hasVideoStream_ && hasAudioStream_ ? " | V-A: " + std::to_string(videoTime - audioTime) + "s" : "") +
             " | Dropped: " + std::to_string(droppedFrames_.load()) +
             " | VQueue: " + std::to_string(videoQueueSize) +
             " | AQueue: " + std::to_string(audioQueueSize) +
@@ -1131,7 +1136,7 @@ void Player::startWorkerThreads() {
         audioSampleRate_, droppedFrames_, firstFrameSerial_,
         firstFrameSignaled_, hasVideoStream_, lastEnqueuedVideoPTS_,
         session_.ptsNormalizer_, session_.realtimeSubtitles_, session_.videoDecoder_,
-        videoFrameInterval_
+        videoFrameInterval_, playbackRate_
     };
     // 创建并启动 Worker 对象
     session_.demuxWorker_ = std::make_unique<DemuxWorker>(pipeline, demux, static_cast<DemuxProgress&>(*this));
@@ -1606,7 +1611,7 @@ size_t Player::audioOutputCallback(uint8_t* buffer, size_t bufferSize) {
     auto* queue = session_.queueManager_->audioFrameQueue();
     if (queue && frames <= audioCoverageStarts_.size()) {
         audioCoverageCount_ = queue->renderAudio(buffer, frames, audioChannels_, audioSampleRate_,
-            playbackRate_.load(), audioCoverageStarts_.data(), audioCoverageEnds_.data());
+            1.0, audioCoverageStarts_.data(), audioCoverageEnds_.data());
         audioQueueDepth_.store(queue->size());
     }
     if (audioCoverageCount_ < frames) audioUnderrunCount_.fetch_add(1);
