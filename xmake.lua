@@ -5,7 +5,7 @@
 add_rules("mode.debug", "mode.release")
 
 -- ===== 版本号（需与 CMakeLists.txt 的 project VERSION 保持同步） =====
-local version = "0.10.3"
+local version = "0.10.4"
 
 -- 项目基本信息
 set_project("FluxPlayer")
@@ -39,18 +39,6 @@ option("tcp_log")
     set_default(false)
     set_showmenu(true)
     set_description("Enable TCP log server for remote log viewing")
-option_end()
-
-option("whisper_root")
-    set_default("")
-    set_showmenu(true)
-    set_description("Whisper source directory; empty uses third_party/whisper.cpp")
-option_end()
-
-option("ai_subtitles")
-    set_default(true)
-    set_showmenu(true)
-    set_description("Build local AI subtitles with the vendored Whisper library")
 option_end()
 
 -- ========================
@@ -216,69 +204,6 @@ rule("flux.ort.asset")
 target("FluxPlayer")
     set_kind("binary")  -- 编译为可执行文件
     add_cxxflags("/utf-8", {tools = {"cl", "clang_cl"}})
-    local whisper_root = get_config("whisper_root")
-    if not whisper_root or #whisper_root == 0 then whisper_root = "third_party/whisper.cpp" end
-    if has_config("ai_subtitles") then
-        local whisper_build = path.join("build", "whisper", get_config("plat") or os.host(), get_config("arch") or os.arch(), get_config("mode") or "release")
-        -- Keep Ninja's cache separate from previous MinGW Makefiles builds.
-        if is_plat("windows") then
-            whisper_build = path.join(whisper_build, "ninja")
-        end
-        local whisper_mode = get_config("mode") == "debug" and "Debug" or "Release"
-        add_defines("FLUX_WHISPER=1")
-        add_includedirs(path.join(whisper_root, "include"), path.join(whisper_root, "ggml/include"))
-        add_linkdirs(path.join(whisper_build, "lib"))
-        add_links("whisper", "ggml", "ggml-cpu")
-        if is_plat("macosx") then
-            add_links("ggml-blas", "ggml-metal")
-            add_frameworks("Accelerate", "Foundation", "Metal", "MetalKit")
-        end
-        add_links("ggml-base")
-        if is_plat("windows") then
-            -- CMake's OpenMP dependency does not propagate through static
-            -- archives to xmake. Keep the runtime after GGML in the link order.
-            add_syslinks("gomp")
-        end
-        -- Use the same CMake library graph as the main build, with static archives
-        -- in a stable directory. Empty legacy whisper_root no longer disables ASR.
-        before_build(function(target)
-            local builddir = path.absolute(whisper_build)
-            local cc = target:tool("cc")
-            local cxx = target:tool("cxx")
-            -- xmake may omit .exe even for absolute Windows tool paths;
-            -- CMake requires those paths to name an existing file.
-            if target:is_plat("windows") then
-                if not os.isfile(cc) and os.isfile(cc .. ".exe") then
-                    cc = cc .. ".exe"
-                end
-                if not os.isfile(cxx) and os.isfile(cxx .. ".exe") then
-                    cxx = cxx .. ".exe"
-                end
-            end
-            local args = {"-S", path.absolute("scripts/whisper"), "-B", builddir,
-                "-DFLUX_WHISPER_SOURCE_DIR=" .. path.absolute(whisper_root),
-                "-DCMAKE_BUILD_TYPE=" .. whisper_mode,
-                "-DCMAKE_C_COMPILER=" .. cc, "-DCMAKE_CXX_COMPILER=" .. cxx,
-                "-DGGML_BLAS=" .. (target:is_plat("macosx") and "ON" or "OFF"),
-                "-DGGML_METAL=" .. (target:is_plat("macosx") and "ON" or "OFF")}
-            if target:is_plat("macosx") then
-                table.insert(args, "-DCMAKE_OSX_ARCHITECTURES=" .. target:arch())
-            elseif target:is_plat("windows") then
-                import("lib.detect.find_tool")
-                local ninja = find_tool("ninja", {paths = {path.directory(cc)}})
-                assert(ninja, "Ninja is required to build Whisper; install Ninja and add it to PATH.")
-                table.insert(args, "-G")
-                table.insert(args, "Ninja")
-                table.insert(args, "-DCMAKE_MAKE_PROGRAM=" .. ninja.program)
-                table.insert(args, "-DCMAKE_ASM_COMPILER=" .. cc)
-            end
-            os.vrunv("cmake", args)
-            os.vrunv("cmake", {"--build", builddir, "--target", "whisper", "--config",
-                whisper_mode, "--parallel", "4"})
-            os.mkdir("build/bin/resources/licenses/whisper")
-            os.cp(path.join(whisper_root, "LICENSE"), "build/bin/resources/licenses/whisper/LICENSE")
-        end)
-    end
 
     -- CMake 和 xmake 共用最终运行目录。后执行的构建可以覆盖 FluxPlayer.exe，
     -- 但两者的对象文件与缓存分别留在 build/cmake、build/windows，不会互相污染。
@@ -479,15 +404,6 @@ target("FluxPlayer")
         local resources_dir = path.join(target:targetdir(), "resources")
         os.mkdir(resources_dir)
         cp_if_changed("source/pic2.png", resources_dir)
-        -- Match CMake: only the built-in small Q3_K model is deployed.
-        for _, base in ipairs({source_dst, resources_dir}) do
-            local model_dir = path.join(base, "models/whisper")
-            os.tryrm(model_dir)
-            os.mkdir(model_dir)
-            for _, name in ipairs({"ggml-small-q3_k.bin", "README.md"}) do
-                cp_if_changed(path.join("source/models/whisper", name), model_dir)
-            end
-        end
         -- 模型采用明确白名单；清理两个部署目录，避免增量构建残留旧模型。
         for _, base in ipairs({source_dst, resources_dir}) do
             local model_dir = path.join(base, "models/realesrgan")
@@ -532,9 +448,6 @@ target("FluxPlayer")
             -- MinGW 运行时 DLL：从编译器同目录拷贝，方便直接从 build/bin 启动调试
             -- （与 CMakeLists.txt 的 POST_BUILD 逻辑保持一致）
             local mingw_dlls = {"libstdc++-6.dll", "libgcc_s_seh-1.dll", "libwinpthread-1.dll"}
-            if has_config("ai_subtitles") then
-                table.insert(mingw_dlls, "libgomp-1.dll")
-            end
             local mingw_bin = path.directory(target:tool("cxx"))
             for _, dll in ipairs(mingw_dlls) do
                 local src = path.join(mingw_bin, dll)
@@ -570,6 +483,8 @@ target("FluxPlayerCoreTests")
     set_languages("c++17")
     add_files("tests/core/*.cpp")
     add_files("src/audio/AudioTempo.cpp")
+    add_files("src/utils/H264NalTransformer.cpp")
+    add_includedirs("third_party")
     add_files("src/core/SeekCoordinator.cpp")
     add_files("src/core/CommandQueue.cpp")
     add_files("src/ui/PlaybackShortcuts.cpp")

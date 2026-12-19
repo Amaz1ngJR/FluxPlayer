@@ -1,5 +1,7 @@
 # P0 本地媒体样本
 
+`hdr_pq_test.mp4` 是随仓库保留的 HDR/PQ 测试素材，不参与启动测速或安装包分发。下面的脚本生成独立的回归素材，`av.mp4` 等生成文件无需复制到 `source/video/`。
+
 需要 Python 3.6+ 和 PATH 中同一套 `ffmpeg`、`ffprobe`（FFmpeg 4，启用
 lavfi、libx264、AAC 和 PNG）。在仓库根目录执行；Homebrew 的 `ffmpeg@4`
 未加入 PATH 时先执行第一行：

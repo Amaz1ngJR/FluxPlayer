@@ -126,25 +126,21 @@ std::optional<PerformanceEstimate> runDecodeBenchmark() {
     int decodedFrames = 0;
     const int videoStreamIndex = demuxer.getVideoStreamIndex();
     const auto started = std::chrono::steady_clock::now();
+    const auto deadline = started + std::chrono::duration<double>(kBenchmarkMaxWallSeconds);
 
-    while (decodedFrames < kBenchmarkMaxFrames) {
-        const auto now = std::chrono::steady_clock::now();
-        const double elapsed = std::chrono::duration<double>(now - started).count();
-        if (elapsed >= kBenchmarkMaxWallSeconds) {
-            break;
-        }
+    while (decodedFrames < kBenchmarkMaxFrames && std::chrono::steady_clock::now() < deadline) {
+        // 仅在正常 EOF 时发送空包，计入 B 帧重排和多线程解码延迟的尾帧。
+        const bool drain = !demuxer.readPacket(packet);
+        if (drain && demuxer.getLastReadError() != AVERROR_EOF) break;
 
-        if (!demuxer.readPacket(packet)) {
-            break;
-        }
-
-        if (packet->stream_index == videoStreamIndex) {
+        if (drain || packet->stream_index == videoStreamIndex) {
             bool retry;
             do {
-                decoder.sendPacket(packet);
+                decoder.sendPacket(drain ? nullptr : packet);
                 retry = decoder.lastResult() == AVERROR(EAGAIN);
                 bool received = false;
-                while (decodedFrames < kBenchmarkMaxFrames && decoder.receiveFrame(rawFrame)) {
+                while (decodedFrames < kBenchmarkMaxFrames && std::chrono::steady_clock::now() < deadline &&
+                       decoder.receiveFrame(rawFrame)) {
                     received = true;
                     if (decoder.prepareFrame(rawFrame.getAVFrame(), preparedFrame)) {
                         ++decodedFrames;
@@ -153,10 +149,11 @@ std::optional<PerformanceEstimate> runDecodeBenchmark() {
                     rawFrame.unreference();
                 }
                 if (!received) break;
-            } while (retry && decodedFrames < kBenchmarkMaxFrames);
+            } while (retry && decodedFrames < kBenchmarkMaxFrames && std::chrono::steady_clock::now() < deadline);
         }
 
         av_packet_unref(packet);
+        if (drain) break;
     }
 
     av_packet_unref(packet);

@@ -483,15 +483,8 @@ std::string optionsText(const SettingEntry& entry, bool chinese) {
 std::vector<std::unordered_map<std::string, std::string>>
 Controller::provideLuaData(const std::string& name) const {
     if (name == "subtitle") {
-        std::string correction;
-        const auto parts = player_.getSubtitleParts(&correction);
-        const auto status = player_.getRealtimeSubtitleStatus();
-        const auto text = !status.empty() && parts.first == status ? translateUi(status) : parts.first;
-        return {{{"text", subtitleEnabled_ ? text : ""},
-                 {"pendingText", subtitleEnabled_ ? parts.second : ""},
-                 {"correctionText", subtitleEnabled_ ? correction : ""},
+        return {{{"text", subtitleEnabled_ ? player_.getSubtitleText() : ""},
                  {"fontScale", std::to_string(Config::getInstance().read(&Config::Settings::subtitleFontScale))},
-                 {"aiStatus", status},
                  {"controlsVisible", visible_ ? "true" : "false"}}};
     }
     if (name == "qualities") {

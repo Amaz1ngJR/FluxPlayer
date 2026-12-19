@@ -16,7 +16,6 @@
 #include "FluxPlayer/audio/AudioOutput.h"
 #include "FluxPlayer/core/PlayerState.h"
 #include "FluxPlayer/utils/Logger.h"
-#include "FluxPlayer/subtitle/RealtimeSubtitles.h"
 
 #include <algorithm>
 #include <cmath>
@@ -245,7 +244,6 @@ void DecodeWorker::runAudio() {
         if (serial != lastSerial) {
             audioDecoder_->flush();
             tempo_.reset();
-            if (ports_.realtimeSubtitles_) ports_.realtimeSubtitles_->reset(serial);
             // 帧队列已由控制路径清空，残留消费偏移按凭证身份失效。
             progress_.reportStreamDrained(false, false);  // 退出 EOF 停泊态，恢复消费
             lastSerial = serial;
@@ -300,16 +298,12 @@ void DecodeWorker::runAudio() {
             if (!normalizeAudioPTS(rawFrame)) {
                 continue;  // 无效帧已在 normalize 内丢弃
             }
-            bool audioAccepted = false;
             const auto request = pipeline_.seekState_.snapshot([](SeekState::Snapshot&){});
-            if (!enqueueAudioFrame(rawFrame, serial, request.generation, request.demuxReady, &audioAccepted)) {
+            if (!enqueueAudioFrame(rawFrame, serial, request.generation, request.demuxReady)) {
                 rawFrame.unreference();
                 if (shouldQuit_.load() || audioPktQueue_->serial() != serial) break;
                 continue;
             }
-            // 字幕始终使用原始音频，不受 atempo 的延迟和分块影响。
-            if (audioAccepted && ports_.realtimeSubtitles_ && audioPktQueue_->serial() == serial)
-                ports_.realtimeSubtitles_->push(rawFrame.getAVFrame(), rawFrame.getPTS(), serial);
             rawFrame.unreference();
             checkPrebufferComplete();
         }
@@ -328,7 +322,6 @@ void DecodeWorker::runAudio() {
             tempo_.finish([&](Frame& frame) {
                 return submitAudio(frame, serial, request.generation, request.demuxReady);
             });
-            if (ports_.realtimeSubtitles_) ports_.realtimeSubtitles_->finish(serial);
             // 确认 receive EOF 后停泊，等待 Seek 的新 serial 或 abort。
             std::lock_guard<std::mutex> lock(pipeline_.audioCallbackMutex_);
             if (audioPktQueue_->serial() == serial) progress_.reportStreamDrained(false, true);
@@ -552,8 +545,7 @@ bool DecodeWorker::enqueueVideoFrame(Frame& rawFrame, int serial) {
 }
 
 bool DecodeWorker::enqueueAudioFrame(Frame& rawFrame, int serial, uint64_t requestId,
-                                     bool demuxReady, bool* accepted) {
-    if (accepted) *accepted = false;
+                                     bool demuxReady) {
     auto* audioPktQueue_ = pipeline_.queueManager_->audioPacketQueue();
     auto& audioDecoder_ = ports_.audioDecoder_;
     auto& clockController_ = pipeline_.clockController_;
@@ -632,7 +624,6 @@ bool DecodeWorker::enqueueAudioFrame(Frame& rawFrame, int serial, uint64_t reque
         pipeline_.inputReadFailure_.store(AVERROR(EIO));
         pipeline_.shouldQuit_.store(true);
     }
-    if (accepted) *accepted = ok;
     return ok;
 }
 

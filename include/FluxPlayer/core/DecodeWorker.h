@@ -54,7 +54,7 @@ private:
     bool normalizeAudioPTS(Frame& rawFrame);
     bool enqueueVideoFrame(Frame& rawFrame, int serial);
     bool enqueueAudioFrame(Frame& rawFrame, int serial, uint64_t requestId,
-                           bool demuxReady, bool* accepted);
+                           bool demuxReady);
     bool submitAudio(Frame& pcm, int serial, uint64_t requestId, bool align);
     bool submitPreparedFrame(Frame& frame, FrameQueue* queue, PacketQueue* packets, FrameQueue::Tag tag);
     AudioTempo tempo_;

@@ -193,8 +193,8 @@ bool applyIniSetting(Settings& s, const std::string& key, const std::string& val
         {"screenshotSound", &Settings::screenshotSound}, {"screenshotSoundEnabled", &Settings::screenshotSound},
         {"screenshotToast", &Settings::screenshotToast}, {"screenshotToastEnabled", &Settings::screenshotToast},
         {"screenshotFlash", &Settings::screenshotFlash}, {"screenshotFlashEnabled", &Settings::screenshotFlash},
-        {"subtitleEnabled", &Settings::subtitleEnabled}, {"aiSubtitlesEnabled", &Settings::aiSubtitlesEnabled},
-        {"aiSubtitleGpu", &Settings::aiSubtitleGpu}, {"frameInterpolation", &Settings::frameInterpolation},
+        {"subtitleEnabled", &Settings::subtitleEnabled},
+        {"frameInterpolation", &Settings::frameInterpolation},
         {"proxyEnabled", &Settings::proxyEnabled}, {"skinHotReload", &Settings::skinHotReload},
         {"lockAspectOnResize", &Settings::lockAspectOnResize},
         {"hdrToneMap", &Settings::hdrToneMap},
@@ -218,16 +218,12 @@ bool applyIniSetting(Settings& s, const std::string& key, const std::string& val
     } else if (key == "screenshotFormat") {
         if (value != "png" && value != "jpg" && value != "yuv" && value != "nv12") return false;
         s.screenshotFormat = value;
-    } else if (key == "aiSubtitleHints") {
-        if (value.size() > 1024 || value.find('\r') != std::string::npos) return false;
-        s.aiSubtitleHints = value;
     } else if (key == "skinId") {
         if (value.empty()) return false;
         s.skinId = value;
     } else if (key == "uiLanguage") {
         s.uiLanguage = value == "zh-CN" ? "zh-CN" : "en";
-    } else if (key == "aiSubtitleLanguage") s.aiSubtitleLanguage = value.empty() ? "auto" : value;
-    else if (key == "logFilePath") {
+    } else if (key == "logFilePath") {
         // 日志文件本身由 Logger 建父目录，这里只挡掉已被损坏的路径。
         if (value.empty()) return false;
         if (isMangledPath(value)) {
@@ -240,7 +236,6 @@ bool applyIniSetting(Settings& s, const std::string& key, const std::string& val
     else if (key == "screenshotDir") return sanitizeDirSetting(value, s.screenshotDir, mangled);
     else if (key == "recordDir") return sanitizeDirSetting(value, s.recordDir, mangled);
     else if (key == "subtitleFontPath") s.subtitleFontPath = value;
-    else if (key == "aiSubtitleModel") s.aiSubtitleModel = value;
     else if (key == "httpProxy") s.httpProxy = value;
     else if (key == "socksProxy") s.socksProxy = value;
     else if (key == "picturePreset") {
@@ -408,12 +403,6 @@ bool Config::save() {
     file << "hwaccel=" << (settings_.hwaccel ? "true" : "false") << "\n\n";
 
     file << "[Subtitle]\n";
-    file << "# AI settings apply when opening media; local Whisper model required\n";
-    file << "aiSubtitlesEnabled=" << (settings_.aiSubtitlesEnabled ? "true" : "false") << "\n";
-    file << "aiSubtitleModel=" << settings_.aiSubtitleModel << "\n";
-    file << "aiSubtitleLanguage=" << settings_.aiSubtitleLanguage << "\n";
-    file << "aiSubtitleGpu=" << (settings_.aiSubtitleGpu ? "true" : "false") << "\n";
-    file << "aiSubtitleHints=" << settings_.aiSubtitleHints << "\n";
     file << "# subtitleEnabled: 是否启用内嵌字幕流解码与渲染 (true / false)\n";
     file << "subtitleEnabled=" << (settings_.subtitleEnabled ? "true" : "false") << "\n";
     file << "# subtitleFontScale: 字幕字体缩放比例 (0.5 ~ 4.0)\n";

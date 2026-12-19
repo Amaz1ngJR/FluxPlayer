@@ -26,7 +26,7 @@
 
 ## 功能特性
 
-- 💬 本地 AI 实时字幕（可选 whisper.cpp）：后台识别音频，无需 API Key，支持模型/语言/GPU 设置，复用 Lua 字幕层。使用方式与延迟限制见 [实时字幕](docs/实时字幕.md)。
+- 🌏 两套内置皮肤均支持在 **设置 → 外观** 中即时切换简体中文和英文。
 
 - 🎬 支持主流视频格式（MP4、MKV、AVI、FLV、MOV 等）
 - 🌐 支持网络流播放（RTSP、RTMP、HTTP、HLS）；Demuxer 已接入停止中断与 open/probe/read/seek 分阶段预算，RTMP 探测使用独立 30 秒预算，保留 FFmpeg 已成功返回的探测结果；OpeningScreen 的输入打开/探测已后台化，画质候选支持 latest-wins 与取消，DASH 管道写端使用可取消的非阻塞等待。
@@ -267,25 +267,30 @@ FluxPlayer/
 ├── src/                  # 源代码
 │   ├── main.cpp
 │   ├── audio/            # 音频输出 (AudioOutput)
-│   ├── core/             # 播放器核心（Player 门面 + 命令队列 CommandQueue + 状态机 StateManager + 时钟 ClockController + 队列管理 QueueManager + 读包 DemuxWorker + 解码 DecodeWorker + 录制 RecordingService + AVSync / MediaInfo / FrameQueue / PacketQueue / PTSNormalizer）
+│   ├── core/             # 播放控制与调度（Player、CommandQueue、SeekCoordinator、VideoScheduler、AVSync）
+│   │                     # 读包、解码与录制（DemuxWorker、DecodeWorker、PacketQueue、FrameQueue、RecordingService）
 │   ├── decoder/          # 解码器 (Demuxer, VideoDecoder, AudioDecoder, Frame)
 │   ├── recorder/         # 录制器 (Recorder)
-│   ├── renderer/         # OpenGL 渲染 (GLRenderer, Shader)
-│   ├── subtitle/         # 字幕模块 (SubtitleDecoder, SubtitleManager)
+│   ├── renderer/         # OpenGL 渲染、硬件帧互操作与画质处理（GLRenderer、HardwareFrameInterop、VideoPipeline）
+│   ├── subtitle/         # 内嵌文本字幕解码与管理（SubtitleDecoder、SubtitleManager）
 │   ├── video/            # 视频后处理 (FrameInterpolator 帧插值)
-│   ├── ui/               # UI 宿主与渲染引擎（Window, Controller, HomeScreen, MergeScreen, OpeningScreen, UiContext, Toast）
+│   ├── ui/               # 窗口、播放主循环和交互（Window、PlaybackHost、PlaybackShortcuts、Controller、UiLanguage）
 │   │   ├── FluxUI/       # 后端无关的 Widget 树 / DrawCommand（FluxUI.cpp）与 ImGui 渲染后端（ImGuiBackend.cpp）
 │   │   ├── LuaSkinLoader.cpp   # 读取 <id>.lua 静态 token → SkinSnapshot
 │   │   ├── LuaSkinRuntime.cpp  # Lua 沙箱 VM、Surface 执行、事件分发、数据注入
 │   │   ├── SkinManager.cpp     # 候选发现、热重载、原子快照交换
 │   │   ├── SettingsSchema.cpp  # 设置项注册表：键名 → 类型 + 读 + 写（驱动设置面板）
 │   │   └── SkinRenderer.cpp    # 非 Lua 页面仍使用的通用 ImGui helper
-│   └── utils/            # 工具 (Config, Logger, Timer, Screenshot, SystemSound, MediaSource, CookieStore, WebLogin, DashMerger, VideoMerger, VideoFramePreviewer, HWAccelDevice, HardwareInfo, Downloader, HistoryStore)
-├── include/FluxPlayer/   # 头文件
+│   └── utils/            # 网页捕获与媒体处理（BrowserCapture、H264NalTransformer、Downloader、VideoMerger）及通用工具
+├── include/FluxPlayer/   # 模块头文件，含播放会话 PlaybackSession 和工作线程接口 WorkerPorts
 ├── source/UI/skins/      # Lua 皮肤包；每个目录以 <id>.lua 作为入口，SVG/PNG 为预览或皮肤资源
 ├── assets/shaders/       # GLSL 着色器
-├── docs/                 # 技术文档
-├── third_party/          # GLFW, GLAD, ImGui, GLM, tinyfiledialogs, Lua 5.4.8, stb, FFmpeg (Win/Mac)
+├── docs/                 # 架构纵览（ANALYSIS.md）与专题技术文档
+├── tests/
+│   ├── core/             # 核心单元测试
+│   ├── integration/      # 播放与录制回归探针
+│   └── media/            # 本地测试素材生成脚本
+├── third_party/          # FFmpeg (Win/Mac)、GLFW、GLAD、ImGui、Lua、cctv_h5e 等
 ├── scripts/              # 构建辅助脚本
 ├── CMakeLists.txt
 └── xmake.lua
@@ -293,180 +298,66 @@ FluxPlayer/
 
 ## 总体架构图
 
-### 图一：控制流（命令队列）
+### 图一：播放控制与命令队列
 
-UI 线程不直接修改播放器内部状态，所有操作（Seek、Pause、Stop 等）封装成命令投入 `CommandQueue`。控制线程（即主线程）在每帧渲染前调用 `pumpCommands()` 取出命令串行执行，再分发给各组件处理，从而彻底消除多线程并发修改状态的问题。
+暂停、恢复、跳转等操作通过 `Player` 提交到 `CommandQueue`。主线程中的 `PlaybackHost` 每轮调用 `Player::tick()`，在渲染前由 `pumpCommands()` 取出并串行执行待处理命令。
 
-```plantuml
-@startuml
-skinparam backgroundColor #FFFFFF
-skinparam defaultFontName "Microsoft YaHei,SimHei,Arial"
-skinparam componentFontSize 14
-skinparam noteFontSize 12
-skinparam nodesep 60
-skinparam ranksep 80
+```mermaid
+flowchart TB
+    UI["Controller · 界面操作"] --> API["Player 播放控制接口"]
+    Keys["PlaybackShortcuts · 快捷键"] --> API
+    API -->|post| Queue[(CommandQueue)]
 
-<style>
-component {
-    Padding 10
-    Margin 5
-}
-</style>
-
-package "UI 线程" as ui_thread #FFFDE7 {
-    component "  Controller  " as ctrl
-}
-
-queue "  CommandQueue  " as cmdq #FFE0B2
-
-package "控制线程" as ctrl_thread #E3F2FD {
-    component "  pumpCommands()  " as pump
-    component "  StateManager  " as state
-    component "  ClockController  " as clock
-    component "  QueueManager  " as qmgr
-    component "  RecordingService  " as rec
-    component "  GLRenderer  " as gl
-}
-
-ctrl -down-> cmdq : "  post(cmd)  "
-cmdq -down-> pump : "  drain()  "
-
-pump -down-> state
-pump -down-> clock
-pump -down-> qmgr
-pump -down-> rec
-pump -down-> gl
-
-note right of ctrl
-  用户交互
-  ————————
-  拖动进度条
-  点击按钮
-  快捷键
-end note
-
-note right of cmdq
-  命令类型
-  ————————
-  SeekCommand
-  PauseCommand
-  ResumeCommand
-  StopCommand
-  SetSpeedCommand
-  SwitchQualityCommand
-end note
-
-note bottom of pump
-  串行执行保证
-  ————————————————
-  每帧渲染前统一处理命令
-  消除多线程竞态条件
-end note
-
-@enduml
+    subgraph Main["主线程 · 播放循环"]
+        Host["PlaybackHost"] --> Tick["Player::tick()"]
+        Tick --> Pump["pumpCommands()"]
+        Pump --> State["StateManager<br/>播放状态"]
+        Pump --> Clock["ClockController<br/>时钟与倍速"]
+        Pump --> Seek["SeekCoordinator<br/>跳转协调"]
+        Pump --> Record["RecordingService<br/>录制控制"]
+    end
+    Queue -->|drain| Pump
+    Seek -.->|请求定位| Demux["DemuxWorker"]
 ```
 
-### 图二：数据流（三线程解耦）
+### 图二：媒体输入、解码与输出
 
-媒体数据经由三条独立线程流转：**DemuxWorker** 从文件/网络读包分发到两条 PacketQueue；**DecodeWorker(Video/Audio)** 各自取包解码后放入 FrameQueue；主线程从 videoFrameQueue 取帧渲染，平台音频回调从 audioFrameQueue 取帧播放。视频和音频队列完全独立——视频队列堵住只会阻塞视频解码线程，音频可以持续产帧，从根本上消除了「视频卡顿导致音频饿死」的死锁。`serial` 序号用于 seek：每次 seek 时递增 serial，decode 线程检测到 serial 变化即丢弃旧包，画面立刻切换到新位置。
+`DemuxWorker` 将压缩包分发到独立的音视频队列，两个 `DecodeWorker` 分别解码。主线程调度并渲染视频帧，平台音频回调消费音频帧。实线表示媒体数据流，虚线表示时钟与同步信息。
 
-```plantuml
-@startuml
-skinparam backgroundColor #FFFFFF
-skinparam defaultFontName "Arial"
-skinparam ArrowColor #333333
-skinparam ArrowThickness 2
+```mermaid
+flowchart TB
+    Source["本地文件 / 网络流"] --> Input
+    Browser["BrowserCapture · 网页捕获"] -->|媒体地址与请求信息| Input
 
-storage "文件/网络流" as FileSource #LightBlue
+    subgraph Demux["解复用线程 · DemuxWorker"]
+        Input["Demuxer · FFmpeg 解复用"] --> Split["音视频分发"]
+    end
+    Split -->|视频包| VQ[(PacketQueue)]
+    Split -->|音频包| AQ[(PacketQueue)]
+    Split -->|录制时复制压缩包| Recorder["RecordingService → Recorder"]
 
-package "线程1: DemuxWorker" #FFF3E0 {
-    component [Demuxer\n解复用器] as dmx
-    note right of dmx
-      职责：
-      • av_read_frame()
-      • 音视频流分离
-      • 录制无锁写入
-    end note
-}
+    subgraph Video["视频解码线程 · DecodeWorker"]
+        VD["VideoDecoder<br/>VideoToolbox / D3D11VA / 软解"]
+    end
+    subgraph Audio["音频解码线程 · DecodeWorker"]
+        AD["AudioDecoder<br/>解码与重采样"]
+    end
+    VQ --> VD --> VF[(视频 FrameQueue)]
+    AQ --> AD --> AF[(音频 FrameQueue)]
 
-queue "PacketQueue\n(压缩视频包)" as vpq #E8EAF6
-queue "PacketQueue\n(压缩音频包)" as apq #E8EAF6
-
-package "线程2: DecodeWorker (Video)" #E8F5E9 {
-    component [VideoDecoder\n视频解码器] as vdec
-    note right of vdec
-      职责：
-      • avcodec_send_packet()
-      • avcodec_receive_frame()
-      • 硬件加速 (NV12)
-    end note
-}
-
-package "线程3: DecodeWorker (Audio)" #FFF9C4 {
-    component [AudioDecoder\n音频解码器] as adec
-    note right of adec
-      职责：
-      • avcodec_send_packet()
-      • avcodec_receive_frame()
-      • PCM 输出
-    end note
-}
-
-queue "FrameQueue\n(YUV 视频帧)" as vfq #FFECB3
-queue "FrameQueue\n(PCM 音频帧)" as afq #FFECB3
-
-package "主线程: Renderer" #FCE4EC {
-    component [GLRenderer\n渲染器] as gl
-    component [AudioOutput\n音频输出] as ao
-    component [AVSync\n同步器] as sync
-}
-
-actor "显示器\n扬声器" as Output #FF9800
-
-FileSource -down-> dmx
-
-dmx -down-> vpq : put(pkt, serial)
-dmx -down-> apq : put(pkt, serial)
-
-vpq -down-> vdec : get() 阻塞读取
-apq -down-> adec : get() 阻塞读取
-
-vdec -down-> vfq : push(YUV Frame)
-adec -down-> afq : push(PCM Frame)
-
-vfq -down-> gl : peekRef() 独立引用
-afq -down-> ao : peekRef() 独立引用
-
-gl -down-> sync
-ao -down-> sync
-
-sync -down-> Output
-
-note bottom of vpq
-  **serial 机制**：
-  seek 时递增 serial
-  decode 线程检测到变化
-  立即 flush 解码器
-end note
-
-note bottom of vfq
-  **独立队列消除死锁**：
-  视频队列满 → 仅阻塞视频解码
-  音频队列独立 → 持续产帧
-  消除「视频饿死音频」
-end note
-
-note left of dmx
-  **录制无锁**：
-  writePacket() 全归
-  DemuxWorker 线程
-  串行执行
-end note
-
-@enduml
+    subgraph Main["主线程 · 视频输出"]
+        Schedule["VideoScheduler · 帧调度"] --> Render["PlaybackHost → GLRenderer"]
+    end
+    VF --> Schedule
+    Render --> Display["显示器"]
+    AF --> Output["AudioOutput · 平台音频回调"] --> Speaker["扬声器"]
+    Output -.->|音频时钟| Sync["AVSync · 音视频同步"]
+    Sync -.->|同步参考| Schedule
 ```
 
-详细架构设计见 [`docs/v0.6.0命令队列与控制线程架构重构方案.md`](docs/v0.6.0命令队列与控制线程架构重构方案.md)。
+跳转时，`PacketQueue` 用 `serial` 区分跳转前后的数据。解码线程检测到序号变化后刷新解码器，避免旧位置的帧进入新的播放序列。
+
+模块职责、线程模型和播放时序见[架构纵览](docs/ANALYSIS.md)；命令队列的设计背景见[控制线程重构方案](docs/v0.6.0命令队列与控制线程架构重构方案.md)。
 
 
 ## 环境依赖
@@ -618,6 +509,18 @@ cmake --build build/cmake --parallel 2
 
 构建后 CMake 会把 `source/`（包含 `source/UI/skins/`）同步到运行目录，并在 `build/bin/resources/skins/` 放置发布期皮肤副本。编辑源码目录中的 `<id>.lua` 后重新构建即可同步资源；开发运行时支持对当前皮肤文件进行热重载。
 
+### 运行测试（CMake）
+
+在仓库根目录执行以下命令。核心测试不需要打开播放器窗口或连接直播源。
+
+```bash
+cmake -S . -B build/cmake -DBUILD_TESTING=ON
+cmake --build build/cmake --target FluxPlayerCoreTests --parallel 2
+ctest --test-dir build/cmake --output-on-failure
+```
+
+需要验证实际播放或录制时，先[生成本地测试素材](tests/media/README.md)，再按[播放探针](tests/integration/README.md)或[录制探针](tests/integration/RecordProbe.md)的说明运行 `FluxPlayerProbe` 或 `FluxPlayerRecordProbe`。这些集成探针不会随上述 `ctest` 命令自动运行。
+
 ## 打包环境搭建
 
 ### macOS
@@ -740,7 +643,9 @@ https://www.youtube.com/watch?v=...
 
 **两种播放方式共存：** 点击 **播放捕获视频** 使用当前选择的浏览器媒体流；点击 **完成登录** 保存 Cookie 后由 yt-dlp 提取，无需先捕获到媒体；**使用已有 Cookie 继续** 不覆盖已有凭据，直接使用 yt-dlp。工具随 macOS / Windows 构建和安装包提供。两条路径共享原生播放、画质切换与下载管线，地址刷新沿用当前会话的来源，下载复用当前媒体地址、画质和鉴权。退出登录窗口后销毁网页，不能留在后台播放。
 
-**央视原生处理：** 已识别的央视 H.264 `cdrm` 直播与 `h5e` 模式会标记为 **央视原生**，由独立 `H264NalTransformer` 模块在解复用后、解码前处理 NAL，随后使用现有硬件/软件解码和渲染管线。音频、包时间戳与录制数据经过同一播放管线，重连和 Seek 会重置处理会话。直播经典模式包含最后一个完整加密块的处理；HLS 分片的成批到达不会直接触发大量追赶丢帧。`enc2`、通用 EME/DRM 及非 H.264 内容仍不在原生支持范围内。部分主播放列表不带保护标记，后续分片出现标记时会更新捕获结果。
+**央视原生播放：** 浏览器负责捕获媒体地址与请求信息，音视频由 FluxPlayer 解码和输出。识别到支持的央视 H.264 `cdrm` 直播或 `h5e` 点播时，捕获结果标记为 **央视原生**。部分主播放列表不带保护标记，后续分片出现标记时会更新捕获结果。
+
+`H264NalTransformer` 在解复用后、解码前处理视频包。当前直播模式按切片选择处理间隔，分别处理 IDR 和非 IDR 切片，保留原始时间戳。处理后的视频沿用播放器的硬解或软解设置，无需切换到网页播放器。重连和跳转会重置处理会话。`enc2`、通用 EME/DRM 及非 H.264 内容不在该模块的支持范围内。
 
 **央视/HLS 清晰度切换：** 浏览器捕获 HLS 后，后台读取真实主清单，将可用档位接入原有清晰度菜单。捕获主清单时默认选择最高可用档；明确捕获某个子清单时保留该档位，并从同次浏览器会话查找包含它的主清单。相同分辨率的不同码率会分别标注；没有分辨率信息时显示清单声明的码率。切换继续使用后台候选准备流程，保留 Cookie、Referer 和央视处理模式；过期地址通过刷新主清单重试，准备失败不替换旧播放。当前央视原生模块只列出 H.264 档位；无法找到主清单或使用外部分离音轨的 HLS 不生成不可靠的清晰度选项。
 
@@ -811,7 +716,7 @@ https://www.youtube.com/watch?v=...
 | LOGGING | Log Level、Write Log To File、Log File Path、TCP Log Port |
 | APPEARANCE | Interface Language / 界面语言、Skin、Hot Reload |
 
-在两套内置皮肤的 **设置 → 外观** 中均可切换 `English` / `简体中文`；切换即时生效并保存，不影响正在播放的媒体。界面语言与 AI 字幕识别语言独立；两个界面语言均使用随应用分发的中文字体显示文件名、标题和字幕，字幕仍可选用自定义字体。
+在两套内置皮肤的 **设置 → 外观** 中均可切换 `English` / `简体中文`；切换即时生效并保存，不影响正在播放的媒体。两种界面语言均使用随应用分发的中文字体显示文件名、标题和字幕。字幕来自媒体内嵌的文本字幕流，可在 **设置 → 字幕** 中调整开关、字体和缩放比例。
 
 设置项下方会显示其 `hint`（如 "Requires restart."）。路径类项（Record Dir、Screenshot Dir、Log File Path、Custom Font Path）在输入框右侧带 Browse 按钮，点击弹出系统选择器——文件项会套用相应的类型过滤（字体限 `*.ttf *.ttc *.otf`，日志限 `*.log`）。
 

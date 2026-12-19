@@ -96,7 +96,6 @@
 
 {"clip", "片段"},
 {"MERGING %d%%", "合并中 %d%%"},
-{"Correction: ", "更正："},
 {"FLUX / MERGE TOOL", "FLUX / 合并工具"},
 {"READY", "就绪"},
 {"MERGING", "合并中"},

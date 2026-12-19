@@ -58,10 +58,3 @@ __pycache__/
 # Packaging output
 dist/
 *.dmg
-
-# Vendored Whisper CMake modules are source files, not generated build output.
-!third_party/whisper.cpp/**/*.cmake
-
-# Only base Q8 is bundled; keep original and optional upgrade weights out of Git.
-/source/models/whisper/ggml-base.bin
-/source/models/whisper/ggml-small.bin

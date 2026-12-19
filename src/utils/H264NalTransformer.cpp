@@ -36,25 +36,35 @@ size_t startCode(const uint8_t* data, size_t size, size_t pos) {
     return 0;
 }
 
+// The current live profile selects a grid per slice, not once per stream.
+// Read the unaligned field explicitly in little-endian order on every platform.
+size_t liveStride(const uint8_t* key) {
+    const unsigned index = key[0] & 3;
+    const unsigned base = 160 + 32 * index;
+    const auto* p = key + index;
+    const uint32_t word = uint32_t(p[0]) | (uint32_t(p[1]) << 8) |
+                          (uint32_t(p[2]) << 16) | (uint32_t(p[3]) << 24);
+    const unsigned stride = word % base;
+    return stride > base / 2 ? stride : base;
+}
+
 size_t decryptLiveNal(uint8_t* nal, size_t size) {
-    if (size < 40 || ((nal[0] & 31) != 1 && (nal[0] & 31) != 5)) return size;
+    const auto type = nal[0] & 31;
+    if (type == 1) {
+        if (size < cctv_h5e::kType1MinLen) return size;
+        return cctv_h5e::decrypt_type1_new(nal, size, liveStride(nal + 1), 32);
+    }
+    if (type != 5 || size < 32 + cctv_h5e::kGridTailGuard) return size;
     std::vector<size_t> positions;
     cctv_h5e::build_rbsp_map(nal, size, positions);
-    if (positions.size() < 40) return size;
-    uint8_t key[16];
-    for (size_t i = 0; i < 16; ++i) key[i] = nal[positions[16 + i]];
-    // No-type25 live streams encrypt the last complete 8-byte cell too. The
-    // upstream legacy-VOD routine requires 80 bytes remaining, leaving this
-    // tail encrypted and producing bottom-row macroblock errors on live CCTV.
-    for (size_t pos = 32; pos + 8 <= positions.size(); pos += 80) {
-        uint8_t block[8];
-        for (size_t i = 0; i < 8; ++i) block[i] = nal[positions[pos + i]];
-        cctv_h5e::tea_decrypt_block(block, block, key);
-        for (size_t i = 0; i < 8; ++i) nal[positions[pos + i]] = block[i];
-    }
-    // Compact once, rather than memmoving the remaining NAL once per EPB.
+    if (positions.size() < 32 + cctv_h5e::kGridTailGuard) return size;
+    // All offsets refer to RBSP. Compact before reading the IDR key or cells.
     size_t output = 0;
     for (const auto source : positions) nal[output++] = nal[source];
+    const auto* key = nal + 5;
+    const auto stride = liveStride(key);
+    for (size_t pos = 32; pos + cctv_h5e::kGridTailGuard <= output; pos += stride)
+        cctv_h5e::tea_decrypt_block(nal + pos, nal + pos, key);
     return output;
 }
 }

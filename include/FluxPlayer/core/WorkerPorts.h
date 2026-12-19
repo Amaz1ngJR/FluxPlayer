@@ -80,7 +80,6 @@ struct DecodePorts {
     bool& hasVideoStream_;
     std::atomic<double>& lastEnqueuedVideoPTS_;
     std::unique_ptr<PTSNormalizer>& ptsNormalizer_;
-    std::unique_ptr<RealtimeSubtitles>& realtimeSubtitles_;
     const std::unique_ptr<VideoDecoder>& videoDecoder_;
     double& videoFrameInterval_;
     const std::atomic<double>& playbackRate_;

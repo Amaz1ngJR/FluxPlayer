@@ -38,7 +38,6 @@ class Controller;
 class Recorder;
 class SubtitleDecoder;
 class SubtitleManager;
-class RealtimeSubtitles;
 class FrameInterpolator;
 class DashMerger;
 class CommandQueue;
@@ -429,9 +428,7 @@ public:
      * Controller 每帧查询，不持有所有权。
      */
     SubtitleManager* getSubtitleManager() const { return session_.subtitleManager_.get(); }
-    std::pair<std::string, std::string> getSubtitleParts(std::string* correction = nullptr);
     std::string getSubtitleText();
-    std::string getRealtimeSubtitleStatus() const;
 
     /** @brief 当前媒体是否有可用的内嵌字幕流 */
     bool hasSubtitleStream() const { return session_.subtitleDecoder_ != nullptr; }

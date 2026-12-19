@@ -32,7 +32,6 @@
 #include "FluxPlayer/audio/AudioOutput.h"
 #include "FluxPlayer/subtitle/SubtitleDecoder.h"
 #include "FluxPlayer/subtitle/SubtitleManager.h"
-#include "FluxPlayer/subtitle/RealtimeSubtitles.h"
 #include "FluxPlayer/video/FrameInterpolator.h"
 #include "FluxPlayer/utils/Logger.h"
 #include "FluxPlayer/utils/Yuv420Layout.h"
@@ -1107,14 +1106,6 @@ void Player::startWorkerThreads() {
     // 启动 packet / frame 队列（QueueManager 聚合）
     session_.queueManager_->startAll();
 
-    const auto settings = Config::getInstance().get();
-    if (settings.aiSubtitlesEnabled && hasAudioStream_) {
-        session_.realtimeSubtitles_ = std::make_unique<RealtimeSubtitles>(
-            settings.aiSubtitleModel.empty() ? Config::getResourcePath("models/whisper/ggml-small-q3_k.bin") : settings.aiSubtitleModel,
-            settings.aiSubtitleLanguage, settings.aiSubtitleGpu, settings.aiSubtitleHints);
-        session_.realtimeSubtitles_->reset(session_.queueManager_->audioPacketQueue()->serial());
-    }
-
     PipelinePorts pipeline{
         audioCallbackMutex_, session_.clockController_, currentAudioFramePTS_,
         inputReadFailure_, isLiveStream_, liveAudioLatency_,
@@ -1135,7 +1126,7 @@ void Player::startWorkerThreads() {
         allowAudioClockRebase_, audioCatchupTargetPTS_, session_.audioDecoder_,
         audioSampleRate_, droppedFrames_, firstFrameSerial_,
         firstFrameSignaled_, hasVideoStream_, lastEnqueuedVideoPTS_,
-        session_.ptsNormalizer_, session_.realtimeSubtitles_, session_.videoDecoder_,
+        session_.ptsNormalizer_, session_.videoDecoder_,
         videoFrameInterval_, playbackRate_
     };
     // 创建并启动 Worker 对象
@@ -1157,7 +1148,6 @@ void Player::joinWorkerThreads(bool abortQueues) {
     const bool hadWorkers = session_.demuxWorker_ || session_.videoDecodeWorker_ || session_.audioDecodeWorker_;
     // 中断回调读取 Player 的稳定原子成员，不跨线程访问可能由 demux 替换的输入。
     shouldQuit_.store(true, std::memory_order_release);
-    if (session_.realtimeSubtitles_) session_.realtimeSubtitles_->requestStop();
     // demux 可能正阻塞在 DASH 两路 HTTP open/read；先改变 generation，FFmpeg 的
     // interrupt_callback 才能在队列 abort 之后及时退出，避免 stop/join 再等待 15 秒。
     // 已安装的候选 merger 不借用旧 shouldQuit_，由拥有者显式中断。
@@ -1178,7 +1168,6 @@ void Player::joinWorkerThreads(bool abortQueues) {
     session_.demuxWorker_.reset();
     session_.videoDecodeWorker_.reset();
     session_.audioDecodeWorker_.reset();
-    session_.realtimeSubtitles_.reset();
     if (hadWorkers) {
         LOG_INFO("Worker cancellation/join elapsed=" + std::to_string(
             std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -1219,23 +1208,8 @@ bool Player::isPlaying() const {
     return stateManager_->isPlaying();
 }
 
-std::pair<std::string, std::string> Player::getSubtitleParts(std::string* correction) {
-    if (correction) correction->clear();
-    if (session_.realtimeSubtitles_) {
-        auto value = session_.realtimeSubtitles_->parts(getCurrentTime(), session_.queueManager_->audioPacketQueue()->serial(), correction);
-        if (!value.first.empty() || !value.second.empty()) return value;
-        const auto status = session_.realtimeSubtitles_->status();
-        return {status == "AI: listening..." ? std::string{} : status, {}};
-    }
-    return {session_.subtitleManager_ ? session_.subtitleManager_->getCurrentText(getCurrentTime()) : std::string{}, {}};
-}
 std::string Player::getSubtitleText() {
-    const auto value = getSubtitleParts();
-    return value.first + value.second;
-}
-
-std::string Player::getRealtimeSubtitleStatus() const {
-    return session_.realtimeSubtitles_ ? session_.realtimeSubtitles_->status() : "";
+    return session_.subtitleManager_ ? session_.subtitleManager_->getCurrentText(getCurrentTime()) : std::string{};
 }
 
 bool Player::isPaused() const {

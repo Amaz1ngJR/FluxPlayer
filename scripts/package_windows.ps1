@@ -242,8 +242,8 @@ foreach ($file in $requiredFiles) {
         throw "Packaging resource missing from staging: $file"
     }
 }
-# 动态加载的 ORT 不在主程序导入表中，不能依赖 GET_RUNTIME_DEPENDENCIES 收集。
-foreach ($resource in @("onnxruntime")) {
+# 动态加载的 ORT 不在主程序导入表中；增量打包还需清掉已从源码移除的模型。
+foreach ($resource in @("onnxruntime", "models")) {
     Remove-StaleFiles "$root\source\$resource" "$stage\resources\$resource"
 }
 $ortManifest = "$root\source\onnxruntime\windows-x64\SHA256SUMS"
@@ -267,14 +267,6 @@ foreach ($model in Get-ChildItem -LiteralPath "$stage\resources\models\realesrga
     if ($model.Name -ne "realesr-general-x4v3.onnx") {
         throw "Unexpected bundled model in installer staging: $($model.Name)"
     }
-}
-foreach ($name in @("ggml-small-q3_k.bin", "README.md")) {
-    if (-not (Test-Path -LiteralPath "$stage\resources\models\whisper\$name" -PathType Leaf)) {
-        throw "Whisper resource missing: $name"
-    }
-}
-foreach ($model in Get-ChildItem -LiteralPath "$stage\resources\models\whisper" -Filter "*.bin" -File) {
-    if ($model.Name -ne "ggml-small-q3_k.bin") { throw "Unexpected bundled Whisper model: $($model.Name)" }
 }
 foreach ($directory in @("shaders", "fonts")) {
     if (-not (Test-Path -LiteralPath (Join-Path $stage $directory) -PathType Container)) {

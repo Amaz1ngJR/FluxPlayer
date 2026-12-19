@@ -15,7 +15,8 @@ The FluxPlayer adapter is in src/utils/H264NalTransformer.cpp. Classic live mode
 must be explicitly enabled only for recognized CCTV protected H.264 sources.
 Ordinary HLS and generic browser EME/DRM are not treated as CCTV H5E.
 
-Classic no-type25 live streams use a different tail rule from legacy H5E VOD:
-the final complete 8-byte TEA cell is processed even when fewer than 80 bytes
-remain. FluxPlayer implements that live-only rule in the adapter and compacts
-EPBs in one linear pass. The vendored VOD/session routines remain unchanged.
+For current no-type25 CCTV live streams the adapter selects a per-slice stride
+and uses distinct IDR and non-IDR transforms starting at RBSP offset 32.
+The live layout was checked against CCTV5 browser playback; see also the
+[live profile research](https://github.com/fqw000/CCTV/blob/main/app-tv/docs/H5E-STATUS.md).
+The vendored VOD/session routines remain unchanged.

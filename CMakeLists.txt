@@ -2,7 +2,7 @@
 cmake_minimum_required(VERSION 3.16)
 
 # 声明项目名称、版本，启用 C 和 C++ 两种语言
-project(FluxPlayer VERSION 0.10.3 LANGUAGES C CXX)
+project(FluxPlayer VERSION 0.10.4 LANGUAGES C CXX)
 
 # macOS 上需要 Objective-C++ 才能编译 WebLogin_mac.mm（WKWebView 桥接层）
 if(APPLE)
@@ -16,18 +16,6 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 # 生成 compile_commands.json，供 clangd/ccache 等工具使用
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
-
-# Optional local ASR. No download during configure; use a pinned whisper.cpp checkout.
-set(FLUX_WHISPER_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/whisper.cpp" CACHE PATH "Path to whisper.cpp source; empty disables realtime subtitles")
-if(FLUX_WHISPER_SOURCE_DIR)
-    function(flux_add_whisper)
-        set(CMAKE_POLICY_DEFAULT_CMP0077 NEW)
-        # Static linkage keeps packaged players independent of the source checkout.
-        set(BUILD_SHARED_LIBS OFF)
-        add_subdirectory("${FLUX_WHISPER_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/whisper" EXCLUDE_FROM_ALL)
-    endfunction()
-    flux_add_whisper()
-endif()
 
 # ========================
 # 配置路径
@@ -214,14 +202,6 @@ if(WIN32)
 else()
     add_executable(FluxPlayer ${FLUXPLAYER_SOURCES})
 endif()
-if(FLUX_WHISPER_SOURCE_DIR)
-    target_compile_definitions(FluxPlayer PRIVATE FLUX_WHISPER=1)
-    target_link_libraries(FluxPlayer PRIVATE whisper)
-    add_custom_command(TARGET FluxPlayer POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:FluxPlayer>/resources/licenses/whisper"
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${FLUX_WHISPER_SOURCE_DIR}/LICENSE"
-            "$<TARGET_FILE_DIR:FluxPlayer>/resources/licenses/whisper/LICENSE")
-endif()
 
 # 皮肤资源清单：供下方资源复制步骤做 DEPENDS，确保改皮肤即重新复制。
 # （不再挂进 target_sources：HEADER_FILE_ONLY 只影响编译依赖，不会触发复制步骤。）
@@ -324,8 +304,11 @@ if(BUILD_TESTING)
         tests/core/PacketQueueTests.cpp
         tests/core/AVSyncTests.cpp
         tests/core/VideoDecoderRecoveryTests.cpp
+        tests/core/H264NalTransformerTests.cpp
+        src/utils/H264NalTransformer.cpp
         tests/core/PTSNormalizerCalibrationTests.cpp
     )
+    target_include_directories(FluxPlayerCoreTests PRIVATE third_party)
     target_link_libraries(FluxPlayerCoreTests PRIVATE FluxPlayerCore)
     target_compile_features(FluxPlayerCoreTests PRIVATE cxx_std_17)
     target_compile_options(FluxPlayerCoreTests PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)
@@ -547,22 +530,6 @@ add_custom_command(
     COMMAND ${CMAKE_COMMAND} -E copy_directory
         ${CMAKE_CURRENT_SOURCE_DIR}/source
         ${FLUXPLAYER_RUNTIME_OUTPUT_DIR}/source
-    # Only base is bundled; never copy optional downloaded Whisper weights.
-    COMMAND ${CMAKE_COMMAND} -E remove_directory
-        ${FLUXPLAYER_RUNTIME_OUTPUT_DIR}/source/models/whisper
-    COMMAND ${CMAKE_COMMAND} -E remove_directory
-        ${FLUXPLAYER_RUNTIME_OUTPUT_DIR}/resources/models/whisper
-    COMMAND ${CMAKE_COMMAND} -E make_directory
-        ${FLUXPLAYER_RUNTIME_OUTPUT_DIR}/source/models/whisper
-        ${FLUXPLAYER_RUNTIME_OUTPUT_DIR}/resources/models/whisper
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        ${CMAKE_CURRENT_SOURCE_DIR}/source/models/whisper/ggml-small-q3_k.bin
-        ${CMAKE_CURRENT_SOURCE_DIR}/source/models/whisper/README.md
-        ${FLUXPLAYER_RUNTIME_OUTPUT_DIR}/source/models/whisper
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        ${CMAKE_CURRENT_SOURCE_DIR}/source/models/whisper/ggml-small-q3_k.bin
-        ${CMAKE_CURRENT_SOURCE_DIR}/source/models/whisper/README.md
-        ${FLUXPLAYER_RUNTIME_OUTPUT_DIR}/resources/models/whisper
     # 清理部署副本中的旧模型，仅分发当前内置模型。
     COMMAND ${CMAKE_COMMAND} -E remove_directory
         ${FLUXPLAYER_RUNTIME_OUTPUT_DIR}/source/models/realesrgan
@@ -641,13 +608,10 @@ if(APPLE)
     endif()
 endif()
 
-# Windows + MinGW：把 GCC 和 Whisper OpenMP 运行时拷到 exe 旁边。
+# Windows + MinGW：把 GCC 运行时拷到 exe 旁边。
 if(WIN32 AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
     get_filename_component(_MINGW_BIN_DIR "${CMAKE_CXX_COMPILER}" DIRECTORY)
     set(_MINGW_RUNTIME_DLLS libstdc++-6.dll libgcc_s_seh-1.dll libwinpthread-1.dll)
-    if(TARGET whisper)
-        list(APPEND _MINGW_RUNTIME_DLLS libgomp-1.dll)
-    endif()
     foreach(_dll IN LISTS _MINGW_RUNTIME_DLLS)
         if(EXISTS "${_MINGW_BIN_DIR}/${_dll}")
             add_custom_command(TARGET FluxPlayer POST_BUILD
@@ -700,12 +664,6 @@ install(FILES
     source/models/realesrgan/LICENSE
     DESTINATION resources/models/realesrgan)
 install(DIRECTORY source/onnxruntime/ DESTINATION resources/onnxruntime)
-install(CODE [[
-    file(REMOVE_RECURSE "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/resources/models/whisper")
-    file(REMOVE_RECURSE "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/source/models/whisper")
-]])
-install(FILES source/models/whisper/ggml-small-q3_k.bin source/models/whisper/README.md
-    DESTINATION resources/models/whisper)
 # 安装阶段同步把单文件 Lua 皮肤包放到 resources/skins。
 install(DIRECTORY source/UI/skins/cyberpunk-neon/
     DESTINATION resources/skins/cyberpunk-neon)
