@@ -32,9 +32,25 @@ public:
         history_.clear();
         bytes_ = 0;
         replay_ = false;
+        completedPTS_ = sampledPTS_ = -1.0;
         delivered_ = AV_NOPTS_VALUE;
     }
 
+    // 只报告已排空的批次或实际取出的旧帧，提交到驱动不代表完成解码。
+    double completedPTS() const { return completedPTS_; }
+    bool slowStart(SeekDecodeBudget& budget, AVRational tb) {
+        if (history_.empty() || replay_ || delivered_ != AV_NOPTS_VALUE || completedPTS_ <= sampledPTS_) return false;
+        sampledPTS_ = completedPTS_;
+        return budget.slowStart(completedPTS_ - history_.front()->pts * av_q2d(tb), target_ - completedPTS_);
+    }
+    Result restartFromKey(AVPacket* next) { return fallback(next); }
+    void advanceTarget(double target) {
+        // 同一 GOP 内再次前跳时延用已有参考链，不为中间每一帧等待显示 surface。
+        if (nativeActive() && delivered_ != AV_NOPTS_VALUE && target > target_) {
+            target_ = target;
+            completedPTS_ = -1.0;
+        }
+    }
     bool hasReplay() const { return replay_ && !history_.empty(); }
     bool replay(AVPacket* out) {
         if (!replay_ || history_.empty()) return false;
@@ -73,7 +89,7 @@ public:
         const double pts = p->pts * av_q2d(tb);
         // 不猜测分片、参数集变更或开放 GOP 的前导帧排序。
         if (!p->data || p->size < 7 || !SeekPreroll::ordered(*p) || (active && p->pts <= last_) ||
-            history_.size() >= 512 || p->size > 16 * 1024 * 1024 - bytes_ || !validNal(p, key))
+            history_.size() >= 512 || p->size > 16 * 1024 * 1024 - bytes_ || !SeekPreroll::validNal(p, key))
             return active ? fallback(p) : Result::Normal;
         if (!active) {
             bool pipeline = decoder.getHWDeviceType() == AV_HWDEVICE_TYPE_D3D11VA;
@@ -115,14 +131,17 @@ public:
             return fallback(p);
         }
 #ifdef __APPLE__
-        const bool skip = delivered_ == AV_NOPTS_VALUE && SeekPreroll::beforeTarget(pts, target_);
+        const bool skip = SeekPreroll::beforeTarget(pts, target_);
         if (!submit(saved, skip)) {
             close();
             av_packet_free(&history_.back());
             history_.pop_back();
             return fallback(p);
         }
-        if (skip) return Result::Consumed;
+        if (skip) {
+            if (history_.size() % kBatch == 0) completedPTS_ = pts;
+            return Result::Consumed;
+        }
         auto* frame = out.getAVFrame();
         out.unreference();
         frame->buf[0] = av_buffer_create(reinterpret_cast<uint8_t*>(image_), 1,
@@ -161,18 +180,11 @@ private:
         while (!ffmpeg_->sendPacket(packet)) {
             if (ffmpeg_->lastResult() != AVERROR(EAGAIN) || !ffmpeg_->receiveFrame(out)) return false;
             const bool old = !out.isPTSEstimated() && SeekPreroll::beforeTarget(out.getPTS(), target_);
+            if (old) completedPTS_ = out.getPTS();
             out.unreference();
             if (!old) return false;
         }
         return true;
-    }
-
-    static bool validNal(const AVPacket* p, bool key) {
-        const auto* b = p->data;
-        const auto n = (uint32_t(b[0]) << 24) | (uint32_t(b[1]) << 16) | (uint32_t(b[2]) << 8) | b[3];
-        const int type = b[4] >> 1;
-        return n == uint32_t(p->size - 4) && !(b[4] & 1) && b[5] == 1 && (b[6] & 128) &&
-               (key ? (type == 19 || type == 20 || type == 21) : (type == 0 || type == 1));
     }
 
 #ifdef __APPLE__
@@ -223,6 +235,7 @@ private:
         else if (ref && image) self->image_ = CVPixelBufferRetain(image);
     }
 
+    static constexpr size_t kBatch = 32;
     bool submit(AVPacket* p, bool skip) {
         CMBlockBufferRef block = nullptr;
         // history_ 持有 AVPacket，直到 WaitForAsynchronousFrames 完成。
@@ -234,10 +247,12 @@ private:
         CFRelease(block);
         if (status) return false;
         // 允许驱动流水执行，目标前的回调不持有 surface。定期收敛在途工作，限制抢占延迟。
-        const auto flags = kVTDecodeFrame_EnableAsynchronousDecompression;
+        // 参考帧仍完整解码，跳过不需要显示的输出 surface。
+        const VTDecodeFrameFlags flags = kVTDecodeFrame_EnableAsynchronousDecompression |
+            (skip ? kVTDecodeFrame_DoNotOutputFrame : 0);
         status = VTDecompressionSessionDecodeFrame(session_, sample, flags, skip ? nullptr : this, nullptr);
         CFRelease(sample);
-        if (!status && (!skip || history_.size() % 64 == 0))
+        if (!status && (!skip || history_.size() % kBatch == 0))
             status = VTDecompressionSessionWaitForAsynchronousFrames(session_);
         return !status && !failed_ && (skip || (image_ && CVPixelBufferGetIOSurface(image_) &&
             CVPixelBufferGetPixelFormatType(image_) == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange));
@@ -283,6 +298,7 @@ private:
     std::deque<AVPacket*> history_;
     int bytes_ = 0;
     double target_ = 0.0;
+    double completedPTS_ = -1.0, sampledPTS_ = -1.0;
     int64_t last_ = 0, delivered_ = AV_NOPTS_VALUE;
     bool replay_ = false;
 };

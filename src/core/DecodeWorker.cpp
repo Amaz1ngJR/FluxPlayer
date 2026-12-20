@@ -15,6 +15,7 @@
 #include "FluxPlayer/decoder/VideoDecoder.h"
 #include "FluxPlayer/decoder/SeekPreroll.h"
 #include "HardwarePreroll.h"
+#include "HotGop.h"
 #include "FluxPlayer/decoder/AudioDecoder.h"
 #include "FluxPlayer/audio/AudioOutput.h"
 #include "FluxPlayer/core/PlayerState.h"
@@ -71,7 +72,16 @@ void DecodeWorker::runVideo() {
     auto& shouldQuit_ = pipeline_.shouldQuit_;
     auto* videoPktQueue_ = pipeline_.queueManager_->videoPacketQueue();
     auto* videoQueue_ = pipeline_.queueManager_->videoFrameQueue();
-    auto& videoDecoder_ = ports_.videoDecoder_;
+    auto* videoDecoder_ = ports_.videoDecoder_.get();
+    std::unique_ptr<VideoDecoder> alternate;
+    SeekDecodeBudget budget;
+    auto useSoftware = [&] {
+        alternate = std::make_unique<VideoDecoder>();
+        if (alternate->init(videoDecoder_->codecParameters(), videoDecoder_->timeBase(), true)) {
+            videoDecoder_ = alternate.get();
+            LOG_INFO("Seek: software replay from random access point for this serial");
+        }
+    };
     auto& clockController_ = pipeline_.clockController_;
 
     AVPacket* packet = av_packet_alloc();
@@ -88,6 +98,8 @@ void DecodeWorker::runVideo() {
     bool longPreroll = false;
     double prerollTarget = 0.0;
     HardwarePreroll hardwarePreroll;
+    HotGop hot;
+    uint64_t prerollGeneration = 0;
 #ifdef FLUX_SEEK_PROBE
     int64_t firstNs = 0, flushNs = 0, sendNs = 0, receiveNs = 0, waitNs = 0;
     int sent = 0, received = 0, earlyDrops = 0;
@@ -127,7 +139,11 @@ void DecodeWorker::runVideo() {
         // 新 serial 同时解除 EOF 停泊，旧引用和凭证不能推进新队列。
         const bool newSerial = serial != lastSerial;
         if (newSerial) {
+            budget.finish();
+            hot.cancel();
             hardwarePreroll.reset();
+            videoDecoder_ = ports_.videoDecoder_.get();
+            alternate.reset();
 #ifdef FLUX_SEEK_PROBE
             firstNs = steadyNowNs();
             sendNs = receiveNs = waitNs = sent = received = 0;
@@ -148,25 +164,85 @@ void DecodeWorker::runVideo() {
             progress_.reportStreamResumed(/*video=*/true);  // 退出 EOF 停泊态，恢复消费
             lastSerial = serial;
             prerollTarget = clockController_->getDecodeTargetPTS();
+            prerollGeneration = pipeline_.seekState_.generation();
+            // 无重排 HEVC 的短跳也走同一个 VT 会话创建路径，避免按距离切换像素输出。
             longPreroll = rate == 1.0 && !pipeline_.isLiveStream_ && clockController_->isDecodingToTarget() &&
                 pipeline_.seekState_.demuxReady() && SeekPreroll::eligible(
-                    videoDecoder_->codecParameters(), videoDecoder_->timeBase(), packet, prerollTarget);
+                    videoDecoder_->codecParameters(), videoDecoder_->timeBase(), packet, prerollTarget,
+                    videoDecoder_->getHWDeviceType() == AV_HWDEVICE_TYPE_VIDEOTOOLBOX ? 0.0 : 1.0);
 #ifdef FLUX_SEEK_PROBE
             if (Probe::disablePreroll) longPreroll = false;
 #endif
+            bool allowHot = longPreroll && videoDecoder_->codecParameters()->width <= 1920 &&
+                            videoDecoder_->codecParameters()->height <= 1080;
+#ifdef FLUX_SEEK_PROBE
+            allowHot = allowHot && !Probe::failNativeSeek && !Probe::forcePacketPipeline;
+#endif
+            if (allowHot && hot.begin(*videoPktQueue_, *packet, serial, prerollTarget, [&](Frame& frame) {
+                outputTag_ = videoQueue_->outputTag(serial);
+                sourcePTS_ = frame.getPTS();
+                if (shouldQuit_.load() || !enqueueVideoFrame(frame, serial)) return false;
+                checkPrebufferComplete();
+                return true;
+            })) {
+                av_packet_unref(packet);
+                longPreroll = false;
+#ifdef FLUX_SEEK_PROBE
+                std::printf("DECODE serial=%d hot-gop=1 target=%.6f\n", serial, prerollTarget);
+                firstNs = 0;
+#endif
+                continue;
+            }
+            bool adaptive = longPreroll && videoDecoder_->isHWAccelActive() &&
+                prerollTarget - packet->pts * av_q2d(videoDecoder_->timeBase()) >= 1.0 &&
+                SeekPreroll::softwareCapable(videoDecoder_->codecParameters(),
+                    ports_.videoFrameInterval_ > 0 ? 1.0 / ports_.videoFrameInterval_ : 0,
+                    std::thread::hardware_concurrency());
+#ifdef FLUX_SEEK_PROBE
+            adaptive = adaptive && !Probe::failNativeSeek && !Probe::forcePacketPipeline && !Probe::disableNativeSeek;
+#endif
+            if (budget.begin(adaptive)) useSoftware();
+        } else if (prerollGeneration != pipeline_.seekState_.generation()) {
+            hot.cancel();
+            // 包队列内快进不改变 serial，但新的目标不能沿用前一次的丢帧窗口。
+            longPreroll = false;
+            lastPrerollPTS_ = -1.0;
+            prerollGeneration = pipeline_.seekState_.generation();
         } else if (longPreroll && (!clockController_->isDecodingToTarget() || rate != 1.0 ||
                    !packet->data || !SeekPreroll::ordered(*packet))) {
             longPreroll = false;
         }
 
-        const auto native = hardwarePreroll.process(*videoDecoder_, packet, newSerial && longPreroll, prerollTarget, rawFrame);
+        if (rate != 1.0) hot.cancel();
+        // 重放的压缩包在首次进入时已登记，不能把它们重复追加到 GOP。
+        if (!replay) hot.packet(*packet, videoDecoder_->timeBase());
+        if (!newSerial && clockController_->isDecodingToTarget() && pipeline_.seekState_.demuxReady() &&
+            serial == videoPktQueue_->serial())
+            hardwarePreroll.advanceTarget(clockController_->getDecodeTargetPTS());
+        if (!clockController_->isDecodingToTarget()) budget.finish();
+        const auto decodeStart = budget.tracking() ? steadyNowNs() : 0;
+        const bool restart = longPreroll && budget.tracking() &&
+            hardwarePreroll.slowStart(budget, videoDecoder_->timeBase());
+        const auto native = restart ? hardwarePreroll.restartFromKey(packet) :
+            hardwarePreroll.process(*videoDecoder_, packet, newSerial && longPreroll, prerollTarget, rawFrame);
+        if (decodeStart) budget.account(steadyNowNs() - decodeStart);
         // 原生解码失败后的重放只使用原始 FFmpeg 排空流程，不叠加第二条快路径。
-        if (hardwarePreroll.hasReplay()) longPreroll = false;
+        if (hardwarePreroll.hasReplay()) {
+            // fallback 已将首包换回关键帧；只在重放开始时切换，不能丢失在途参考链。
+            if (!replay && !alternate && videoDecoder_->isHWAccelActive() && (packet->flags & AV_PKT_FLAG_KEY))
+                useSoftware();
+            longPreroll = false;
+            if (!replay && !restart) hot.cancel();
+        }
         if (native != HardwarePreroll::Result::Normal) {
             av_packet_unref(packet);
-            if (native == HardwarePreroll::Result::Consumed) continue;
+            if (native == HardwarePreroll::Result::Consumed) {
+                notePrerollProgress(hardwarePreroll.completedPTS(), serial, prerollGeneration);
+                continue;
+            }
             outputTag_ = videoQueue_->outputTag(serial);
             sourcePTS_ = rawFrame.getPTS();
+            hot.output(rawFrame);
             if (!shouldQuit_.load() && videoPktQueue_->serial() == serial && enqueueVideoFrame(rawFrame, serial))
                 checkPrebufferComplete();
             rawFrame.unreference();
@@ -195,7 +271,9 @@ void DecodeWorker::runVideo() {
 #ifdef FLUX_SEEK_PROBE
         const auto sendStart = steadyNowNs();
 #endif
+        const auto submitStart = budget.tracking() ? steadyNowNs() : 0;
         videoDecoder_->sendPacket(isEof ? nullptr : packet);
+        if (submitStart) budget.account(steadyNowNs() - submitStart);
 #ifdef FLUX_SEEK_PROBE
         if (firstNs) { sendNs += steadyNowNs() - sendStart; ++sent; }
 #endif
@@ -217,7 +295,9 @@ void DecodeWorker::runVideo() {
 #ifdef FLUX_SEEK_PROBE
             const auto receiveStart = steadyNowNs();
 #endif
+            const auto outputStart = budget.tracking() ? steadyNowNs() : 0;
             const bool gotFrame = videoDecoder_->receiveFrame(rawFrame);
+            if (outputStart) budget.account(steadyNowNs() - outputStart);
 #ifdef FLUX_SEEK_PROBE
             if (firstNs) { receiveNs += steadyNowNs() - receiveStart; received += gotFrame; }
 #endif
@@ -274,6 +354,7 @@ void DecodeWorker::runVideo() {
             } else {
                 behind = false;
             }
+            hot.output(rawFrame);
             if (!enqueueVideoFrame(rawFrame, serial)) {
                 // 停止或 serial 改变时退出取帧循环；直播丢弃则继续取尽输出，避免下一包因 EAGAIN 未被接收。
                 rawFrame.unreference();
@@ -400,7 +481,12 @@ void DecodeWorker::runAudio() {
             if (!normalizeAudioPTS(rawFrame)) {
                 continue;  // 无效帧已在 normalize 内丢弃
             }
-            const auto request = pipeline_.seekState_.snapshot([](SeekState::Snapshot&){});
+            auto request = pipeline_.seekState_.snapshot([](SeekState::Snapshot&){});
+            if (!request.demuxReady) {
+                // 免 Flush 路径在同一临界区内 begin + markDemuxReady，不能丢掉在途 PCM。
+                std::lock_guard<std::mutex> lock(pipeline_.audioCallbackMutex_);
+                request = pipeline_.seekState_.snapshot([](SeekState::Snapshot&){});
+            }
             if (!enqueueAudioFrame(rawFrame, serial, request.generation, request.demuxReady)) {
                 rawFrame.unreference();
                 if (shouldQuit_.load() || audioPktQueue_->serial() != serial) break;
@@ -551,6 +637,19 @@ bool DecodeWorker::submitPreparedFrame(Frame& frame, FrameQueue* queue, PacketQu
     }
 }
 
+void DecodeWorker::notePrerollProgress(double pts, int serial, uint64_t generation) {
+    // 同一代只按实际解码进度续期，且最多增加一个窗口。停滞、回放和重复帧不续期。
+    if (!std::isfinite(pts) || pts < 0 || pts < lastPrerollPTS_ + 0.5) return;
+    const auto started = pipeline_.seekFirstFrameStartNs_.load();
+    if (!started || steadyNowNs() - started >= progress_.seekTimeoutSeconds() * 1e9) return;
+    std::lock_guard<std::mutex> lock(pipeline_.audioCallbackMutex_);
+    if (pipeline_.queueManager_->videoPacketQueue()->serial() == serial &&
+        pipeline_.seekState_.generation() == generation && pipeline_.clockController_->isDecodingToTarget()) {
+        lastPrerollPTS_ = pts;
+        pipeline_.clockController_->resetSeekTimer();
+    }
+}
+
 bool DecodeWorker::enqueueVideoFrame(Frame& rawFrame, int serial) {
     auto* videoPktQueue_ = pipeline_.queueManager_->videoPacketQueue();
     auto* videoQueue_ = pipeline_.queueManager_->videoFrameQueue();
@@ -571,7 +670,16 @@ bool DecodeWorker::enqueueVideoFrame(Frame& rawFrame, int serial) {
 
     // seek 已发布但 Demuxer 尚未完成重定位时，任何解码输出都属于旧 read/decoder 残留。
     // 即使 serial 防线因极端调度未拦住，也不能让它进入新 frame queue 或完成视频对齐。
-    const auto request = pipeline_.seekState_.snapshot([](SeekState::Snapshot&){});
+    auto request = pipeline_.seekState_.snapshot([](SeekState::Snapshot&){});
+    if (!request.demuxReady) {
+        // 与控制线程完成发布串行化；连续前向定位不换 serial，也不丢在途输出。
+        std::lock_guard<std::mutex> lock(pipeline_.audioCallbackMutex_);
+        if (videoPktQueue_ && serial != videoPktQueue_->serial()) {
+            rawFrame.unreference();
+            return true;
+        }
+        request = pipeline_.seekState_.snapshot([](SeekState::Snapshot&){});
+    }
     if (!request.demuxReady && !request.videoReady) {
         rawFrame.unreference();
         return true;
@@ -583,16 +691,7 @@ bool DecodeWorker::enqueueVideoFrame(Frame& rawFrame, int serial) {
     if (clockController_->isDecodingToTarget()) {
         const double targetPTS = clockController_->getDecodeTargetPTS();
         if (SeekPreroll::beforeTarget(framePTS, targetPTS)) {
-            // 长 GOP 只在确有进展时续期，最多额外一个超时窗口，不能把旧帧当成落点。
-            const auto started = pipeline_.seekFirstFrameStartNs_.load();
-            if (started && framePTS >= lastPrerollPTS_ + 0.5 &&
-                steadyNowNs() - started < progress_.seekTimeoutSeconds() * 1e9) {
-                std::lock_guard<std::mutex> lock(pipeline_.audioCallbackMutex_);
-                if (videoPktQueue_->serial() == serial && pipeline_.seekState_.generation() == request.generation) {
-                    lastPrerollPTS_ = framePTS;
-                    clockController_->resetSeekTimer();
-                }
-            }
+            notePrerollProgress(framePTS, serial, request.generation);
             rawFrame.unreference();
             return true;
         } else {

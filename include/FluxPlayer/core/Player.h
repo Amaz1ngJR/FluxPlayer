@@ -751,9 +751,10 @@ private:
      * @return true 表示本次调用确实解除门控
      */
     std::atomic<bool> audioResumePending_{false}; ///< Worker 发布恢复意图，由主线程调用平台设备。
-    /// 设备是否仍处于 seek 门控中（Worker 只读查询，不直接访问原子量）。
+    /// 平台 Reset 期间仅门控设备，Worker 不应按上一次的目标裁剪连续 PCM。
     bool isAudioGatedForSeek() const override {
-        return audioPausedForSeek_.load(std::memory_order_acquire);
+        return audioPausedForSeek_.load(std::memory_order_acquire) &&
+               audioDeviceFlushReady_.load(std::memory_order_acquire);
     }
 
     // ===== Worker 进度上报 =====

@@ -130,6 +130,68 @@ bool FrameQueue::peekLastRef(Frame& out) {
     return out.refFrom(queue_[rindex_]);
 }
 
+bool FrameQueue::trySeekForward(double target, double& videoPTS, FrameQueue* audio,
+                                int sampleRate, int channels) {
+    if (!keepLast_ || !std::isfinite(target) ||
+        (audio && (audio->keepLast_ || sampleRate <= 0 || channels <= 0))) return false;
+    std::unique_lock<std::mutex> videoLock(mutex_);
+    if (aborted_ || !rindexShown_) return false;
+    const auto& shown = queue_[rindex_];
+    double pts = shown.getPTS();
+    if (shown.isPTSEstimated() || !std::isfinite(pts) || target <= pts) return false;
+    int videoSkip = 0;
+    for (; videoSkip + 1 < size_; ++videoSkip) {
+        const auto& next = queue_[(readableIndex() + videoSkip) % maxSize_];
+        if (next.isPTSEstimated() || !std::isfinite(next.getPTS()) ||
+            next.getPTS() <= pts || next.getPTS() - pts > 0.100) return false;
+        pts = next.getPTS();
+        if (pts >= target) break;
+    }
+    if (pts < target) return false;
+
+    std::unique_lock<std::mutex> audioLock;
+    int audioSkip = 0;
+    double phase = 0.0;
+    if (audio) {
+        audioLock = std::unique_lock<std::mutex>(audio->mutex_);
+        if (audio->aborted_) return false;
+        // 设备中已提交的 PCM 无法取回；不可倒退到队头已消费的采样。
+        for (; audioSkip < audio->size_; ++audioSkip) {
+            const auto& frame = audio->queue_[(audio->rindex_ + audioSkip) % audio->maxSize_];
+            const auto* av = frame.getAVFrame();
+            if (!av || !av->data[0] || av->format != AV_SAMPLE_FMT_S16 || av->nb_samples <= 0 ||
+                av->sample_rate != sampleRate || frame.getChannels() != channels || frame.audioTempo() != 1.0 ||
+                frame.isPTSEstimated() || !std::isfinite(frame.getPTS())) return false;
+            phase = std::ceil((target - frame.getPTS()) * sampleRate - 1e-7);
+            if (phase < (audioSkip ? 0.0 : audio->audioPhase_)) return false;
+            if (phase < av->nb_samples) break;
+        }
+        if (audioSkip == audio->size_) return false;
+        audio->rindex_ = (audio->rindex_ + audioSkip) % audio->maxSize_;
+        audio->size_ -= audioSkip;
+        audio->audioPhase_ = phase;
+    }
+
+    // 把真实保留帧移到目标前一槽，不让未呈现的帧成为 peekLastRef 的结果。
+    if (videoSkip) {
+        const int index = (rindex_ + videoSkip) % maxSize_;
+        queue_[rindex_].swap(queue_[index]);
+        std::swap(itemIds_[rindex_], itemIds_[index]);
+        // 和 consume 一样及时归还跳过的硬解 surface，避免耗尽解码池。
+        for (int i = 0; i < videoSkip; ++i) {
+            const int skipped = (rindex_ + i) % maxSize_;
+            queue_[skipped].unreference();
+            itemIds_[skipped] = 0;
+        }
+        rindex_ = index;
+        size_ -= videoSkip;
+    }
+    videoPTS = pts;
+    if (videoSkip) notFull_.notify_one();
+    if (audioSkip) audio->notFull_.notify_one();
+    return true;
+}
+
 bool FrameQueue::consume(ReadToken token) {
     {
         std::lock_guard<std::mutex> lock(mutex_);

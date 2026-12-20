@@ -21,6 +21,27 @@ AVPacket* makePacket(bool keyframe) {
 
 }  // namespace
 
+TEST(SeekDecodeBudget_ExcludesWaitAndRetriesHardware) {
+    FluxPlayer::SeekDecodeBudget budget;
+    CHECK(!budget.begin(true));
+    budget.account(410'000'000);
+    budget.finish();
+    budget.account(900'000'000);
+    CHECK(!budget.begin(true));
+    budget.account(450'000'000);
+    budget.account(410'000'000);
+    CHECK(!budget.tracking());
+    CHECK(!budget.begin(false));
+    CHECK(budget.begin(true));
+    CHECK(budget.begin(true));
+    CHECK(!budget.begin(true) && budget.tracking());
+    budget.account(200'000'000);
+    CHECK(!budget.slowStart(1.0, 2.0));
+    CHECK(!budget.slowStart(5.0, 7.0));
+    CHECK(budget.slowStart(1.0, 7.0));
+    CHECK(!budget.slowStart(1.0, 7.0));
+}
+
 TEST(SeekPreroll_HlsPolicyIsDeviceBounded) {
     using FluxPlayer::SeekPreroll;
     AVCodecParameters codec{};
@@ -46,6 +67,7 @@ TEST(SeekPreroll_SharedBackendEligibility) {
     auto eligible = [&](double target) { return SeekPreroll::eligible(&codec, {1, 30}, p, target); };
     CHECK(eligible(16.5));
     CHECK(!eligible(8.5));
+    CHECK(SeekPreroll::eligible(&codec, {1,30}, p, 8.5, 0.0));
     codec.video_delay = 1;
     CHECK(!eligible(16.5));
     codec.video_delay = 0;

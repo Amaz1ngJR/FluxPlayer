@@ -53,9 +53,20 @@ struct SRAudioTranscoder::Impl {
         decode->pkt_timebase=source->time_base;decode->err_recognition=AV_EF_EXPLODE;decode->thread_count=1;
         srAudio::check(avcodec_open2(decode,dc,nullptr),"Open audio decoder");
         if(decode->sample_rate<8000||decode->sample_rate>192000)throw std::runtime_error("Unsupported audio sample rate");
-        bool rateSupported=!ec->supported_samplerates;
-        if(ec->supported_samplerates)for(auto r=ec->supported_samplerates;*r;++r)if(*r==decode->sample_rate)rateSupported=true;
-        if(!rateSupported)throw std::runtime_error("AAC encoder cannot preserve source sample rate");
+#if LIBAVCODEC_VERSION_INT >= AV_VERSION_INT(61, 13, 100)
+        const void* configs = nullptr;
+        srAudio::check(avcodec_get_supported_config(nullptr, ec, AV_CODEC_CONFIG_SAMPLE_RATE,
+                                                    0, &configs, nullptr),
+                       "Query AAC sample rates");
+        const auto* rates = static_cast<const int*>(configs);
+#else
+        const auto* rates = ec->supported_samplerates;
+#endif
+        // A null list allows any rate. Both APIs terminate explicit lists with zero.
+        if (rates) {
+            while (*rates && *rates != decode->sample_rate) ++rates;
+            if (!*rates) throw std::runtime_error("AAC encoder cannot preserve source sample rate");
+        }
         encode->sample_rate=decode->sample_rate;encode->time_base={1,encode->sample_rate};encode->sample_fmt=AV_SAMPLE_FMT_FLTP;
 #if LIBAVUTIL_VERSION_MAJOR >= 57
         channels=decode->ch_layout.nb_channels;

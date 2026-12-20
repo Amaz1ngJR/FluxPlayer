@@ -89,7 +89,7 @@ private:
 
     /// 实际解码一帧（在 worker 线程执行）
     PreviewFrame decodeFrame(const std::string& path, double timestampSec, uint64_t generation,
-                             std::shared_ptr<const Mp4CacheData> input);
+                             std::shared_ptr<const Mp4CacheData> input, bool* missing);
     const bool keyframeOnly_;
 
     /// 缓存 key：path + 0.1s 粒度时间

@@ -123,6 +123,9 @@ public:
      * 字节数对高码率视频/低码率音频区分度差，时长是更稳定的背压维度。
      */
     double duration() const;
+    bool coversForward(double current, double target) const;
+    // 首包已出队，校验余下的 GOP 及下一随机访问点；校验失败不消费任何包。
+    bool consumeMatchingGop(const AVPacket& first, AVPacket* const* packets, int count, int serial);
 
     /** @brief 当前 serial 序号 */
     int serial() const;

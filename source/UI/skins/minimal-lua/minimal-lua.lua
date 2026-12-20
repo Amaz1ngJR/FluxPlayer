@@ -482,10 +482,20 @@ local function render_player()
     local ratio = tonumber(player.seekPreviewRatio) or 0
     local pw = math.max(0, math.min(240, 135*ratio, width-32))
     local ph = ratio > 0 and pw/ratio or 0
-    return ui.container { layout = "absolute", width = width, height = height,
+    local nodes = {
         ui.rect { color = "bgPanel", x = 0, y = dockY, width = width, height = 88, absolute = true },
         -- 原生滑块在按下时就移动滑块头；仅用它接收输入，播放头由时钟驱动。
         ui.rect { color = "bgPanelRaised", x = 16, y = dockY + 15, width = seekW, height = 8, absolute = true },
+    }
+    for _, range in ipairs(ui.getData("cachedRanges") or {}) do
+        local left = math.max(progress, tonumber(range.startRatio) or 1)
+        local right = math.min(1, tonumber(range.endRatio) or 0)
+        if right > left and seekW > 0 then
+            nodes[#nodes+1] = ui.rect { color = "#969696", opacity = 0.6,
+                x = 16 + seekW*left, y = dockY + 15, width = seekW*(right-left), height = 8, absolute = true }
+        end
+    end
+    local foreground = {
         ui.rect { color = "accentPrimary", opacity = progress > 0 and 1 or 0,
             x = 16, y = dockY + 15, width = seekW*progress, height = 8, absolute = true },
         ui.rect { color = "#969696", opacity = buffered > 0 and cachedW > 0 and 1 or 0,
@@ -508,6 +518,8 @@ local function render_player()
             x = math.max(16, math.min(width-16-pw, previewX-pw/2)),
             y = dockY-ph-8, width = pw, height = ph } or nil
     }
+    for _, node in ipairs(foreground) do nodes[#nodes+1] = node end
+    return ui.container { layout = "absolute", width = width, height = height, table.unpack(nodes) }
 end
 
 local function render_merge()

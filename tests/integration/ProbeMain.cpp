@@ -50,12 +50,21 @@ const char* stateName(FluxPlayer::PlayerState s) {
 
 }  // namespace
 
-// 用不存在的 URL 验证预览只访问已完成的快照；原输入在预览前已释放。
-static int previewCacheProbe(const std::string& media) {
+// 用不存在的 URL 排除翻回独立输入。完整快照先释放原输入，部分缓存只留一个 I/O 所有者。
+static int previewCacheProbe(const std::string& media, bool partial = false) {
     AVIOContext* source = nullptr;
     if (avio_open(&source, media.c_str(), AVIO_FLAG_READ) < 0) return 2;
+    struct Close { AVIOContext*& source; ~Close() { avio_closep(&source); } } close{source};
     std::shared_ptr<const FluxPlayer::Mp4CacheData> data;
-    {
+    std::unique_ptr<FluxPlayer::Mp4RangeCache> owner;
+    if (partial) {
+        owner = std::make_unique<FluxPlayer::Mp4RangeCache>(source);
+        auto* io = owner->open();
+        uint8_t first;
+        if (!io || avio_read(io, &first, 1) != 1 || owner->complete()) return 3;
+        owner->startWorker();
+        data = owner->sharedData();
+    } else {
         FluxPlayer::Mp4RangeCache cache(source);
         auto* io = cache.open();
         uint8_t buf[32768];
@@ -63,7 +72,7 @@ static int previewCacheProbe(const std::string& media) {
             while (avio_read(io, buf, sizeof(buf)) > 0) {}
         data = cache.snapshot();
     }
-    avio_closep(&source);
+    if (!partial) avio_closep(&source);
     if (!data) return 3;
     FluxPlayer::Mp4RangeCache reader(data);
     auto* fmt = avformat_alloc_context();
@@ -77,6 +86,7 @@ static int previewCacheProbe(const std::string& media) {
     avformat_close_input(&fmt);
     if (!ok || info.getDuration() <= 0) return 5;
     FluxPlayer::VideoFramePreviewer preview(true);
+    const auto before = owner ? owner->fetched.load() : 0;
     double last = -1;
     int requests = 0;
     for (int i = 0; i < 100; ++i) {
@@ -91,6 +101,11 @@ static int previewCacheProbe(const std::string& media) {
         if (!frame.ok || frame.generation != id || frame.rgba.empty()) return 6;
         std::printf("PREVIEW key=%.6f size=%dx%d\n", time, frame.width, frame.height);
         ++requests;
+    }
+    if (owner) {
+        const auto filled = owner->fetched.load() - before;
+        std::printf("PROBE preview-fill newBytes=%lld\n", static_cast<long long>(filled));
+        if (filled <= 0 || avio_tell(owner->open()) != 1) return 8;
     }
     std::printf("PROBE preview-cache samples=100 requests=%d\n", requests);
     return requests > 0 ? 0 : 7;
@@ -108,6 +123,7 @@ int main(int argc, char** argv) {
 
     const std::string media = argv[1];
     if (argc == 3 && std::string(argv[2]) == "--preview-cache") return previewCacheProbe(media);
+    if (argc == 3 && std::string(argv[2]) == "--preview-fill") return previewCacheProbe(media, true);
     if (argc == 3 && std::string(argv[2]) == "--headless") {
         Player player;
         const bool ok = player.probeWithoutWindow(media);
@@ -130,6 +146,7 @@ int main(int argc, char** argv) {
     const bool cycles = argc == 3 && std::string(argv[2]) == "--cycles";
     std::vector<double> targets;
     int holdMs = 800;
+    bool settle = false;
     bool paused = false, burst = false, waitEof = false;
     bool audioOnly = false;
     bool muted = false, verifySync = false;
@@ -139,6 +156,7 @@ int main(int argc, char** argv) {
         if (arg == "--paused") paused = true;
         else if (arg == "--muted") muted = true;
         else if (arg == "--sync") verifySync = true;
+        else if (arg == "--settle") settle = true;
         else if (arg == "--no-native-seek") FluxPlayer::Probe::disableNativeSeek = true;
         else if (arg == "--packet-pipeline") FluxPlayer::Probe::forcePacketPipeline = true;
         else if (arg == "--no-preroll") FluxPlayer::Probe::disablePreroll = true;
@@ -256,6 +274,8 @@ int main(int argc, char** argv) {
                       10, "seek-present")) return;
             if (verifySync && !paused &&
                 !wait([&] { return trace::audioCount.load() >= (burst ? 1 : i + 1); }, 5, "audio-after-present")) return;
+            if (settle && !burst && i + 1 < targets.size())
+                std::this_thread::sleep_for(std::chrono::milliseconds(400));
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(holdMs));
         if (paused) {

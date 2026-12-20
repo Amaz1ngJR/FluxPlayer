@@ -100,6 +100,10 @@ bool Demuxer::isControlWake() const {
 
 int Demuxer::interruptCallback(void* opaque) {
     auto* self = static_cast<Demuxer*>(opaque);
+    if (self->rangeCache_) {
+        const int background = self->rangeCache_->backgroundInterrupt();
+        if (background >= 0) return background || self->isCancelled();
+    }
     const int64_t deadline = self->deadlineNs_.load(std::memory_order_acquire);
     // 录制 Stop 只在读包边界取走请求，不能中断协议分块读取后假定可续读。
     const auto now = steadyNowNs();
@@ -125,7 +129,13 @@ bool Demuxer::fullyCached() const {
 }
 
 std::shared_ptr<const Mp4CacheData> Demuxer::cachedInput() const {
-    return rangeCache_ ? rangeCache_->snapshot() : nullptr;
+    return rangeCache_ ? rangeCache_->sharedData() : nullptr;
+}
+
+void Demuxer::prefetchIdle(const std::atomic<uint64_t>& generation, uint64_t expected, bool sequential) {
+    if (!rangeCache_ || !m_formatCtx || m_formatCtx->duration <= 0 ||
+        m_formatCtx->duration > 120 * AV_TIME_BASE || fullyCached() || isCancelled()) return;
+    if (generation.load() == expected) rangeCache_->prefetch(sequential);
 }
 
 bool Demuxer::beginIo(int timeoutSeconds) {
@@ -297,6 +307,23 @@ bool Demuxer::openInternal(const std::string& filename,
         close();
         return false;
     }
+#if LIBAVFORMAT_VERSION_MAJOR >= 59
+    if (rangeCache_ && rangeCache_->sharedData() && getVideoStreamIndex() >= 0) {
+        auto* video = m_formatCtx->streams[getVideoStreamIndex()];
+        const int count = avformat_index_get_entries_count(video);
+        const double scale = av_q2d(video->time_base);
+        const double base = video->start_time == AV_NOPTS_VALUE ? 0.0 : double(video->start_time);
+        // 仅索引有界、顺序明确的样本；不完整的末样本不外推。
+        for (int i = 0; count <= 250000 && i + 1 < count; ++i) {
+            const auto* a = avformat_index_get_entry(video, i);
+            const auto* b = avformat_index_get_entry(video, i + 1);
+            if (!a || !b || a->timestamp == AV_NOPTS_VALUE || b->timestamp == AV_NOPTS_VALUE ||
+                !rangeCache_->addSample(a->pos, a->size, (a->timestamp - base) * scale,
+                    (b->timestamp - base) * scale, a->flags & AVINDEX_KEYFRAME)) break;
+        }
+    }
+#endif
+    if (rangeCache_) rangeCache_->startWorker();
     if (cctvProtection == CctvProtectionMode::None)
         cctvProtection = H264NalTransformer::detect(filename);
     if (cctvProtection != CctvProtectionMode::None) {
@@ -491,6 +518,7 @@ void Demuxer::logMediaInfo(const std::string& filename) const {
  * 关闭解复用器，释放资源
  */
 void Demuxer::close() {
+    if (rangeCache_) rangeCache_->stopWorker();
     cctvDecoder_.reset();
     // demuxer 的 read_close 仍可能访问 pb；先关闭格式上下文，再释放自定义 AVIO。
     // 此函数只由 I/O 所有者或其 join 后的线程调用，不用于跨线程解除阻塞。

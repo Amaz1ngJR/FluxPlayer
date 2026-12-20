@@ -6,6 +6,8 @@
 #include "FluxPlayer/core/PacketQueue.h"
 #include "FluxPlayer/utils/Logger.h"
 #include <cmath>
+#include <chrono>
+#include <cstring>
 
 extern "C" {
 #include <libavutil/avutil.h>
@@ -199,6 +201,52 @@ int PacketQueue::size() const {
 int64_t PacketQueue::byteSize() const {
     std::lock_guard<std::mutex> lock(mutex_);
     return byteSize_;
+}
+
+// 只复用时间连续、无重排、且目标仍在队列内的短距离前向窗口。
+bool PacketQueue::coversForward(double current, double target) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (abort_ || !first_ || timeBase_.num <= 0 || timeBase_.den <= 0 ||
+        !(target > current && target - current <= 2.0)) return false;
+    const auto scale = av_q2d(timeBase_);
+    double expected = 0.0;
+    int seen = 0;
+    for (auto* node = first_; node && seen < 512; node = node->next, ++seen) {
+        const auto* p = node->pkt;
+        if (node->serial != serial_ || !p || !p->data || p->pts < 0 || p->pts != p->dts ||
+            p->duration <= 0 || (p->flags & (AV_PKT_FLAG_CORRUPT | AV_PKT_FLAG_DISCARD))) return false;
+        const double pts = p->pts * scale;
+        if (!seen) {
+            // 留出在途解码和音频转换余量。
+            if (pts < current - 0.1 || pts > target - 0.15) return false;
+        } else if (std::abs(pts - expected) > 0.002) return false;
+        if (pts >= target) return seen >= 3 && pts - target < 0.1;
+        expected = pts + p->duration * scale;
+    }
+    return false;
+}
+
+bool PacketQueue::consumeMatchingGop(const AVPacket& first, AVPacket* const* packets,
+                                     int count, int serial) {
+    auto same = [](const AVPacket& a, const AVPacket* b) {
+        return b && a.data && b->data && !a.side_data_elems && !b->side_data_elems &&
+            a.pts == b->pts && a.dts == b->dts && a.flags == b->flags && a.pos == b->pos &&
+            a.stream_index == b->stream_index && a.duration == b->duration &&
+            a.size > 0 && a.size == b->size && std::memcmp(a.data, b->data, a.size) == 0;
+    };
+    if (!packets || count < 3 || count > 513 || !same(first, packets[0]) ||
+        !packets[count-1] || !(packets[count-1]->flags & AV_PKT_FLAG_KEY)) return false;
+    std::unique_lock<std::mutex> lock(mutex_);
+    // 给内存解复用一个短窗口，不等待网络补齐。只有完整匹配才允许跳过参考链。
+    cond_.wait_for(lock, std::chrono::milliseconds(12), [&] {
+        return abort_.load() || serial_ != serial || nbPackets_ >= count - 1;
+    });
+    if (abort_.load() || serial_ != serial || nbPackets_ < count - 1) return false;
+    auto* node = first_;
+    for (int i = 1; i < count; ++i, node = node->next)
+        if (!node || !same(*node->pkt, packets[i])) return false;
+    for (int i = 1; i < count - 1; ++i) popLocked(nullptr);
+    return true; // 保留下一个关键帧给已刷新解码器。
 }
 
 double PacketQueue::duration() const {

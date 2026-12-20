@@ -637,6 +637,13 @@ local function render_player()
         c.add("image", px, 792-pw/ratio, pw, pw/ratio, {path="texture:seekPreview"})
     end
     c.rect(8, 819, seekW, 16, "bgPanelRaised", 1, false, 2)
+    for _, range in ipairs(ui.getData("cachedRanges") or {}) do
+        local left = math.max(progress, tonumber(range.startRatio) or 1)
+        local right = math.min(1, tonumber(range.endRatio) or 0)
+        if right > left and seekW > 0 then
+            c.rect(8+seekW*left, 819, seekW*(right-left), 16, "#969696", 0.6, false, 0)
+        end
+    end
     local buffered = n(p.bufferedRatio)
     if buffered > 0 and progress < 1 then
         -- 短缓存也要露出播放头（半径 5）。

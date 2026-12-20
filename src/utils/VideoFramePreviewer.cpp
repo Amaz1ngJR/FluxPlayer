@@ -150,7 +150,11 @@ void VideoFramePreviewer::workerLoop() {
 
         PreviewFrame frame;
         try {
-            frame = decodeFrame(path, ts, gen, std::move(input));
+            // 优先使用共享块；只有缺块才回到原来的独立输入。不能混用两个 HTTP 响应的内容。
+            bool missing = false;
+            frame = decodeFrame(path, ts, gen, std::move(input), &missing);
+            if (!frame.ok && missing && running_.load() && gen == generation_.load())
+                frame = decodeFrame(path, ts, gen, nullptr, nullptr);
         } catch (...) {
             frame.generation = gen;
         }
@@ -169,7 +173,8 @@ void VideoFramePreviewer::workerLoop() {
 }
 
 PreviewFrame VideoFramePreviewer::decodeFrame(const std::string& path, double timestampSec,
-                                              uint64_t generation, std::shared_ptr<const Mp4CacheData> input) {
+                                              uint64_t generation, std::shared_ptr<const Mp4CacheData> input,
+                                              bool* missing) {
     PreviewFrame result;
     result.path = path;
     result.timestampSec = timestampSec;
@@ -186,6 +191,7 @@ PreviewFrame VideoFramePreviewer::decodeFrame(const std::string& path, double ti
         }
     } interrupt{this, generation, std::chrono::steady_clock::now() + std::chrono::seconds(10)};
     struct Resources {
+        bool* missing = nullptr;
         std::unique_ptr<Mp4RangeCache> reader;
         AVFormatContext* fmt = nullptr;
         AVCodecContext* ctx = nullptr;
@@ -198,8 +204,10 @@ PreviewFrame VideoFramePreviewer::decodeFrame(const std::string& path, double ti
             av_frame_free(&frame);
             avcodec_free_context(&ctx);
             avformat_close_input(&fmt);
+            if (missing && reader) *missing = reader->missed();
         }
     } resources;
+    resources.missing = missing;
     auto& fmt = resources.fmt;
     auto& ctx = resources.ctx;
     auto& frame = resources.frame;
@@ -209,7 +217,7 @@ PreviewFrame VideoFramePreviewer::decodeFrame(const std::string& path, double ti
     if (!fmt) return result;
     fmt->interrupt_callback = {Interrupt::check, &interrupt};
     if (input) {
-        resources.reader = std::make_unique<Mp4RangeCache>(std::move(input));
+        resources.reader = std::make_unique<Mp4RangeCache>(std::move(input), fmt->interrupt_callback);
         fmt->pb = resources.reader->open();
         if (!fmt->pb) return result;
         fmt->flags |= AVFMT_FLAG_CUSTOM_IO;

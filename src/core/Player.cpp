@@ -23,6 +23,7 @@
 #include "FluxPlayer/core/AVSync.h"
 #include "FluxPlayer/core/MediaInfo.h"
 #include "FluxPlayer/decoder/Demuxer.h"
+#include "../decoder/Mp4RangeCache.h"
 #include "FluxPlayer/decoder/VideoDecoder.h"
 #include "FluxPlayer/decoder/SeekPreroll.h"
 #include "FluxPlayer/decoder/AudioDecoder.h"
@@ -1050,7 +1051,7 @@ std::shared_ptr<const Mp4CacheData> Player::cachedInput() const {
 
 double Player::getBufferedDuration(double current) const {
     if (isLiveStream_ || (!isPlaying() && !isPaused())) return 0.0;
-    if (cachedInput())
+    if (auto cache = cachedInput(); cache && cache->complete())
         return std::max(0.0, duration_ - current);
     if (seekState_.pending()) return 0.0;
     const auto* video = session_.queueManager_->videoPacketQueue();
@@ -2000,12 +2001,28 @@ void Player::seekInternal(double seconds, int64_t requestNs) {
     const auto seekStarted = requestNs ? requestNs : steadyNowNs();
     LOG_INFO("  lastRenderedPTS before=" + std::to_string(lastRenderedPTS_.load()));
 
+    // 只复用已确认的连续前向窗口，包队列总时长不能证明两路均有可用落点。
+    bool forwardDecode = false;
+    const double current = getCurrentTime();
+    bool reuse = !superseded && session_.demuxWorker_ && hasVideoStream_ && !isImageMode_ &&
+        (isPlaying() || isPaused()) && !qualitySwitch_.pending && !pausedForQualityInstall_ &&
+        !prebuffering_.load() && !shouldQuit_.load() && !seekState_.pending() &&
+        !seekFirstFrameStartNs_.load() && !session_.clockController_->isDecodingToTarget() &&
+        !audioPausedForSeek_.load() && audioCatchupTargetPTS_.load() < 0.0 &&
+        !isVideoRecording() && !isAudioRecording() &&
+        playbackRate_.load() == 1.0 && seconds > current && seconds - current <= 2.0 &&
+        seconds < duration_ && session_.queueManager_->videoPacketQueue() &&
+        session_.queueManager_->videoFrameQueue() &&
+        (!hasAudioStream_ || (session_.audioOutput_ && session_.queueManager_->audioFrameQueue()));
+#ifdef FLUX_SEEK_PROBE
+    reuse = reuse && !Probe::stallInput;
+#endif
     {
         // 门控必须早于 pauseAndFlush 可见；否则 decode 线程可能在平台 Reset 尚未完成时
         // 恢复设备，随后 Reset 再把刚恢复的 AudioQueue 置空/暂停。
         std::lock_guard<std::mutex> callbackLock(audioCallbackMutex_);
-        audioPausedForSeek_.store(hasAudioStream_, std::memory_order_release);
         audioDeviceFlushReady_.store(false, std::memory_order_release);
+        audioPausedForSeek_.store(hasAudioStream_, std::memory_order_release);
     }
 #ifdef FLUX_SEEK_PROBE
     const auto beforeId = seekState_.generation();
@@ -2027,8 +2044,6 @@ void Player::seekInternal(double seconds, int64_t requestNs) {
 #endif
         return;
     }
-    audioDeviceFlushReady_.store(true, std::memory_order_release);
-
     // 与音频回调串行化后再发布目标与清队列，保证所有 seek 前回调已经结束。
     {
         std::lock_guard<std::mutex> callbackLock(audioCallbackMutex_);
@@ -2037,6 +2052,16 @@ void Player::seekInternal(double seconds, int64_t requestNs) {
         // 并丢弃旧完成留下的设备恢复意图。
         audioPausedForSeek_.store(hasAudioStream_, std::memory_order_release);
         audioResumePending_.store(false, std::memory_order_release);
+        double queuedPTS = 0.0;
+        auto* video = session_.queueManager_->videoFrameQueue();
+        const bool canAdvance = reuse && !shouldQuit_.load();
+        reuse = canAdvance && seconds - current <= 0.250;
+#ifdef FLUX_SEEK_PROBE
+        reuse = reuse && !Probe::checkSeekPixels;
+#endif
+        reuse = reuse && video->trySeekForward(seconds, queuedPTS,
+            hasAudioStream_ ? session_.queueManager_->audioFrameQueue() : nullptr,
+            audioSampleRate_, audioChannels_);
         // 先发布目标，再投递 pending seek，随后建立 packet serial 边界并清 frame queue。
         // 顺序不能反过来：若先 flush、后 postSeek，demux 正好在两者之间读完一个旧 packet，
         // pending 仍为 false，它会把旧 packet 按 flush 后的新 serial 入队。
@@ -2044,6 +2069,12 @@ void Player::seekInternal(double seconds, int64_t requestNs) {
         seekFirstFrameStartNs_.store(hasVideoStream_ ? seekStarted : 0);
         // 发布目标与分支就绪状态，并拿到本次请求的代际；Worker 的完成通知需对它核对。
         audioSeekId_ = seekState_.begin(seconds, hasVideoStream_, hasAudioStream_);
+        if (canAdvance && !reuse && (!currentSourceIsNetwork_ || cachedInput())) {
+            auto* v = session_.queueManager_->videoPacketQueue();
+            auto* a = session_.queueManager_->audioPacketQueue();
+            forwardDecode = v->coversForward(current, seconds) &&
+                (!hasAudioStream_ || (a && a->coversForward(current, seconds)));
+        }
 #ifdef FLUX_SEEK_PROBE
         Probe::begin(seekStarted, commandNs, seconds);
 #endif
@@ -2051,16 +2082,46 @@ void Player::seekInternal(double seconds, int64_t requestNs) {
         samplesPlayedInFrame_.store(0);
         session_.clockController_->avSync()->setClockType(
             hasAudioStream_ ? ClockType::AUDIO_CLOCK : ClockType::EXTERNAL_CLOCK);
-        session_.clockController_->startSeekToTarget(seconds);
-
-        if (session_.demuxWorker_) {
-            // postSeek 在 seekMutex 内原子发布 pending、推进 serial 并清 frame queue。
-            session_.demuxWorker_->postSeek(seconds, audioSeekId_);
+        if (reuse) {
+            // 不进入 decodingToTarget，避免在途解码帧误认自己是本次定位首帧。
+            session_.clockController_->avSync()->seekTo(seconds);
+            session_.clockController_->resetSeekTimer();
+            seekState_.markDemuxReady(audioSeekId_);
+            markSeekVideoAligned(audioSeekId_, queuedPTS);
+            if (hasAudioStream_) seekState_.markAudioPrerolled(audioSeekId_);
+#ifdef FLUX_SEEK_PROBE
+            if (auto* s = Probe::current) {
+                s->t2 = s->t3 = steadyNowNs();
+                s->queued = queuedPTS;
+                s->serial = session_.queueManager_->videoPacketQueue()->serial();
+                s->epoch = video->outputTag(s->serial).epoch;
+                if (hasAudioStream_) s->preroll = s->t3;
+            }
+#endif
+        } else if (forwardDecode) {
+            // 目标包尚未出队。只作废解码输出，保留包序号、解码参考链和源游标。
+            session_.clockController_->avSync()->seekTo(seconds);
+            session_.clockController_->startSeekToTarget(seconds);
+            video->flush();
+            if (hasAudioStream_) session_.queueManager_->audioFrameQueue()->flush();
+            // 在发布 demuxReady 前启用音频裁剪，否则刚唤醒的生产者可能提交旧 PCM。
+            audioDeviceFlushReady_.store(true, std::memory_order_release);
+            seekState_.markDemuxReady(audioSeekId_);
+#ifdef FLUX_SEEK_PROBE
+            if (Probe::current) Probe::current->t2 = steadyNowNs();
+#endif
+        } else {
+            session_.clockController_->startSeekToTarget(seconds);
+            if (session_.demuxWorker_) {
+                // postSeek 在 seekMutex 内原子发布 pending、推进 serial 并清 frame queue。
+                session_.demuxWorker_->postSeek(seconds, audioSeekId_);
+            }
         }
+        audioDeviceFlushReady_.store(true, std::memory_order_release);
         pendingAudioOffset_.store(0);
         audioCoverageCount_ = audioSubmittedFrames_ = 0;
         audioCatchupTargetPTS_.store(-1.0);
-        allowAudioClockRebase_.store(false, std::memory_order_release);
+        allowAudioClockRebase_.store(reuse && hasAudioStream_, std::memory_order_release);
         audioUnderrunCount_.store(0);
     }
 
@@ -2074,7 +2135,13 @@ void Player::seekInternal(double seconds, int64_t requestNs) {
 
     LOG_INFO("  lastRenderedPTS after=" + std::to_string(lastRenderedPTS_.load()));
     LOG_INFO("  seekTarget=" + std::to_string(seconds));
-    LOG_INFO("  seek frame queues flushed, audio output gated until target audio frame");
+    if (reuse) {
+        LOG_INFO("  seek reused decoded frames, packet serial unchanged");
+    } else if (forwardDecode) {
+        LOG_INFO("  seek reused packet queues, decoder references preserved");
+    } else {
+        LOG_INFO("  seek frame queues flushed, audio output gated until target audio frame");
+    }
 }
 
 void Player::pauseInternal() {

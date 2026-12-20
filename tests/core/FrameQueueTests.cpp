@@ -59,6 +59,68 @@ TEST(FrameQueue_SubmitThenConsume) {
     CHECK(q.numReadable() == 0);
 }
 
+TEST(FrameQueue_ForwardSeekPreservesLastAndProducerAcrossWrap) {
+    FrameQueue q(4, true);
+    const auto tag = q.outputTag(0);
+    Frame out;
+    FrameQueue::ReadToken token;
+    for (int i = 0; i < 6; ++i) {
+        auto frame = makeVideoFrame(i * 0.04);
+        CHECK(q.trySubmit(frame, tag) == FrameQueue::SubmitResult::Committed);
+        if (i < 3) {
+            CHECK(q.peekRef(out, token));
+            CHECK(q.consume(token));
+        }
+    }
+    CHECK(q.peekRef(out, token));
+    double pts = -1;
+    CHECK(!q.trySeekForward(0.08, pts));
+    CHECK(!q.trySeekForward(0.21, pts));
+    CHECK(q.isCurrent(token));
+    CHECK(q.trySeekForward(0.19, pts));
+    CHECK_NEAR(pts, 0.20, 1e-9);
+    CHECK(!q.consume(token));
+    CHECK(q.numReadable() == 1);
+    CHECK(q.peekLastRef(out));
+    CHECK_NEAR(out.getPTS(), 0.08, 1e-9);
+    auto next = makeVideoFrame(0.24);
+    CHECK(q.trySubmit(next, tag) == FrameQueue::SubmitResult::Committed);
+    CHECK(q.peekRef(out, token));
+    CHECK_NEAR(out.getPTS(), 0.20, 1e-9);
+    CHECK(q.consume(token));
+    CHECK(q.peekRef(out, token));
+    CHECK_NEAR(out.getPTS(), 0.24, 1e-9);
+}
+
+TEST(FrameQueue_ForwardSeekRequiresUnplayedPCMAndTrimsAtSample) {
+    FrameQueue video(4, true), audio(3, false);
+    for (int i = 0; i < 4; ++i) {
+        auto frame = makeVideoFrame(i * 0.04);
+        CHECK(video.trySubmit(frame, video.outputTag(0)) == FrameQueue::SubmitResult::Committed);
+    }
+    Frame out;
+    FrameQueue::ReadToken token;
+    CHECK(video.peekRef(out, token));
+    CHECK(video.consume(token));
+    CHECK(video.peekRef(out, token));
+    auto first = makeAudioFrame(0.0, 48000, 2, 1920);
+    CHECK(audio.trySubmit(first, audio.outputTag(0)) == FrameQueue::SubmitResult::Committed);
+    AudioSink sink(480, 2);
+    CHECK(sink.render(audio, 480, 2, 48000, 1.0) == 480);
+    double pts = -1;
+    CHECK(!video.trySeekForward(0.005, pts, &audio, 48000, 2));
+    CHECK(!video.trySeekForward(0.075, pts, &audio, 48000, 2));
+    CHECK(video.isCurrent(token));
+    CHECK(sink.render(audio, 1, 2, 48000, 1.0) == 1);
+    CHECK_NEAR(sink.pts[0], 0.01, 1e-9);
+    auto second = makeAudioFrame(0.04, 48000, 2, 1920);
+    CHECK(audio.trySubmit(second, audio.outputTag(0)) == FrameQueue::SubmitResult::Committed);
+    CHECK(video.trySeekForward(0.075, pts, &audio, 48000, 2));
+    CHECK_NEAR(pts, 0.08, 1e-9);
+    CHECK(sink.render(audio, 1, 2, 48000, 1.0) == 1);
+    CHECK_NEAR(sink.pts[0], 0.075, 1e-9);
+}
+
 TEST(FrameQueue_StaleSerialIsRejected) {
     FrameQueue q(4, false);
     q.flush(/*serial=*/3);

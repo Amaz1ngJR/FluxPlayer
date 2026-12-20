@@ -160,6 +160,8 @@ void DemuxWorker::waitForPacketSpace() {
             pipeline_.seekState_.pending());
         if (route == PauseRoute::RecordOnly) return;
         if (route == PauseRoute::Park) {
+            const auto gen = seekGeneration_.load();
+            if (!seekRequest_.pending.load()) ports_.demuxer_->prefetchIdle(seekGeneration_, gen);
             std::this_thread::sleep_for(std::chrono::milliseconds(kBackpressureWaitMs));
             continue; // keep processing stop, seek and quit
         }
@@ -189,8 +191,16 @@ void DemuxWorker::waitForPacketSpace() {
             (!videoPktQueue_ || videoPktQueue_->duration() > kMinQueueDurationSec) &&
             (!audioPktQueue_ || audioPktQueue_->duration() > kMinQueueDurationSec);
         if (!hardFull && !softFull && !surplus) {
+            // 双轨有余量时让独立 I/O 线程抢先读取下一块，不必等到队列完全背压。
+            if (cachePublished_ && !pipeline_.isLiveStream_ && vEnough && aEnough && !pipeline_.seekState_.pending()) {
+                const auto gen = seekGeneration_.load();
+                if (!seekRequest_.pending.load()) ports_.demuxer_->prefetchIdle(seekGeneration_, gen, true);
+            }
             return;
         }
+        const auto gen = seekGeneration_.load();
+        if (vEnough && aEnough && !surplus && !pipeline_.seekState_.pending() && !seekRequest_.pending.load())
+            ports_.demuxer_->prefetchIdle(seekGeneration_, gen);
         std::this_thread::sleep_for(std::chrono::milliseconds(kBackpressureWaitMs));
     }
 }
@@ -571,7 +581,7 @@ void DemuxWorker::run() {
         if (demuxer_->readPacket(packet, &seekGeneration_, readGeneration,
                                 recordingService_ ? recordingService_->readWakeFlag() : nullptr,
                                 allowSeekReadGrace)) {
-            if (!cachePublished_ && demuxer_->fullyCached()) {
+            if (!cachePublished_) {
                 std::atomic_store(&cachedInput_, demuxer_->cachedInput());
                 cachePublished_ = true;
             }
@@ -840,6 +850,9 @@ void DemuxWorker::run() {
                         LOG_INFO("Seek during EOF park, resuming demux read");
                         break;
                     }
+                    const auto gen = seekGeneration_.load();
+                    if (!pipeline_.seekState_.pending() && !seekRequest_.pending.load())
+                        demuxer_->prefetchIdle(seekGeneration_, gen);
                     std::this_thread::sleep_for(std::chrono::milliseconds(kEofParkWaitMs));
                 }
                 // seek 恢复 → continue 回主循环读取；shouldQuit_ → 主循环条件为假，走收尾

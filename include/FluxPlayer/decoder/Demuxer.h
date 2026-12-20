@@ -198,6 +198,7 @@ public:
      */
     AVFormatContext* getFormatContext() { return m_formatCtx; }
     bool fullyCached() const; ///< 仅 I/O 线程访问，按实际驻留的文件字节判断。
+    void prefetchIdle(const std::atomic<uint64_t>& generation, uint64_t expected, bool sequential = false);
     std::shared_ptr<const class Mp4CacheData> cachedInput() const;
 
 private:

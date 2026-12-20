@@ -47,6 +47,8 @@ inline bool seekPixels(const AVFrame& frame, double pts) {
         if (!image || CVPixelBufferGetPlaneCount(image) != 2 ||
             CVPixelBufferLockBaseAddress(image, kCVPixelBufferLock_ReadOnly) != kCVReturnSuccess) return false;
         AVFrame view{};
+        std::printf("PIXEL_BUFFER type=%08x width=%zu height=%zu\n", CVPixelBufferGetPixelFormatType(image),
+                    CVPixelBufferGetWidth(image), CVPixelBufferGetHeight(image));
         view.width = frame.width;
         view.height = frame.height;
         switch (CVPixelBufferGetPixelFormatType(image)) {
@@ -78,7 +80,11 @@ inline bool seekPixels(const AVFrame& frame, double pts) {
     } else {
         ok = hashPlanes(frame, hash);
     }
-    if (ok) std::printf("PIXELS pts=%.6f hash=%08x\n", pts, hash);
+    if (ok) {
+        std::printf("PIXEL_SOURCE size=%dx%d format=%d pts=%lld best=%lld\n", frame.width, frame.height,
+                    frame.format, static_cast<long long>(frame.pts), static_cast<long long>(frame.best_effort_timestamp));
+        std::printf("PIXELS pts=%.6f hash=%08x\n", pts, hash);
+    }
     return ok;
 }
 } // namespace FluxPlayer::Probe

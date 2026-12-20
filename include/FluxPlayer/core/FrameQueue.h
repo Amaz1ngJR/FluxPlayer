@@ -53,6 +53,10 @@ public:
                        double rate, double* pts, double* end);
     /** @brief 获取保留帧的独立引用，无保留帧时清空 out。 */
     bool peekLastRef(Frame& out);
+    /** 单消费者在音频回调锁内调用。仅当视频及可选 PCM 均覆盖目标时推进，
+     * 保留已显示帧和生产者代际；失败不改变任一队列。 */
+    bool trySeekForward(double target, double& videoPTS, FrameQueue* audio = nullptr,
+                        int sampleRate = 0, int channels = 0);
     /** @brief 校验凭证后消费一帧；过期/重复凭证不修改队列，视频保留刚显示帧。 */
     bool consume(ReadToken token);
     /** @brief 判断读取仍对应当前可消费元素，用于跨回调残留偏移。 */

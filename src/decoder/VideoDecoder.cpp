@@ -117,7 +117,7 @@ VideoDecoder::~VideoDecoder() {
  * @param forceSoftware 为当前输入跳过硬解，不修改全局配置
  * @return 成功返回 true，失败返回 false
  */
-bool VideoDecoder::init(AVCodecParameters* codecParams, AVRational timeBase, bool forceSoftware) {
+bool VideoDecoder::init(const AVCodecParameters* codecParams, AVRational timeBase, bool forceSoftware) {
     if (!codecParams) {
         LOG_ERROR("Codec parameters is null");
         return false;

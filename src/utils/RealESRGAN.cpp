@@ -106,7 +106,6 @@ struct RealESRGAN::Impl {
 #ifdef _WIN32
     HMODULE directml = nullptr;
     std::filesystem::path libraryDirectory;
-    SrAdapter adapter;
 #endif
     const OrtApi* api = nullptr;
     OrtEnv* env = nullptr;
@@ -289,6 +288,7 @@ struct RealESRGAN::Impl {
             LOG_INFO("Offline SR: CoreML format="+coremlFormat+", compute units="+computeUnits+", low-precision accumulation=0");
         }
 #elif defined(_WIN32)
+        SrAdapter adapter;
         if (accelerated) {
             // 显式加载随应用部署的版本，避免依赖当前目录或系统 DirectML 版本。
             if (!directml) {

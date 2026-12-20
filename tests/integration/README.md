@@ -7,7 +7,28 @@
 
 `--muted` 隐藏测试窗口并静音，但仍使用实际图形上下文和音频设备。`--sync` 用于目标位置仍有双轨的素材，等待每次画面交换及实际 PCM 提交后再跳转。`--paused` 和 `--burst` 仅要求最后的有效请求恢复出声。
 
+**前向队列复用**：用至少 10 秒、PTS 与 DTS 相同的双轨长 GOP MP4 测试：
+
+```sh
+build/bin/FluxPlayerProbe sample.mp4 --muted --sync 6.1 7.5 8.6 9.9 6.1 6.2
+```
+
+对照 `TRACE` 的 `serial`、`epoch`、`presented` 和 `audio`。命中 `seek reused packet queues` 时包序号不变，解码输出代际推进；命中 `seek reused decoded frames` 时两者均不变。向后跳转和任一轨覆盖不足时应回到普通 Seek。`--seek-pixels` 需读取解码输出，因此不选已解码帧复用路径。比较时使用相同的解码后端。
+
+**网络缓存**：将文件换成可 Range 定位的 HTTP(S) MP4，用同一进程重复一组跳转。对照 `MP4 beforeSeek` 的累计 `fetchedBytes` 和 `DECODE` 的 `wait`；耗时用 `TRACE` 的 `t4 - t0`。短片（不超过 120 秒、32 MiB）可跳到中后段并用 `--hold=16` 留出空闲补齐时间，再核对退出时的 `MP4 cache` 读入量与文件长度。`fetchedBytes` 只统计提交到缓存的字节，不是网卡流量。
+
 `build/bin/FluxPlayerProbe <本地MP4> --preview-cache`：使用不超过 32 MiB 的视频，在关闭原输入后通过独立内存游标解码缩略图。按 100 个等距时间点统计预览请求数，预览路径使用不可打开的 `memory-only:` 协议，防止误回源。该模式不测正式 Seek 延迟。
+
+`--preview-fill`：以同一个多 GOP 样本只预读首块，保留共享 I/O 线程。预览仍使用 `memory-only:` 路径；探针要求预览期间实际补入缺块，且主输入游标保持不变。
+
+**热点与像素回归**：`--settle` 在两次请求之间留出 400 ms 播放时间，便于完整解码到下一关键帧。以 30 fps、每 250 帧一个关键帧的无重排 HEVC 样本为例：
+
+```sh
+build/bin/FluxPlayerProbe sample.mp4 --muted --sync --settle 8.1 24.8 8.1 24.8 8.1 24.8
+build/bin/FluxPlayerProbe sample.mp4 --muted --sync --settle --seek-pixels 8.5 9.9 8.1 24.8 8.1 24.8 33.1
+```
+
+`hot-gop=1` 表示逐包比对通过，复用目标到下一关键帧前的完整解码结果。仅保留最近两段，每段最多 8 帧，未及时凑齐下一关键帧时走正常解码。用第二条命令分别追加 `--software-video`、`--fail-native-seek`、`--software-video --packet-pipeline`，按顺序比较 `PIXELS` 行。强制流水使用软解时只能验证流水控制，不能代替 Windows D3D11VA 真机测试。
 
 Windows/macOS 使用相同目标：CMake 开启 `BUILD_TESTING=ON` 后执行 `cmake --build build --target FluxPlayerCoreTests FluxPlayerProbe FluxPlayerRecordProbe`，或逐个执行 `xmake build <目标>`。默认输出在 `build/bin`，两种构建依次执行，避免同名产物覆盖后混测。
 

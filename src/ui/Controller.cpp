@@ -3,6 +3,7 @@
 #include "FluxPlayer/utils/VideoFramePreviewer.h"
 #include "FluxPlayer/core/Player.h"
 #include "FluxPlayer/core/MediaInfo.h"
+#include "../decoder/Mp4RangeCache.h"
 #include "FluxPlayer/ui/Window.h"
 #include "FluxPlayer/ui/UiContext.h"
 #include "FluxPlayer/ui/SkinManager.h"
@@ -658,6 +659,22 @@ Controller::provideLuaData(const std::string& name) const {
                             {"label", label},
                             {"valid", candidate.valid ? "true" : "false"},
                             {"selected", candidate.id == Config::getInstance().read(&Config::Settings::skinId) ? "true" : "false"}});
+        }
+        return rows;
+    }
+    if (name == "cachedRanges") {
+        const double duration = player_.getDuration();
+        if (!std::isfinite(duration) || duration <= 0.0) return {};
+        const auto cache = player_.cachedInput();
+        if (!cache || cache->complete()) return {}; // 全片已由 bufferedRatio 覆盖。
+        std::vector<std::unordered_map<std::string, std::string>> rows;
+        for (const auto& [start, end] : cache->timeRanges()) {
+            if (!std::isfinite(start) || !std::isfinite(end)) continue;
+            const double left = std::max(0.0, start);
+            const double right = std::min(duration, end);
+            if (right <= left) continue;
+            rows.push_back({{"startRatio", std::to_string(left / duration)},
+                            {"endRatio", std::to_string(right / duration)}});
         }
         return rows;
     }

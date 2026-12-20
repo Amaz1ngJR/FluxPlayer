@@ -53,6 +53,7 @@ private:
     bool normalizeVideoPTS(Frame& rawFrame);
     bool normalizeAudioPTS(Frame& rawFrame);
     bool enqueueVideoFrame(Frame& rawFrame, int serial);
+    void notePrerollProgress(double pts, int serial, uint64_t generation);
     bool enqueueAudioFrame(Frame& rawFrame, int serial, uint64_t requestId,
                            bool demuxReady);
     bool submitAudio(Frame& pcm, int serial, uint64_t requestId, bool align);
