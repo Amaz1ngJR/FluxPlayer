@@ -6,6 +6,10 @@
  */
 
 #include "FluxPlayer/decoder/Demuxer.h"
+#include "Mp4RangeCache.h"
+extern "C" {
+#include <libavutil/avstring.h>
+}
 #include "FluxPlayer/utils/FrameRateUtils.h"
 #include "FluxPlayer/utils/StreamUtils.h"
 #include "FluxPlayer/utils/Logger.h"
@@ -114,6 +118,14 @@ int Demuxer::interruptCallback(void* opaque) {
     if (grace > now) return 0;
     self->seekReadGraceNs_.store(kSeekReadInterrupted);
     return 1;
+}
+
+bool Demuxer::fullyCached() const {
+    return rangeCache_ && rangeCache_->complete();
+}
+
+std::shared_ptr<const Mp4CacheData> Demuxer::cachedInput() const {
+    return rangeCache_ ? rangeCache_->snapshot() : nullptr;
 }
 
 bool Demuxer::beginIo(int timeoutSeconds) {
@@ -231,7 +243,19 @@ bool Demuxer::openInternal(const std::string& filename,
     if (!httpHeaders.empty()) av_dict_set(&options, "headers", httpHeaders.c_str(), 0);
     if (!httpCookies.empty()) av_dict_set(&options, "cookies", httpCookies.c_str(), 0);
 
-    int ret = finishIo(avformat_open_input(&m_formatCtx, filename.c_str(), nullptr, &options));
+    const auto pathEnd = filename.find_first_of("?#");
+    const auto end = pathEnd == std::string::npos ? filename.size() : pathEnd;
+    int ret = 0;
+    if (isHttpUrl(filename) && end >= 4 && av_strncasecmp(filename.c_str() + end - 4, ".mp4", 4) == 0) {
+        ret = avio_open2(&httpSource_, filename.c_str(), AVIO_FLAG_READ, &m_formatCtx->interrupt_callback, &options);
+        if (ret >= 0) {
+            rangeCache_ = std::make_unique<Mp4RangeCache>(httpSource_);
+            m_formatCtx->pb = rangeCache_->open();
+            m_formatCtx->flags |= AVFMT_FLAG_CUSTOM_IO;
+        }
+    }
+    if (ret >= 0) ret = avformat_open_input(&m_formatCtx, filename.c_str(), nullptr, &options);
+    ret = finishIo(ret);
     av_dict_free(&options);
     if (ret < 0) {
         char errBuf[AV_ERROR_MAX_STRING_SIZE];
@@ -474,6 +498,13 @@ void Demuxer::close() {
         LOG_DEBUG("Closing demuxer and releasing resources");
         avformat_close_input(&m_formatCtx);
     }
+#ifdef FLUX_SEEK_PROBE
+    if (rangeCache_) LOG_INFO("MP4 cache hitBytes=" + std::to_string(rangeCache_->hits) +
+        " fetchedBytes=" + std::to_string(rangeCache_->fetched) +
+        " sourceMs=" + std::to_string(rangeCache_->ioNs / 1000000));
+#endif
+    rangeCache_.reset();
+    if (httpSource_) avio_closep(&httpSource_);
     if (pipeIo_) {
         av_freep(&pipeIo_->buffer);
         avio_context_free(&pipeIo_);
@@ -515,15 +546,19 @@ bool Demuxer::readPacket(AVPacket* packet, const std::atomic<uint64_t>* generati
     expectedSeekGeneration_.store(expectedGeneration, std::memory_order_release);
     seekGeneration_.store(generation, std::memory_order_release);
     int ret = AVERROR_EXIT;
+    bool discardedCompletePacket = false;
     if (beginIo(kReadTimeoutSeconds)) {
-        seekReadGraceNs_.store(allowSeekReadGrace ? kSeekReadGracePending : 0);
+        // MP4 分块读取也可能正在解包 TLS 记录，优先在包边界换代，最多等待 80ms。
+        const bool graceAllowed = allowSeekReadGrace || rangeCache_ != nullptr;
+        seekReadGraceNs_.store(graceAllowed ? kSeekReadGracePending : 0);
         const int result = av_read_frame(m_formatCtx, packet);
         const auto grace = seekReadGraceNs_.exchange(0);
-        if (result >= 0 && allowSeekReadGrace && grace != kSeekReadInterrupted &&
+        if (result >= 0 && graceAllowed && grace != kSeekReadInterrupted &&
             !isCancelled() && isSuperseded()) {
             // 包已正常读完，只有包过期，输入仍可定位。DemuxWorker 会优先处理挂起的 seek。
             lastIoResult_ = IoResult::Ok;
-            LOG_DEBUG("HLS seek: discarded a completed read without interrupting the input");
+            discardedCompletePacket = true;
+            LOG_DEBUG("Seek: discarded a completed read without interrupting the input");
         } else {
             ret = finishIo(result);
         }
@@ -534,6 +569,7 @@ bool Demuxer::readPacket(AVPacket* packet, const std::atomic<uint64_t>* generati
     m_lastReadError = ret;
     if (ret < 0) {
         av_packet_unref(packet);
+        if (discardedCompletePacket) return false;
         if (lastIoResult_ == IoResult::Cancelled || lastIoResult_ == IoResult::Superseded ||
             lastIoResult_ == IoResult::ControlWake) return false;
         if (ret == AVERROR_EOF) {
@@ -662,6 +698,10 @@ bool Demuxer::seek(int64_t timestamp, const std::atomic<uint64_t>* generation,
         return false;
     }
 
+#ifdef FLUX_SEEK_PROBE
+    if (rangeCache_) LOG_INFO("MP4 beforeSeek fetchedBytes=" + std::to_string(rangeCache_->fetched) +
+        " sourceMs=" + std::to_string(rangeCache_->ioNs / 1000000));
+#endif
     // 优先使用视频流作为 seek 基准，无视频流时退回音频流
     int seekStreamIndex = (m_videoStreamIndex >= 0) ? m_videoStreamIndex : m_audioStreamIndex;
     if (seekStreamIndex < 0) {
@@ -697,7 +737,8 @@ bool Demuxer::seek(int64_t timestamp, const std::atomic<uint64_t>* generation,
         return false;
     }
     // 上次被中断的 AVIO 可能保留 sticky error，不能让它污染最新目标。
-    if (m_formatCtx->pb && m_formatCtx->pb->error == AVERROR_EXIT) {
+    if (m_formatCtx->pb && (m_formatCtx->pb->error == AVERROR_EXIT ||
+        (rangeCache_ && m_formatCtx->pb->error < 0))) {
         m_formatCtx->pb->error = 0;
         m_formatCtx->pb->eof_reached = 0;
     }

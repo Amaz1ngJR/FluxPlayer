@@ -266,11 +266,17 @@ public:
      * 获取当前播放时间（秒）
      */
     double getCurrentTime() const;
+    bool showSeekIndicator() const;
+    bool awaitingSeekFrame(double target) const;
 
     /**
      * 获取媒体总时长（秒）
      */
     double getDuration() const;
+
+    /// 整片已驻留时返回剩余时长，否则按待解码包估计前向缓存（秒）。
+    double getBufferedDuration(double current) const;
+    std::shared_ptr<const class Mp4CacheData> cachedInput() const;
 
     /**
      * 获取播放器统计信息

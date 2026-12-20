@@ -30,6 +30,10 @@ TEST(SeekState_StaleCompletionCannotChangeNewestRequest) {
     CHECK_NEAR(snap.uiTarget, 3.0, 1e-9);
     CHECK(st.markDemuxReady(c));
     CHECK(st.markVideoAligned(c, 3.04));
+    CHECK(!st.markPresented(b));
+    CHECK(st.pending());
+    CHECK(st.markPresented(c));
+    CHECK(!st.markPresented(c));
     CHECK(st.markAudioAligned(c, 3.05));
     CHECK(!st.pending());
     st.cancelAll();
@@ -47,6 +51,31 @@ TEST(SeekState_BeginResetsAndAdvancesGeneration) {
     const uint64_t g2 = st.begin(31.0, true, true);
     CHECK(g2 == g1 + 1);
     CHECK(!st.shouldIgnoreDuplicate(30.0, 120.0));
+}
+
+TEST(SeekState_AudioPrerollWaitsForCurrentPresentation) {
+    SeekState st;
+    auto old = st.begin(1, true, true);
+    auto id = st.begin(2, true, true);
+    CHECK(!st.markAudioPrerolled(id));
+    CHECK(st.markDemuxReady(id));
+    CHECK(!st.markAudioPrerolled(old));
+    CHECK(st.markAudioPrerolled(id));
+    CHECK(!st.markAudioPrerolled(id));
+    CHECK(!st.audioAligned());
+    auto state = [&] { return st.snapshot([](SeekState::Snapshot& s) {
+        s.hasVideoStream = s.hasAudioStream = true;
+    }); };
+    CHECK(!st.markPresented(id));
+    CHECK(st.markVideoAligned(id));
+    CHECK(!SeekCoordinator::canResumeAudio(state()));
+    CHECK(st.markPresented(id));
+    CHECK(SeekCoordinator::canResumeAudio(state()));
+    auto paused = state();
+    paused.isPaused = true;
+    CHECK(!SeekCoordinator::canResumeAudio(paused));
+    st.cancelAll();
+    CHECK(!SeekCoordinator::canResumeAudio(state()));
 }
 
 TEST(SeekState_MissingStreamIsAlignedImmediately) {

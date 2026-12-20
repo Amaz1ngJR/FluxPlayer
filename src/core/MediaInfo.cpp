@@ -2,6 +2,7 @@
 #include "FluxPlayer/utils/FrameRateUtils.h"
 #include "FluxPlayer/utils/StreamUtils.h"
 #include "FluxPlayer/utils/Logger.h"
+#include <algorithm>
 #include <sstream>
 #include <iomanip>
 #include <filesystem>
@@ -166,6 +167,7 @@ bool MediaInfo::extractFromContext(AVFormatContext* formatCtx) {
     }
 
     // 统计流数量
+    previewKeys_.clear();
     videoStreamCount_ = 0;
     audioStreamCount_ = 0;
     subtitleStreamCount_ = 0;
@@ -177,6 +179,25 @@ bool MediaInfo::extractFromContext(AVFormatContext* formatCtx) {
 
         if (isPlayableVideoStream(stream)) {
             videoStreams_[videoStreamCount_] = parseStreamInfo(stream);
+            // 仅快照单视频轨、完整 MP4 样本表。分片输入的索引会增长，不能据此合并预览。
+            const int count = streamIndexEntryCount(stream);
+            if (videoStreamCount_ == 0 && formatName_.find("mp4") != std::string::npos &&
+                count > 1 && count == stream->nb_frames && count <= 1000000 &&
+                stream->time_base.num > 0 && stream->time_base.den > 0) {
+                const auto start = stream->start_time == AV_NOPTS_VALUE ? 0 : stream->start_time;
+                for (int j = 0; j < count; ++j) {
+                    const auto* entry = streamIndexEntryAt(stream, j);
+                    if (!entry || !(entry->flags & AVINDEX_KEYFRAME)) continue;
+                    const double t = (static_cast<double>(entry->timestamp) - start) * av_q2d(stream->time_base);
+                    if (t < 0 || (!previewKeys_.empty() && t <= previewKeys_.back()) || previewKeys_.size() >= 65536) {
+                        previewKeys_.clear();
+                        break;
+                    }
+                    previewKeys_.push_back(t);
+                }
+            } else if (videoStreamCount_ > 0) {
+                previewKeys_.clear();
+            }
             videoStreamCount_++;
         } else if (codecParams->codec_type == AVMEDIA_TYPE_AUDIO) {
             audioStreams_[audioStreamCount_] = parseStreamInfo(stream);
@@ -220,6 +241,14 @@ int MediaInfo::probeLocalGop(const std::string& filePath, std::atomic_bool& canc
     }
     avformat_close_input(&fmt);
     return gop;
+}
+
+double MediaInfo::previewTime(double seconds) const {
+    const auto next = std::upper_bound(previewKeys_.begin(), previewKeys_.end(), seconds);
+    if (next == previewKeys_.begin()) return seconds;
+    // 预览器向下取整到微秒，略过边界以免 8.333333… 被定位到上一组。
+    const double key = *(next - 1);
+    return key == 0.0 ? 0.0 : std::min(seconds, key + 0.000001);
 }
 
 StreamInfo MediaInfo::getVideoStreamInfo(int index) const {

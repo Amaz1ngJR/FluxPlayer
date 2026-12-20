@@ -629,15 +629,35 @@ local function render_player()
     -- 8px gap, a 192px time column, and an 8px right inset.
     local seekW = dockW-216
     local progress = math.max(0, math.min(1, n(p.progress)))
+    local preview = tonumber(p.seekPreviewProgress) or -1
+    local ratio = n(p.seekPreviewRatio)
+    if preview >= 0 and ratio > 0 then
+        local pw = math.min(240, 135*ratio, dockW-16)
+        local px = math.max(8, math.min(dockW-pw-8, 8+seekW*preview-pw/2))
+        c.add("image", px, 792-pw/ratio, pw, pw/ratio, {path="texture:seekPreview"})
+    end
     c.rect(8, 819, seekW, 16, "bgPanelRaised", 1, false, 2)
+    local buffered = n(p.bufferedRatio)
+    if buffered > 0 and progress < 1 then
+        -- 短缓存也要露出播放头（半径 5）。
+        local cachedW = math.min(seekW*(1-progress), math.max(8, seekW*buffered))
+        c.rect(8+seekW*progress, 819, cachedW, 16, "#969696", 1, false, 2)
+    end
     c.rect(8, 819, seekW, 16, "lineSubtle", 1, true, 2)
     c.add("rectGradient", 8, 819, seekW*progress, 16, { colorTop = "accentPrimary", colorBottom = "accentSecondary", direction = "horizontal" })
     c.dot(8+seekW*progress, 827, 12, "accentPrimary", 0.08)
     c.dot(8+seekW*progress, 827, 8, "accentPrimary", 0.22)
     c.dot(8+seekW*progress, 827, 5, "accentPrimary")
+    if preview >= 0 then
+        local px = 8+seekW*preview
+        c.rect(px-1, 816, 2, 22, "#FFFFFF", 1, false, 0)
+        c.add("text", math.max(0, math.min(dockW-96, px-48)), 796, 96, 16, {
+            content = format_clock(preview*n(p.duration)), size = 12, baseline = S(12),
+            font = "mono", color = "textPrimary", textAlign = "center" })
+    end
     c.add("slider", 8, 819, seekW, 16, { id = "playerSeek", value = progress, min = 0, max = 1, invisible = true })
     c.add("text", dockW-200, 819, 192, 16, {
-        content = format_clock(p.current).." / "..format_clock(p.duration),
+        content = (p.seeking == "true" and ui.tr("Seeking...").." " or "")..format_clock(p.current).." / "..format_clock(p.duration),
         size = 12, baseline = S(12), font = "mono", color = "textPrimary", textAlign = "right" })
     if p.network == "true" then c.button(ui.tr("Download"), "download", 8, 855, 72, 38, "accentSecondary") end
     if p.downloading == "true" then

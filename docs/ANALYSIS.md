@@ -1,9 +1,5 @@
 # FluxPlayer 架构纵览
 
-> 范围：v0.10.1（`9796f85`）及本轮播放核心重构的工作区实现。本文描述代码现状，不代表各平台均已通过验收。阶段目标见[修复文档方案](修复文档方案.md)。
-
----
-
 ## 1. 一分钟看懂播放架构
 
 FluxPlayer 是单进程、多线程的 C++20 播放器。**主线程决定播什么、何时画；Worker 负责读包和解码；音频设备决定声音实际播到哪里。** 先看一次普通音视频播放，暂时忽略网页解析、皮肤和导出。下图实线表示调用或数据传递，虚线表示时钟反馈，不是目录依赖图。
@@ -15,10 +11,12 @@ flowchart TB
     UI["Controller / Lua 皮肤"] -->|播放命令| P
     P -->|启动 / 定位| D["DemuxWorker 读包、分流"]
     D -->|视频包| V["视频解码 → 视频帧队列"]
-    D -->|音频包| A["音频解码 → PCM 队列"]
+    D -->|音频包| A["音频解码 → AudioTempo → PCM 队列"]
     V --> P
     P -->|VideoScheduler 选帧后交付帧引用| H
-    H --> R["主线程：GLRenderer 呈现"]
+    H --> R["主线程：GLRenderer 绘制，Window 交换缓冲"]
+    R -->|定位后确认目标画面| P
+    P -->|定位后控制音频恢复| O
     A --> O["AudioOutput 设备回调"]
     O -.->|提交区间与设备延迟| S["AVSync 主时钟"]
     S -.->|决定等待、显示或丢帧| P
@@ -265,7 +263,7 @@ flowchart LR
     APQ --> ADec["音频 DecodeWorker"]
 
     VDec --> VFQ[("video FrameQueue<br/>keep-last")]
-    ADec --> AFQ[("audio FrameQueue")]
+    ADec --> Tempo["AudioTempo · 保持音调变速"] --> AFQ[("audio FrameQueue")]
 
     VFQ --> Main["主线程渲染<br/>GLRenderer"]
     AFQ --> CB["平台音频回调<br/>renderAudio"]
@@ -321,7 +319,15 @@ stateDiagram-v2
     ERRORED --> IDLE : close
 ```
 
-**Seek 协议**（播放中的普通音视频点播，成功路径）。`postSeek()` 是主线程同步调用的方法，真正的输入定位由 demux 线程执行。
+### 7.1 拖动预览与精确定位
+
+`ImGuiBackend` 将 `playerSeek` 的拖动和释放分成两种事件。拖动期间，`previewSeek` 只更新预览位置。`Controller` 用独立的 `VideoFramePreviewer` 异步读取缩略图，不移动主输入。时长必须已知；网络来源只接受 HTTP(S) 直链，去掉查询串和片段后路径须以 `.mp4` 结尾。每次最多一个请求在途，间隔至少 150 ms，且目标变化至少 0.1 秒。返回结果须匹配请求编号和来源才可更新纹理。
+
+释放滑块时，`widgetChanged` 在窗口仍有焦点时把归一化进度换算成秒，交给 `Player::seek()`。同一批连续的 `SeekCommand` 只执行最后一条，不跨越暂停等其他命令合并。预览图不参与主流对齐；目标画面等待达到 180 ms 时，`showSeekIndicator()` 才向皮肤报告等待状态。
+
+### 7.2 Seek 协议与音频恢复
+
+下图为播放中的双轨点播成功路径。`postSeek()` 由主线程同步调用，真正的输入定位在 demux 线程执行。`PlaybackHost` 与 `Player` 在同一主线程，这里分列以区分呈现与控制职责。
 
 ```mermaid
 sequenceDiagram
@@ -332,6 +338,7 @@ sequenceDiagram
     participant D as DemuxWorker
     participant V as 视频解码线程
     participant A as 音频解码线程
+    participant H as PlaybackHost
 
     UI->>P: post(SeekCommand)
     P->>P: pumpCommands → seekInternal，先阻止音频恢复
@@ -345,20 +352,30 @@ sequenceDiagram
     D-->>P: SeekState::markDemuxReady(requestId)
     par 视频路径
         V->>V: 筛选并提交目标帧
-        V-->>P: markSeekVideoAligned
+        V-->>P: markSeekVideoAligned，目标帧已入队
+        P-->>H: 选出当前请求的目标帧
+        H->>H: 绘制目标帧并调用 swapBuffers
+        H->>P: markPresented(generation)，复核恢复条件
     and 音频路径
-        A-->>P: 解除音频门控，发布恢复意图
-        P->>Dev: 播放状态允许时启动或恢复
-        Dev-->>P: 有效 PCM 提交回调 → markSeekAudioAligned(audioSeekId_)
+        A->>A: 裁去目标前采样，处理倍速并入队
+        A-->>P: markAudioPrerolled，PCM 可供消费
     end
+    P->>P: checkSeekProgress 检查设备清空确认与 canResumeAudio
+    P->>Dev: 仍在播放且两路就绪，解除门控并恢复设备
+    Dev-->>P: 首段有效 PCM 提交 → markSeekAudioAligned
     P->>P: checkSeekProgress → SeekCoordinator::evaluate
 ```
 
-- **如何排除旧结果？** `requestId` 标识定位请求，读包代际、包 serial 和帧 epoch 分别保护在途读取与队列内容。`postSeek()` 和 `takePendingSeek()` 共用 `seekMutex_`，使请求发布和队列换代不可分割。`SeekState` 加锁提供快照，超时只取 `ClockController::isSeekTimedOut()`，完成条件统一由 `SeekCoordinator` 判定。
-- **为什么不等音频对齐后再恢复设备？** 音频对齐本身依赖设备提交。暂停定位时应分别观察目标视频帧与设备状态；缺失的流在初始化时视为已对齐。设备清缓存失败则进入 `ERRORED`，不发布新代际。
-- **怎样测首帧延迟？** 分别记录请求、目标帧入队、主线程绘制和交换缓冲的时间。`seekInternal()` 会预写 `lastRenderedPTS_`，单看它等于目标值不能证明已上屏。解码对齐超时由 `seekTimeoutSeconds()` 决定，不代表端到端耗时上限。
+- **入队与呈现**：`videoAligned` 只表示目标帧已入队，`videoPresented` 才表示宿主已交换目标画面。`audioPrerolled` 表示已有可消费的 PCM，`audioAligned` 在正常播放路径上由有效提交确认。若把后者作为恢复设备的前提，设备将一直等不到第一次提交。
+- **过期与失败**：`requestId` 标识定位请求，读包代际、包 serial 和帧 epoch 分别保护在途读取与队列内容。呈现确认也必须匹配当前代际。设备清缓存失败则进入 `ERRORED`，不发布新代际。
+- **暂停与缺轨**：暂停时允许更新画面，保留待播 PCM，恢复播放后才放行。纯音频或视频已耗尽时不等画面；纯视频不等 PCM。音频先耗尽而视频仍在继续时，切换到外部时钟。已确认的流尾与暂时缺包分别处理。
+- **测量边界**：`seekInternal()` 会预写 `lastRenderedPTS_`，不能用它证明画面已经更新。探针分别记录入队、交换缓冲与有效 PCM 提交，验收方法见 §16.4。
 
-**变速**：`playbackRate_` 原子写。音频消费侧将速率传给 `FrameQueue::renderAudio()`，改变后续 PCM 的采样步进，不追改已提交的覆盖区间。视频高速播放可丢帧，慢放可由 `FrameInterpolator` 生成中间帧。
+### 7.3 长 GOP 定位与倍速追赶
+
+点播定位需要从可解码的位置向前解码。`VideoDecoder::canSkipDuringSeek()` 仅对具有有效 PTS、远离目标的 H.264/HEVC 非关键包允许跳过非参考帧；目标前至少保留 0.5 秒的正常解码区间。未到目标的画面在格式转换前丢弃。预解码 PTS 持续推进时，`DecodeWorker` 可在有限时间内重置对齐计时器。对齐预算不是端到端耗时上限，参考帧密集或网络读取慢时仍需等待。
+
+倍速播放不重新定位输入。音频解码线程按 `playbackRate_` 处理 PCM，视频调度按主时钟选择到期画面。点播快放持续落后时，解码线程可通过 `PacketQueue::skipToKeyframe()` 从已缓存的关键帧追赶，不移动音频位置。慢放可由 `FrameInterpolator` 生成中间帧。
 
 **循环播放**：EOF 后 `handleLoopRestart()` 等解码 drain、清队列、seek 回起点、重启 Worker；用户 Stop 置 `userStopped_` 不重启。
 
@@ -374,7 +391,7 @@ sequenceDiagram
     participant M as 主线程
 
     A->>Dev: 解码 S16 → audio FrameQueue
-    Dev->>Dev: renderAudio 锁内复制 + 采样相位
+    Dev->>Dev: renderAudio 锁内复制并记录帧内消费位置
     Dev->>S: submitAudioCoverage(起止区间, 设备延迟)
     S->>S: 覆盖环：媒体区间 + 预计播放时间
     M->>S: getMasterClock()
@@ -420,7 +437,8 @@ flowchart TD
 
 ```mermaid
 flowchart LR
-    A["音频解码线程<br/>AudioDecoder → S16"] --> Q[("audio FrameQueue<br/>锁内采样相位")]
+    A["音频解码线程<br/>AudioDecoder → S16"] --> Trim["Seek 时裁去目标前采样"]
+    Trim --> Tempo["AudioTempo<br/>1x 直通或 atempo 变速"] --> Q[("audio FrameQueue<br/>PCM 与媒体时间跨度")]
     Q --> CB["设备回调<br/>renderAudio：复制有效采样 + 补静音"]
     CB --> Dev["平台设备<br/>AudioQueue / waveOut / ALSA"]
     Dev -->|成功提交通知| AV["AVSync.submitAudioCoverage"]
@@ -428,7 +446,9 @@ flowchart LR
 ```
 
 - `AudioOutput` 用 pImpl 隔离平台 SDK，头文件不暴露平台类型。
-- 音频消费不调用 FFmpeg `ref/unref`：已消费槽的引用由生产者交换后回收；flush 重置采样相位。
+- `SeekCoordinator::audioTrimSamples()` 按采样率向上取整，整帧在目标前则跳过，跨目标的帧只保留目标及之后的采样。裁剪发生在变速之前。
+- `AudioTempo` 将超过 2x 的变速拆成多级 `atempo`，每级在 0.5x～2x 内。设备按正常采样率消费，各帧保留自身媒体时间跨度，切速不会重新解释已排队的 PCM。Seek 清除旧滤镜历史，正常 EOF 排空滤镜尾音。
+- 音频消费不调用 FFmpeg `ref/unref`：已消费槽的引用由生产者交换后回收。
 - 设备故障只发布 `hasFailed()`，由主线程停止/join 后决定拓扑是否降级为纯视频。
 - 普通暂停保留设备 PCM 与覆盖区间；seek 专用 `pauseAndFlush()` 确认设备缓存清空后才允许发布新音频代际。
 
@@ -508,7 +528,9 @@ flowchart TB
 | [播放探针](../tests/integration/README.md) / [录制探针](../tests/integration/RecordProbe.md) | 复现命令、指标含义与实测限制 |
 | `src/core/DemuxWorker.cpp` | 读包、背压、seek、DASH 重启、直播重连、EOF、录制分发 |
 | `src/core/DecodeWorker.cpp` | 包 serial、解码、私有帧提交、直播追赶 |
-| `src/core/FrameQueue.cpp` | 提交事务、消费凭证、keep-last、音频相位 |
+| `src/core/FrameQueue.cpp` | 提交事务、消费凭证、keep-last、PCM 消费位置 |
+| `src/audio/AudioTempo.cpp` | 保持音调变速、滤镜级联与尾音排空 |
+| `src/ui/Controller.cpp` / `src/utils/VideoFramePreviewer.cpp` | 滑块事件、独立预览请求与纹理更新 |
 | `src/core/AVSync.cpp` | 主时钟、覆盖插值、暂停/seek 恢复 |
 | `src/audio/AudioOutput.cpp` | 平台设备、无损暂停/seek 清缓存、提交通知 |
 | `src/renderer/GLRenderer.cpp` / `VideoPipeline.cpp` | 软硬帧渲染、离屏合成、HDR 与画质 |
@@ -536,7 +558,7 @@ flowchart TB
 flowchart LR
     subgraph Host["窗口宿主"]
         UI["Window / Controller<br/>输入、快捷键、浮层"]
-        GL["GLRenderer<br/>绘制与交换缓冲"]
+        GL["GLRenderer 绘制<br/>Window 交换缓冲"]
     end
     subgraph Session["播放会话"]
         Tick["Player.tick<br/>命令、时钟、帧调度"]
@@ -550,6 +572,7 @@ flowchart LR
     Tick -.->|状态快照与事件| UI
     Tick --> Select["Player.selectVideoFrame / VideoScheduler"]
     Select -->|待呈现帧引用| GL
+    GL -->|交换后确认当前代际| Seek
 ```
 
 ### 16.3 录制背压和暂停
@@ -572,4 +595,6 @@ ctest --test-dir build-core-tests -R '^FluxPlayerCoreTests$' --output-on-failure
 xmake build FluxPlayerCoreTests && xmake run FluxPlayerCoreTests
 ```
 
-本轮 macOS 核心测试不创建真实窗口或音频设备。集成探针另测硬解零拷贝、连续与暂停定位、清缓存失败、输入停滞和正常/慢写录制。建议补测真实慢盘与长时直播、GUI 往返、显式软解对照、Windows D3D11VA 和 Linux ALSA；本机结果不代替这些验收。
+核心测试不创建真实窗口或音频设备。验证跨线程顺序时，按[播放回归探针说明](../tests/integration/README.md)生成样本并运行 `FluxPlayerProbe`。`--muted` 仍需要图形会话和真实音频设备；`--sync` 用于目标位置仍有双轨的素材。
+
+普通双轨定位应满足 **`ta >= t4`**：`t3` 是目标视频帧入队，`t4` 是交换缓冲返回，`ta` 是首段有效 PCM 提交。`PREROLL` 可以早于 `t4`。这些事件验证软件提交顺序，不测量屏幕和扬声器的物理延迟。暂停、连续跳转、倍速、单轨与流尾应分开验证。

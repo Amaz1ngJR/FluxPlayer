@@ -8,6 +8,9 @@
 #include "FluxPlayer/decoder/VideoDecoder.h"
 #include "FluxPlayer/utils/Logger.h"
 #include "FluxPlayer/utils/Config.h"
+#ifdef FLUX_SEEK_PROBE
+#include "../../tests/integration/SeekTrace.h"
+#endif
 
 extern "C" {
 #include <libavutil/pixdesc.h>
@@ -155,6 +158,9 @@ bool VideoDecoder::init(AVCodecParameters* codecParams, AVRational timeBase, boo
 
     // 步骤3.5：尝试硬件加速（失败不影响后续软件解码）
     bool hwAccelConfigured = false;
+#ifdef FLUX_SEEK_PROBE
+    forceSoftware = forceSoftware || Probe::forceSoftwareVideo;
+#endif
     if (!forceSoftware && Config::getInstance().get().hwaccel) {
         if (initHWAccel(m_codecCtx)) {
             // 设置 get_format 回调，这是硬件加速的关键步骤
@@ -374,6 +380,16 @@ bool VideoDecoder::receiveFrame(Frame& frame) {
  * 刷新解码器缓冲区
  * 在 seek 操作后需要调用此函数，清除解码器内部的缓存帧
  */
+bool VideoDecoder::canSkipDuringSeek(const AVPacket* packet, double target, double interval) const {
+    if (!m_codecCtx || !packet || !packet->data || packet->pts == AV_NOPTS_VALUE ||
+        (packet->flags & AV_PKT_FLAG_KEY) || m_timeBase.num <= 0 || m_timeBase.den <= 0 ||
+        (m_codecCtx->codec_id != AV_CODEC_ID_H264 && m_codecCtx->codec_id != AV_CODEC_ID_HEVC))
+        return false;
+    // 依据显示时间而非 DTS；在目标前至少半秒恢复完整解码，留出重排及帧线程窗口。
+    const double guard = std::max(0.5, interval * (m_codecCtx->thread_count + m_codecCtx->has_b_frames + 2));
+    return packet->pts * av_q2d(m_timeBase) < target - guard;
+}
+
 void VideoDecoder::setSkipNonReference(bool skip) {
     if (m_codecCtx) m_codecCtx->skip_frame = skip ? AVDISCARD_NONREF : AVDISCARD_DEFAULT;
 }

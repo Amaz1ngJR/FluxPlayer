@@ -3,6 +3,31 @@
 先按 [媒体样本说明](../media/README.md) 生成 `/tmp/fp-p0-media`。需要图形会话与真实音频设备。
 `FLUX_SEEK_PROBE` 只由 `FluxPlayerProbe` 定义，不会给正式播放器增加事件记录或故障开关。
 
+## Seek 呈现与声音恢复
+
+`--muted` 隐藏测试窗口并静音，但仍使用实际图形上下文和音频设备。`--sync` 用于目标位置仍有双轨的素材，等待每次画面交换及实际 PCM 提交后再跳转。`--paused` 和 `--burst` 仅要求最后的有效请求恢复出声。
+
+`build/bin/FluxPlayerProbe <本地MP4> --preview-cache`：使用不超过 32 MiB 的视频，在关闭原输入后通过独立内存游标解码缩略图。按 100 个等距时间点统计预览请求数，预览路径使用不可打开的 `memory-only:` 协议，防止误回源。该模式不测正式 Seek 延迟。
+
+Windows/macOS 使用相同目标：CMake 开启 `BUILD_TESTING=ON` 后执行 `cmake --build build --target FluxPlayerCoreTests FluxPlayerProbe FluxPlayerRecordProbe`，或逐个执行 `xmake build <目标>`。默认输出在 `build/bin`，两种构建依次执行，避免同名产物覆盖后混测。
+
+无重排 HEVC MP4 长 GOP：用 `--muted --sync 8.1 24.8 33.1 8.5` 验证目标画面和音频。Windows D3D11VA 使用 FFmpeg 反压流水送包，macOS 使用 VideoToolbox 异步提交。`--software-video` 强制软解，`--no-preroll` 关闭长 GOP 快路径，`--no-native-seek` 仅关闭硬件专用路径。`--packet-pipeline --software-video` 在两平台复测流水控制，不等同于 D3D11VA 驱动验收。`--packet-pipeline` 未实际进入流水或 `--fail-native-seek` 未实际注入故障时探针失败。
+
+`--seek-pixels` 对目标帧可见区域按 Y + 交错 UV 顺序计算校验值，支持 CPU YUV420P/NV12、D3D11 回读和 VideoToolbox，P010 保留原位深。必须比较各次输出的 `PIXELS` 与参照，成功退出仅代表完成读取，不代表与参照相等。回读不计入测速。
+
+macOS 无重排 HEVC MP4 长 GOP：用 `--muted --sync 8.1 24.8 33.1 4.2` 跑正式 Seek，再加 `--no-native-seek` 做 FFmpeg 对照。`DECODE native=1` 表示 VideoToolbox 异步追帧，elapsed 从首包出队算起，wait 是期间的后续取包等待（均为 ms），端到端仍看 TRACE t4−t0。`--fail-native-seek` 在第 32 包后强制回退并重放；`--seek-pixels` 读取 NV12 像素校验，单独用于正确性检查，不计入测速。
+
+```sh
+p=build/bin/FluxPlayerProbe
+m=/tmp/fp-p0-media
+"$p" "$m/av.mp4" --muted --sync 4.7 1.9 8.2
+"$p" "$m/av.mp4" --muted --sync --paused 4.7 1.9
+"$p" "$m/av.mp4" --muted --sync --burst 2 5 1 8 3
+"$p" "$m/av.mp4" --muted --sync --4x 2 6.3 1
+```
+
+`PREROLL` 表示首段目标 PCM 入队；`TRACE` 中 `t3` 是目标画面入队，`t4` 是交换缓冲区完成，`ta` 是首段有效 PCM 提交。双轨正常定位必须满足 `ta >= t4`，并不要求音频比视频晚解码。时间戳不能代替物理屏幕和扬声器的延迟测量。
+
 ## P2–P5 补充验收（macOS arm64 / Release）
 
 ```sh

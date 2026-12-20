@@ -165,6 +165,7 @@ void PlaybackHost::drive() {
             lastRenderTime = currentTime;
 
             int64_t frameSeekStartNs = -1;
+            const auto generation = player_.seekState_.generation();
             // 纯音频模式渲染静态封面，视频模式从队列取帧渲染
             if (player_.audioOnly_) {
                 renderer_->clear(0.0f, 0.0f, 0.0f, 1.0f);
@@ -210,6 +211,12 @@ void PlaybackHost::drive() {
                     player_.firstVideoFrameStartNs_ = 0;
                 }
                 if (frameSeekStartNs) {
+                    // 同一主线程在交换之后确认，不以解码入队或 draw 调用代替呈现。
+                    if (player_.seekState_.markPresented(generation)) {
+                        if (!player_.hasAudioStream_)
+                            player_.session_.clockController_->avSync()->seekTo(lastFrameTime);
+                        player_.checkSeekProgress();
+                    }
                     LOG_INFO("Seek first video frame: target=" + std::to_string(player_.session_.clockController_->getDecodeTargetPTS()) +
                              ", pts=" + std::to_string(lastFrameTime) +
                              ", elapsedMs=" + std::to_string((presentedNs - frameSeekStartNs) / 1'000'000));

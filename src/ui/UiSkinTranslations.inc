@@ -2,6 +2,7 @@
 {"SETTINGS", "设置"},
 {"GENERAL", "常规"},
 {"PLAYBACK", "播放"},
+{"Seeking...", "定位中…"},
 {"PICTURE", "画面"},
 {"SUBTITLE", "字幕"},
 {"PROXY", "代理"},

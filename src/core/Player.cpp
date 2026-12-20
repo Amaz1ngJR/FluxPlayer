@@ -24,6 +24,7 @@
 #include "FluxPlayer/core/MediaInfo.h"
 #include "FluxPlayer/decoder/Demuxer.h"
 #include "FluxPlayer/decoder/VideoDecoder.h"
+#include "FluxPlayer/decoder/SeekPreroll.h"
 #include "FluxPlayer/decoder/AudioDecoder.h"
 #include "FluxPlayer/decoder/Frame.h"
 #include "FluxPlayer/core/FrameQueue.h"
@@ -840,7 +841,7 @@ bool Player::tick() {
     // 安装期间设备归事务所有；Worker 不再直接 resume 平台设备。
     if (!pausedForQualityInstall_ && isPlaying() && session_.audioOutput_ &&
         !audioPausedForSeek_.load(std::memory_order_acquire)) {
-        const bool needsActivation = !session_.audioOutput_->isPlaying() || audioResumePending_.exchange(false);
+        const bool needsActivation = audioResumePending_.exchange(false) || !session_.audioOutput_->isPlaying();
         if (needsActivation && !activateAudioOutput()) return false;
     }
 
@@ -981,6 +982,15 @@ void Player::quit() {
     shouldQuit_.store(true);
 }
 
+bool Player::awaitingSeekFrame(double target) const {
+    return seekFirstFrameStartNs_.load() > 0 && std::abs(seekState_.uiTarget() - target) < 0.001;
+}
+
+bool Player::showSeekIndicator() const {
+    const auto started = seekFirstFrameStartNs_.load();
+    return started > 0 && steadyNowNs() - started >= 180'000'000LL;
+}
+
 double Player::getCurrentTime() const {
     auto clampToDuration = [this](double t) {
         if (!isLiveStream_ && duration_ > 0.0 && std::isfinite(t)) {
@@ -1032,6 +1042,23 @@ double Player::getCurrentTime() const {
 
 double Player::getDuration() const {
     return duration_;
+}
+
+std::shared_ptr<const Mp4CacheData> Player::cachedInput() const {
+    return session_.demuxWorker_ ? session_.demuxWorker_->cachedInput() : nullptr;
+}
+
+double Player::getBufferedDuration(double current) const {
+    if (isLiveStream_ || (!isPlaying() && !isPaused())) return 0.0;
+    if (cachedInput())
+        return std::max(0.0, duration_ - current);
+    if (seekState_.pending()) return 0.0;
+    const auto* video = session_.queueManager_->videoPacketQueue();
+    const auto* audio = session_.queueManager_->audioPacketQueue();
+    // 双轨只能连续播放到两路都已缓存的位置。
+    if (video && audio) return std::min(video->duration(), audio->duration());
+    const auto* queue = video ? video : audio;
+    return queue ? queue->duration() : 0.0;
 }
 
 void Player::snapshotMediaInfo(AVFormatContext* fmt) {
@@ -1471,17 +1498,12 @@ bool Player::initDecoders() {
         AVStream* videoStream = session_.demuxer_->getVideoStream();
         const double fps = session_.demuxer_->getFrameRate();
         bool preferSoftware = false;
-#if defined(__APPLE__) && defined(__aarch64__)
-        // FFmpeg VideoToolbox 等待每帧解码完成。录像一个 GOP 可能近 8 秒，
-        // 逐帧等待拖慢精确 Seek；对已验证的轻负载规格优先用多线程软解。
+#if defined(__APPLE__) || defined(_WIN32)
         const auto* input = session_.demuxer_->getFormatContext();
         preferSoftware = Config::getInstance().read(&Config::Settings::hwaccel) &&
-            !isLiveStream_ && videoParams && videoParams->codec_id == AV_CODEC_ID_HEVC &&
-            (videoParams->format == AV_PIX_FMT_YUV420P || videoParams->format == AV_PIX_FMT_YUVJ420P) &&
-            videoParams->width > 0 && videoParams->width <= 1920 &&
-            videoParams->height > 0 && videoParams->height <= 1080 && fps > 0.0 && fps <= 30.1 &&
-            input && input->iformat && input->iformat->name &&
-            std::strcmp(input->iformat->name, "hls") == 0;
+            !isLiveStream_ && input && input->iformat && input->iformat->name &&
+            std::strcmp(input->iformat->name, "hls") == 0 &&
+            SeekPreroll::preferSoftwareHls(videoParams, fps, std::thread::hardware_concurrency());
         if (preferSoftware)
             LOG_INFO("HLS VOD: preferring software HEVC decoding for low-latency seek");
 #endif
@@ -1785,6 +1807,9 @@ void Player::pumpCommands() {
     for (size_t i = 0; i < commands.size(); ++i) {
         auto& cmd = commands[i];
         if (!cmd) continue;
+        // 同一轮内连续的 Seek 只执行最后一次，不能跨越暂停、切源等命令合并。
+        if (i + 1 < commands.size() && dynamic_cast<SeekCommand*>(cmd.get()) &&
+            dynamic_cast<SeekCommand*>(commands[i + 1].get())) continue;
         // 剩余数量含当前条：执行体据此判断“后面是否还有更新的同类请求”。
         commandsRemainingInBatch_ = static_cast<int>(commands.size() - i);
         cmd->execute(*this);
@@ -1828,7 +1853,7 @@ void Player::checkSeekProgress() {
         auto* sync = session_.clockController_->avSync();
         // 同一次加锁内导出请求状态，避免逐字段读取时被 Worker 插队。
         // 其余播放侧字段在此快照内补齐，保持不变。
-        SeekCoordinator::Input state = seekState_.snapshot([&](SeekState::Snapshot& s) {
+        auto state = seekState_.snapshot([&](SeekState::Snapshot& s) {
             s.shouldQuit = shouldQuit_.load();
             s.isLiveStream = isLiveStream_;
             s.hasVideoStream = hasVideoStream_;
@@ -1845,6 +1870,21 @@ void Player::checkSeekProgress() {
             s.audioClockActive = sync->getClockType() == ClockType::AUDIO_CLOCK;
             s.seekTimedOut = session_.clockController_->isSeekTimedOut(seekTimeoutSeconds());
         });
+
+        if (state.demuxReady && state.videoEnded && !state.videoReady) {
+            // 目标已越过视频尾部，没有可呈现的帧，不能让剩余音轨永久等待。
+            seekState_.markVideoAligned(state.generation);
+            seekState_.markPresented(state.generation);
+            seekFirstFrameStartNs_.store(0);
+            session_.clockController_->finishSeekToTarget();
+        }
+        if (state.demuxReady && state.audioEnded && !state.audioReady)
+            seekState_.markAudioAligned(state.generation);
+        if (audioPausedForSeek_.load() && audioDeviceFlushReady_.load() && SeekCoordinator::canResumeAudio(state)) {
+            sync->updateAudioClock(currentAudioFramePTS_.load());
+            releaseAudioSeekGateLocked();
+            return;
+        }
 
         // 完成判定规则集中在 SeekCoordinator，执行副作用仍留在本线程。
         const auto result = SeekCoordinator::evaluate(

@@ -8,8 +8,15 @@
 // never reuses them. Writers of t2/t3/ta already hold audioCallbackMutex_.
 // Read details only after playback stops; driver polls atomic counters only.
 namespace FluxPlayer::Probe {
+inline bool forcePacketPipeline = false;
+inline std::atomic<bool> prerollFaultInjected{false};
+inline std::atomic<bool> packetPipelineUsed{false};
+inline bool disablePreroll = false, forceSoftwareVideo = false;
+inline bool disableNativeSeek = false, failNativeSeek = false, checkSeekPixels = false;
 struct Sample {
+    bool pixelsChecked = false;
     int64_t draw = 0;
+    int64_t preroll = 0;
     int64_t t0 = 0, t1 = 0, t2 = 0, t3 = 0, t4 = 0, ta = 0;
     double target = -1, queued = -1, presented = -1, audio = -1;
     int serial = -1;
@@ -54,6 +61,7 @@ inline void dump() {
                     (long long)s.t0, (long long)s.t1, (long long)s.t2, (long long)s.t3,
                     (long long)s.t4, (long long)s.ta);
         if (s.draw) std::printf("DRAW id=%u submitted=%lld\n", i + 1, (long long)s.draw);
+        if (s.preroll) std::printf("PREROLL id=%u audio=%lld\n", i + 1, (long long)s.preroll);
     }
 }
 } // namespace FluxPlayer::Probe

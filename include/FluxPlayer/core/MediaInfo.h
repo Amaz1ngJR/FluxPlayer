@@ -2,6 +2,7 @@
 
 #include <string>
 #include <map>
+#include <vector>
 #include <atomic>
 
 extern "C" {
@@ -121,6 +122,9 @@ public:
      */
     StreamInfo getVideoStreamInfo(int index = 0) const;
 
+    /// 仅用于缩略图复用，不改变正式 Seek 的时间。无可靠索引时返回原时间。
+    double previewTime(double seconds) const;
+
     /**
      * 获取音频流信息
      * @param index 流索引（默认 0 为第一个音频流）
@@ -193,6 +197,7 @@ private:
 
     // 流信息
     std::map<int, StreamInfo> videoStreams_;
+    std::vector<double> previewKeys_;
     std::map<int, StreamInfo> audioStreams_;
 
     // 元数据

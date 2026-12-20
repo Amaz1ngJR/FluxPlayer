@@ -7,9 +7,13 @@
 // 用法：FluxPlayerProbe <video> [seek-target ...] [--paused] [--burst] [--eof] [--hold=<seconds>]
 // 输出：每行以 PROBE 开头，便于脚本比对。
 #include "FluxPlayer/core/Player.h"
+#include "FluxPlayer/core/MediaInfo.h"
+#include "FluxPlayer/utils/VideoFramePreviewer.h"
+#include "../../src/decoder/Mp4RangeCache.h"
 #include "FluxPlayer/core/PlayerState.h"
 #include "FluxPlayer/ui/Window.h"
 #include "SeekTrace.h"
+#include <GLFW/glfw3.h>
 #include <cmath>
 
 #include <chrono>
@@ -46,6 +50,52 @@ const char* stateName(FluxPlayer::PlayerState s) {
 
 }  // namespace
 
+// 用不存在的 URL 验证预览只访问已完成的快照；原输入在预览前已释放。
+static int previewCacheProbe(const std::string& media) {
+    AVIOContext* source = nullptr;
+    if (avio_open(&source, media.c_str(), AVIO_FLAG_READ) < 0) return 2;
+    std::shared_ptr<const FluxPlayer::Mp4CacheData> data;
+    {
+        FluxPlayer::Mp4RangeCache cache(source);
+        auto* io = cache.open();
+        uint8_t buf[32768];
+        if (avio_size(io) <= 32 * 1024 * 1024)
+            while (avio_read(io, buf, sizeof(buf)) > 0) {}
+        data = cache.snapshot();
+    }
+    avio_closep(&source);
+    if (!data) return 3;
+    FluxPlayer::Mp4RangeCache reader(data);
+    auto* fmt = avformat_alloc_context();
+    if (!fmt) return 4;
+    fmt->pb = reader.open();
+    fmt->flags |= AVFMT_FLAG_CUSTOM_IO;
+    FluxPlayer::MediaInfo info;
+    const char* name = "memory-only:preview.mp4";
+    const bool ok = fmt->pb && avformat_open_input(&fmt, name, nullptr, nullptr) >= 0 &&
+        avformat_find_stream_info(fmt, nullptr) >= 0 && info.extractFromContext(fmt);
+    avformat_close_input(&fmt);
+    if (!ok || info.getDuration() <= 0) return 5;
+    FluxPlayer::VideoFramePreviewer preview(true);
+    double last = -1;
+    int requests = 0;
+    for (int i = 0; i < 100; ++i) {
+        const double time = info.previewTime(info.getDuration() * i / 100);
+        if (std::abs(time - last) < 0.1) continue;
+        last = time;
+        const auto id = preview.request(name, time, data);
+        FluxPlayer::PreviewFrame frame;
+        const auto end = Clock::now() + std::chrono::seconds(5);
+        while (!preview.poll(frame) && Clock::now() < end)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        if (!frame.ok || frame.generation != id || frame.rgba.empty()) return 6;
+        std::printf("PREVIEW key=%.6f size=%dx%d\n", time, frame.width, frame.height);
+        ++requests;
+    }
+    std::printf("PROBE preview-cache samples=100 requests=%d\n", requests);
+    return requests > 0 ? 0 : 7;
+}
+
 int main(int argc, char** argv) {
     using FluxPlayer::Player;
     using FluxPlayer::PlayerState;
@@ -57,6 +107,7 @@ int main(int argc, char** argv) {
     }
 
     const std::string media = argv[1];
+    if (argc == 3 && std::string(argv[2]) == "--preview-cache") return previewCacheProbe(media);
     if (argc == 3 && std::string(argv[2]) == "--headless") {
         Player player;
         const bool ok = player.probeWithoutWindow(media);
@@ -81,9 +132,21 @@ int main(int argc, char** argv) {
     int holdMs = 800;
     bool paused = false, burst = false, waitEof = false;
     bool audioOnly = false;
+    bool muted = false, verifySync = false;
+    double speed = 1.0;
     for (int i = 2; !cycles && i < argc; ++i) {
         const std::string arg = argv[i];
         if (arg == "--paused") paused = true;
+        else if (arg == "--muted") muted = true;
+        else if (arg == "--sync") verifySync = true;
+        else if (arg == "--no-native-seek") FluxPlayer::Probe::disableNativeSeek = true;
+        else if (arg == "--packet-pipeline") FluxPlayer::Probe::forcePacketPipeline = true;
+        else if (arg == "--no-preroll") FluxPlayer::Probe::disablePreroll = true;
+        else if (arg == "--software-video") FluxPlayer::Probe::forceSoftwareVideo = true;
+        else if (arg == "--fail-native-seek") FluxPlayer::Probe::failNativeSeek = true;
+        else if (arg == "--seek-pixels") FluxPlayer::Probe::checkSeekPixels = true;
+        else if (arg == "--2x") speed = 2.0;
+        else if (arg == "--4x") speed = 4.0;
         else if (arg == "--audio-only") audioOnly = true;
         else if (arg == "--fail-flush") FluxPlayer::Probe::failFlush = true;
         else if (arg == "--stall-input") FluxPlayer::Probe::stallInput = true;
@@ -146,7 +209,12 @@ int main(int argc, char** argv) {
     // This scripted probe does not test keyboard shortcuts. Do not let input
     // directed at the newly focused test window race the scripted commands.
     window.setKeyCallback({});
+    if (muted) {
+        glfwHideWindow(window.getGLFWWindow());
+        player.setMute(true);
+    }
     player.play();
+    if (speed != 1.0) player.setPlaybackSpeed(speed);
     const auto tPlay = Clock::now();
     std::printf("PROBE play state=%s\n", stateName(player.getState()));
 
@@ -186,12 +254,16 @@ int main(int argc, char** argv) {
             if (!wait([&] { return trace::presentedCount.load() >= (burst ? 1 : i + 1) &&
                                    trace::lastTarget.load() == targets[i]; },
                       10, "seek-present")) return;
+            if (verifySync && !paused &&
+                !wait([&] { return trace::audioCount.load() >= (burst ? 1 : i + 1); }, 5, "audio-after-present")) return;
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(holdMs));
         if (paused) {
+            if (trace::audioCount.load()) { failure = "audio-while-paused"; player.quit(); return; }
             if (player.getState() != PlayerState::PAUSED) { failure = "lost-pause"; player.quit(); return; }
             player.resume();
             if (!wait([&] { return player.getState() == PlayerState::PLAYING; }, 3, "resume")) return;
+            if (verifySync && !wait([&] { return trace::audioCount.load() > 0; }, 5, "audio-resume")) return;
             std::this_thread::sleep_for(std::chrono::milliseconds(400));
         }
         if (waitEof) wait([] { return trace::eof.load(); }, 30, "eof");
@@ -203,10 +275,28 @@ int main(int argc, char** argv) {
     driver.join();
 
     trace::dump();
+    if (trace::forcePacketPipeline && !trace::failNativeSeek && !trace::packetPipelineUsed.load()) {
+        std::printf("PROBE result=fail reason=packet-pipeline-not-used\n");
+        return 8;
+    }
+    if (trace::failNativeSeek && !trace::prerollFaultInjected.load()) {
+        std::printf("PROBE result=fail reason=preroll-fault-not-injected\n");
+        return 8;
+    }
     const auto stats = player.getStats();
     std::printf("PROBE hardware=%d zero_copy=%d\n", stats.hardwareFrameActive, stats.zeroCopyActive);
+    if (trace::checkSeekPixels && !trace::presentedCount.load()) return 8;
     for (unsigned i = 0; i < trace::used && i < 512; ++i) {
         const auto& sample = trace::samples[i];
+        if (trace::checkSeekPixels && sample.t4 && !sample.pixelsChecked) {
+            std::printf("PROBE result=fail reason=missing-pixels id=%u\n", i + 1);
+            return 8;
+        }
+        if (verifySync && !audioOnly && i + 1 == trace::used && (!sample.ta || !sample.t4)) return 7;
+        if (!audioOnly && sample.ta && sample.t4 && sample.ta < sample.t4) {
+            std::printf("PROBE result=fail reason=early-audio id=%u\n", i + 1);
+            return 7;
+        }
         if (sample.t4 && (!sample.draw || sample.draw < sample.t3 || sample.draw > sample.t4))
             return 6;
     }

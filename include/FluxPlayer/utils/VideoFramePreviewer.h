@@ -16,6 +16,7 @@
 #pragma once
 
 #include <string>
+#include <memory>
 #include <vector>
 #include <cstdint>
 #include <thread>
@@ -53,7 +54,7 @@ struct PreviewFrame {
  */
 class VideoFramePreviewer {
 public:
-    VideoFramePreviewer();
+    explicit VideoFramePreviewer(bool keyframeOnly = false);
     ~VideoFramePreviewer();
 
     VideoFramePreviewer(const VideoFramePreviewer&) = delete;
@@ -65,7 +66,8 @@ public:
      *
      * 多次调用只保留最新请求，旧的未处理请求会被覆盖（拖动时只关心最新位置）。
      */
-    uint64_t request(const std::string& path, double timestampSec);
+    uint64_t request(const std::string& path, double timestampSec,
+                     std::shared_ptr<const class Mp4CacheData> input = {});
 
     /**
      * @brief 取出一帧已完成且未过期的预览结果（非阻塞）
@@ -86,7 +88,9 @@ private:
     void workerLoop();
 
     /// 实际解码一帧（在 worker 线程执行）
-    PreviewFrame decodeFrame(const std::string& path, double timestampSec, uint64_t generation);
+    PreviewFrame decodeFrame(const std::string& path, double timestampSec, uint64_t generation,
+                             std::shared_ptr<const Mp4CacheData> input);
+    const bool keyframeOnly_;
 
     /// 缓存 key：path + 0.1s 粒度时间
     static std::string cacheKey(const std::string& path, double timestampSec);
@@ -101,6 +105,7 @@ private:
         uint64_t id = 0;
         std::string path;
         double timestamp = 0.0;
+        std::shared_ptr<const Mp4CacheData> input;
     };
     bool hasPending_ = false;
     PreviewRequest pending_;

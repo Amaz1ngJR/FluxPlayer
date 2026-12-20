@@ -2,6 +2,13 @@
 #include "FluxPlayer/core/SeekCoordinator.h"
 #include "TestHarness.h"
 
+TEST(Seek_AudioTrimOnlyDiscardsSamplesBeforeTarget) {
+    CHECK(SeekCoordinator::audioTrimSamples(10, 10.01, 48000, 1024) == 480);
+    CHECK(SeekCoordinator::audioTrimSamples(10, 10.01, 44100, 1024) == 441);
+    CHECK(SeekCoordinator::audioTrimSamples(10, 11, 48000, 1024) == 1024);
+    CHECK(SeekCoordinator::audioTrimSamples(10, 9, 48000, 1024) == 0);
+}
+
 using SeekCoordinator = ::SeekCoordinator;
 
 namespace {
@@ -59,6 +66,27 @@ TEST(Seek_MissingStreamIsSatisfied) {
     in.hasAudioStream = true;
     in.audioReady = true;
     CHECK(SeekCoordinator::evaluate(in, 0, 0).decision == SeekCoordinator::Decision::Completed);
+}
+
+TEST(Seek_AudioResumeRequiresPresentationUnlessVideoAbsentOrExhausted) {
+    auto in = readyInput();
+    in.audioReady = false;
+    in.videoPresented = false;
+    in.audioPrerolled = true;
+    CHECK(!SeekCoordinator::canResumeAudio(in));
+    CHECK(SeekCoordinator::evaluate(in, 0, 0).decision == SeekCoordinator::Decision::Waiting);
+    in.videoPresented = true;
+    CHECK(SeekCoordinator::canResumeAudio(in));
+    in.audioPrerolled = false;
+    CHECK(!SeekCoordinator::canResumeAudio(in));
+    in.audioPrerolled = true;
+    in.videoPresented = in.videoReady = false;
+    in.videoEnded = true;
+    CHECK(SeekCoordinator::canResumeAudio(in));
+    in.videoEnded = in.hasVideoStream = false;
+    CHECK(SeekCoordinator::canResumeAudio(in));
+    in.shouldQuit = true;
+    CHECK(!SeekCoordinator::canResumeAudio(in));
 }
 
 TEST(Seek_VideoEndedCountsAsReady) {

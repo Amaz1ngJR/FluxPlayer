@@ -23,6 +23,8 @@ public:
         bool hasVideoStream = false;
         bool hasAudioStream = false;
         bool videoReady = false;      ///< 本代目标视频帧已提交
+        bool videoPresented = true;   ///< 非定位或无视频时不需要等待交换缓冲区
+        bool audioPrerolled = false;  ///< 目标 PCM 已入队，尚未必提交设备
         bool videoEnded = false;      ///< 视频已 drain 且帧队列消费干净
         bool audioReady = false;      ///< 本代有效 PCM 已提交
         bool audioEnded = false;      ///< 音频队列、未提交尾部与设备覆盖均耗尽
@@ -73,6 +75,14 @@ public:
     static bool shouldStopAtEof(bool pendingSeek, bool atDuration) {
         return atDuration && !pendingSeek;
     }
+
+    static int audioTrimSamples(double pts, double target, int rate, int samples);
+
+    static bool canResumeAudio(const Input& in) {
+        return !in.shouldQuit && !in.isPaused && !in.isLiveStream && in.hasAudioStream &&
+               in.demuxReady && in.audioPrerolled &&
+               (!in.hasVideoStream || in.videoEnded || (in.videoReady && in.videoPresented));
+    }
 };
 
 /**
@@ -94,6 +104,8 @@ public:
         uiTarget_ = target;
         demuxReady_ = false;
         videoAligned_ = !hasVideo;
+        videoPresented_ = !hasVideo;
+        audioPrerolled_ = false;
         audioAligned_ = !hasAudio;
         return ++generation_;
     }
@@ -103,6 +115,8 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         ++generation_;
         demuxReady_ = videoAligned_ = audioAligned_ = true;
+        videoPresented_ = true;
+        audioPrerolled_ = false;
     }
 
     bool markDemuxReady(uint64_t id) {
@@ -119,6 +133,18 @@ public:
         videoAligned_ = true;
         return true;
     }
+    bool markAudioPrerolled(uint64_t id) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (id != generation_ || !demuxReady_ || audioAligned_ || audioPrerolled_) return false;
+        audioPrerolled_ = true;
+        return true;
+    }
+    bool markPresented(uint64_t id) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (id != generation_ || !demuxReady_ || !videoAligned_ || videoPresented_) return false;
+        videoPresented_ = true;
+        return true;
+    }
     bool markAudioAligned(uint64_t id, double pts = std::numeric_limits<double>::quiet_NaN()) {
         std::lock_guard<std::mutex> lock(mutex_);
         if (id != generation_) return false;
@@ -130,10 +156,11 @@ public:
     bool demuxReady() const { std::lock_guard<std::mutex> lock(mutex_); return demuxReady_; }
     bool videoAligned() const { std::lock_guard<std::mutex> lock(mutex_); return videoAligned_; }
     bool audioAligned() const { std::lock_guard<std::mutex> lock(mutex_); return audioAligned_; }
+    bool audioPrerolled() const { std::lock_guard<std::mutex> lock(mutex_); return audioPrerolled_; }
 
     bool pending() const {
         std::lock_guard<std::mutex> lock(mutex_);
-        return !demuxReady_ || !videoAligned_ || !audioAligned_;
+        return !demuxReady_ || !videoPresented_ || !audioAligned_;
     }
 
     double uiTarget() const { std::lock_guard<std::mutex> lock(mutex_); return uiTarget_; }
@@ -144,7 +171,7 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         SeekCoordinator::Input in;
         in.demuxReady = demuxReady_;
-        in.videoReady = videoAligned_;
+        in.videoReady = videoPresented_;
         in.audioReady = audioAligned_;
         return SeekCoordinator::shouldIgnoreDuplicate(in, target, uiTarget_, duration);
     }
@@ -158,6 +185,8 @@ public:
         s.generation = generation_;
         s.demuxReady = demuxReady_;
         s.videoReady = videoAligned_;
+        s.videoPresented = videoPresented_;
+        s.audioPrerolled = audioPrerolled_;
         s.audioReady = audioAligned_;
         feed(s);
         return s;
@@ -169,5 +198,7 @@ private:
     uint64_t generation_ = 0;
     bool demuxReady_ = false;
     bool videoAligned_ = true;
+    bool videoPresented_ = true;
+    bool audioPrerolled_ = false;
     bool audioAligned_ = true;
 };

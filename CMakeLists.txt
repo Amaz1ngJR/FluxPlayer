@@ -2,7 +2,7 @@
 cmake_minimum_required(VERSION 3.16)
 
 # 声明项目名称、版本，启用 C 和 C++ 两种语言
-project(FluxPlayer VERSION 0.10.4 LANGUAGES C CXX)
+project(FluxPlayer VERSION 0.10.5 LANGUAGES C CXX)
 
 # macOS 上需要 Objective-C++ 才能编译 WebLogin_mac.mm（WKWebView 桥接层）
 if(APPLE)
@@ -199,6 +199,10 @@ if(WIN32)
     # source/app.rc 把 source/pic.ico 嵌入 exe，让资源管理器/任务栏/快捷方式都显示图标
     # （缺此步快捷方式图标为空白）。windres 默认在 .rc 所在目录搜索 pic.ico。
     add_executable(FluxPlayer WIN32 ${FLUXPLAYER_SOURCES} source/app.rc)
+    if(MSVC)
+        # GUI 主程序仍使用标准 main；独立探针保持控制台入口。
+        set_property(TARGET FluxPlayer PROPERTY LINK_FLAGS "/ENTRY:mainCRTStartup")
+    endif()
 else()
     add_executable(FluxPlayer ${FLUXPLAYER_SOURCES})
 endif()
@@ -288,6 +292,9 @@ if(BUILD_TESTING)
     )
     target_link_directories(FluxPlayerCore PUBLIC ${FFMPEG_ROOT}/lib)
     target_link_libraries(FluxPlayerCore PUBLIC avfilter avcodec avutil swresample swscale)
+    if(WIN32)
+        target_link_libraries(FluxPlayerCore PUBLIC shell32 advapi32)
+    endif()
     target_compile_features(FluxPlayerCore PUBLIC cxx_std_17)
     target_compile_options(FluxPlayerCore PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)
 
@@ -302,6 +309,7 @@ if(BUILD_TESTING)
         tests/core/RecordingPolicyTests.cpp
         tests/core/FrameQueueTests.cpp
         tests/core/PacketQueueTests.cpp
+        tests/core/Mp4RangeCacheTests.cpp
         tests/core/AVSyncTests.cpp
         tests/core/VideoDecoderRecoveryTests.cpp
         tests/core/H264NalTransformerTests.cpp
@@ -309,7 +317,7 @@ if(BUILD_TESTING)
         tests/core/PTSNormalizerCalibrationTests.cpp
     )
     target_include_directories(FluxPlayerCoreTests PRIVATE third_party)
-    target_link_libraries(FluxPlayerCoreTests PRIVATE FluxPlayerCore)
+    target_link_libraries(FluxPlayerCoreTests PRIVATE FluxPlayerCore avformat)
     target_compile_features(FluxPlayerCoreTests PRIVATE cxx_std_17)
     target_compile_options(FluxPlayerCoreTests PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)
     # 与主程序一致：产物落在 build/bin，紧邻随包分发的 FFmpeg dylib。
@@ -579,6 +587,16 @@ add_custom_target(FluxPlayerResources DEPENDS "${FLUXPLAYER_RESOURCE_STAMP}")
 # 注意方向：FluxPlayer → Resources（不能反向，否则与 TARGET_FILE_DIR 形成循环依赖）。
 # POST_BUILD 只负责让首次链接后资源就位；后续皮肤改动由上面的 stamp 依赖单独触发。
 add_dependencies(FluxPlayer FluxPlayerResources)
+if(BUILD_TESTING)
+    # 探针和核心测试共用主程序部署的 FFmpeg 运行库及资源，支持从干净目录单独构建。
+    foreach(_test_target IN ITEMS FluxPlayerProbe FluxPlayerRecordProbe FluxPlayerCoreTests)
+        add_dependencies(${_test_target} FluxPlayer)
+        foreach(_config DEBUG RELEASE RELWITHDEBINFO MINSIZEREL)
+            set_target_properties(${_test_target} PROPERTIES
+                "RUNTIME_OUTPUT_DIRECTORY_${_config}" "${FLUXPLAYER_RUNTIME_OUTPUT_DIR}")
+        endforeach()
+    endforeach()
+endif()
 
 # Windows：构建完成后把 FFmpeg 的 DLL 复制到可执行文件旁边，否则运行时找不到
 if(WIN32)

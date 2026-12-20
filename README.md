@@ -14,15 +14,9 @@
 
 界面采用「皮肤描述 UI，C++ 提供引擎」的分层设计：Home、播放控制层、Merge、字幕、Toast 和设置面板都由 Lua 皮肤驱动，皮肤单文件同时定义语义 token、布局参数与可执行 Surface。C++ 侧由 **FluxUI** 抽象层把控件描述与具体绘制后端解耦，**SettingsSchema** 注册表以「键名 → 类型 + 读 + 写」的方式驱动设置项的渲染与落地——新增设置项只改注册表，绘制代码不动。
 
-## 播放控制与资源管理
+[功能特性](#功能特性) · [构建与运行](#构建与运行) · [核心测试](#核心测试) · [使用方法](#使用方法) · [快捷键](#快捷键) · [支持格式](#支持格式) · [配置文件](#配置文件)
 
-- **音频时钟**：按成功提交的有效 PCM 覆盖区间和设备排队延迟估算播放位置，仅在有效区间内插值。欠载尾部补静音，不额外推进媒体时间；普通暂停保留覆盖，恢复时平移时间锚点。音频队列保留跨回调采样相位，变速不清空队列，也不合成高倍速进度。
-- **音频输出**：设备接收 S16，音量仅在软件层缩放一次。音频消费在队列锁内复制采样，不调用 FFmpeg 帧引用操作；工作区与覆盖环在设备启动前分配。该路径仍使用互斥锁，设备播放位置是延迟估计值。
-- **录制**：Start 请求携带输入代际，由 demux 线程校验并读取流索引；Stop 在读包边界处理，不中断进行中的协议读，封口延迟受当前 I/O 等待影响。录制器的写包和封口归输入所有者执行，Seek、重连、切流和退出均封口当前录制；错误经 RecordingService 传至主线程回调和 Toast。
-- **音频 EOF**：自然结束同时等待解码队列、已取出但尚未提交的有效 PCM 和设备有效覆盖区间排空；普通暂停按冻结锚点判断，不把软件队列清空当作设备已经播完。确认音频排空而视频仍有内容时，从确认位置切换外部时钟续播；再次 Seek 恢复音频主时钟。尚未确认 EOF 的 Seek 对齐超时明确报错，不把缺包或补静音标记为实际对齐成功。
-- **录制控制**：公开 Start/Stop 通过 Player 命令队列排序；重复 Start 不打断已有录制，较早请求的正常完成不会覆盖排队中新请求的 Starting/Stopping。
-- **后台准备**：OpeningScreen 在后台提取、打开和探测输入，解码器、音频设备及 GL 资源在主线程安装。画质候选采用 latest-wins，新请求取消旧候选，旧候选退出后再准备最新目标；Seek 保留目标画质并重建位置候选，不作为切换失败。优先复用当前会话提取的兼容直链，失败后重新提取一次；准备期间旧流继续响应播放控制。CLI `open()` 为同步入口，安装期冻结后实际定位候选输入，普通输入 seek、DASH 重建 Range 管道；最终定位及旧 Worker join 可能等待网络 I/O。Seek 对齐超时由控制线程周期处理，不依赖解码线程取得新包。
-- **Seek 与取消**：读包、Seek、包提交及完成事件校验当前代际，过期结果不覆盖新目标。取消先发布原子意图，等待使用线程退出后释放资源，不跨线程关闭活跃 Demuxer。自定义管道读写观察取消；自定义输入按格式上下文、AVIO、句柄的顺序关闭。FFmpeg 协议中断依赖底层协议配合，不保证瞬时退出。
+[框架概览](#框架概览) · [项目结构](#项目结构) · [Lua 皮肤系统](#lua-皮肤系统) · [环境依赖](#环境依赖) · [打包安装包](#打包安装包) · [开发文档](#开发文档)
 
 ## 功能特性
 
@@ -87,531 +81,96 @@
   <img src="source/UI/skins/cyberpunk-neon/mockup_skin_settings.svg" width="720" alt="皮肤设置预览" />
 </div>
 
-## Lua 皮肤系统
+## 构建与运行
 
-FluxPlayer 采用「Lua 描述皮肤，C++ 提供引擎」的分层设计：Lua 文件负责各 Surface 的结构、布局、颜色、响应式计算和绘制命令；C++ 负责 Lua 沙箱、Widget 树解析、布局、输入命中、业务 action、数据提供以及 ImGui/OpenGL 绘制后端。
+在仓库根目录执行命令，**Xmake 和 CMake 任选其一**。两者默认都将可执行文件输出到 `build/bin/`，不要同时构建到该目录。
 
-已接入的 Surface：`home`、`player`、`merge`、`subtitle`、`settings`、`toast`；`opening` / `hud` / `popup` 目前只提供 token。Opening 过渡页与 INFO / STATS 面板保留 C++ 原生绘制，消费皮肤 token。
-
-C++ 不再有任何 UI 兜底绘制：皮肤没实现某个 Surface，对应界面就不出现，而不是回退到一套与皮肤无关的界面。这条取舍是有意的——UI 的唯一来源是皮肤，回退界面会让「改皮肤」和「改功能」两件事纠缠在一起。唯一的例外是 `toast`：皮肤未实现时回退 C++ ImGui 版本，两者共用同一份动画状态，不会双份渲染。
-
-这样调整任一界面的皮肤通常只需修改一个 Lua 文件，不需要重复实现页面 C++ 代码。
-
-### 皮肤入口与资源
-
-皮肤位于 `source/UI/skins/<id>/`。每个目录使用与目录同名的 `<id>.lua` 作为可选择皮肤入口，例如：
-
-```text
-source/UI/skins/
-├── cyberpunk-neon/
-│   ├── cyberpunk-neon.lua   # 完整皮肤实现
-│   ├── logo.png              # 由 Lua 通过 ui.getAssetPath() 安全解析
-│   └── *.svg                 # 预览或设计参考，不是运行时 UI 入口
-└── minimal-lua/
-    └── minimal-lua.lua
-```
-
-皮肤发现只认 `<id>.lua`，且目录名、Lua 文件名和脚本返回的 `id` 三者必须一致。新皮肤必须提供 `<id>.lua`。皮肤资源应放在自己的皮肤目录中，Lua 不应依赖进程当前工作目录拼接相对路径。
-
-### 渲染链（Home / Player / Merge / Settings / Subtitle / Toast）
-
-```text
-页面宿主（HomeScreen / Controller / MergeScreen，窗口循环与业务桥接）
-  → SkinManager（选择、快照、热重载）
-  → LuaSkinRuntime（沙箱执行 Lua）
-  → FluxUI（Widget 树与 DrawCommand）
-  → ImGuiBackend（ImGui DrawList / OpenGL）
-```
-
-内置皮肤提供 `home`、`player`、`merge`、`subtitle`、`settings`、`toast` 六个可执行 Surface：
-
-- `HomeScreen` 处理文件拖放、文件选择、播放/设置/合并 action，以及硬件信息和观看历史数据。
-- `Controller` 把播放状态、进度、音量、倍速、录制和下载状态提供给 Lua，并处理播放/暂停、停止、Seek、音量、静音、倍速、音视频录制、下载/暂停/取消、信息面板和设置 action。进度滑块传入 0～1 的归一化进度，Seek 按 100ms 合并派发并保留最后一次拖动值；直接 `seek` action 仍以秒为单位。原生与 Lua 下载入口复用同一实现。`ui.getData("player")` 的 `maxSpeed` 每帧读取硬件能力与当前视频分辨率对应的上限（测速完成后采用实测结果）；Lua 倍速菜单仅显示不超过该上限的档位，展开面板高度随选项数量变化。`setSpeed` / `cycleSpeed` action 同样校验最新上限，不能绕过限制。首页和直接打开文件的播放器入口均会触发同一后台能力检测（不会重复启动）；测速期间使用已有硬件估算，完成后自动采用实测结果，无需重启或重新展开菜单。SVG 的倍速展开态为动态模板，省略号代表按实际能力生成的档位，不规定 4x 或 16x 上限。
-- `Controller` 同时承载 `settings` Surface：皮肤负责遮罩、分页与控件摆放，C++ 通过 `SettingsSchema` 提供行数据并完成类型校验与落盘。设置面板打开时，底层 Lua 播放 UI 保持可见但停止接收输入。
-- `Controller` 还承载 `subtitle` 与 `toast` Surface：字幕叠加由皮肤绘制；`toast` 未实现时回退 C++ ImGui 版本，两者共用 `ToastManager` 的动画状态。
-- `MergeScreen` 把阶段、合并进度、片段列表、输出选项和预览纹理提供给 Lua；默认皮肤使用双栏片段列表/IN-OUT 编辑器，支持每页 3 个片段、页内拖拽排序、预览、重置、复制片段以及输出分辨率/GOP 设置。C++ 负责片段校验、预览解码和实际合并，添加/编辑/开始 action 按当前阶段校验。
-- 皮肤未实现某个 Surface 时该界面不出现（唯一例外是 `toast` 回退 C++ 版本），不退回与皮肤无关的一套界面。
-
-#### Player 底栏与设计稿尺寸
-
-`mockup_player.svg` 使用 **1440×900** 参考坐标，默认皮肤按 `min(1, 窗口逻辑宽度/1440, 窗口逻辑高度/900)` 等比缩小，**大窗口不再放大底栏、按钮和时间字号**。左侧下载/硬件状态组贴左、播放组居中、右侧工具组贴右，进度条伸展至右侧时间列；背景和顶部光带铺满宽度，原生 Surface 不额外裁掉两侧边缘。这里的尺寸为逻辑像素，不是 Retina framebuffer 像素。
-
-| 部位 | 参考尺寸/位置 |
-| --- | --- |
-| 底栏 | y=812，高 88，贴底 |
-| 进度条 | x=8、y=819，1224×16 |
-| 时间 | 参考 x=1240..1432，宽 192，12px 等宽 mono 字体，基线 y=831；实际距右 8，格式 HH:MM:SS / HH:MM:SS |
-| 按钮行 | y=855，高 38，距底部 7 |
-| 字幕 | 使用与底栏一致的缩放，保持上方间距 |
-
-INFO / STATS 面板使用独立 `mono` 等宽字体角色、12px 基准字号及 SVG 显式基线；优先加载 Consolas，未安装时回退系统等宽字体并记录路径，不再沿用默认正文字体。
-
-SVG 的时间文字位于画布内，实际字体来自运行时字体资源。布局定义保留在 Lua 中，不向 C++ 添加 Player 专用视觉布局。
-
-C++ 不再决定这些 Surface 的主布局与视觉样式；具体如何展示数据由 Lua 决定。
-
-### Lua API 概览
-
-皮肤脚本可使用以下 21 个组件构造器（全部位于 `ui` 表）：
-
-| 类别 | 构造器 |
-| --- | --- |
-| 布局 | `ui.container`、`ui.spacer`、`ui.scroll` |
-| 内容 | `ui.text`、`ui.button`、`ui.input`、`ui.slider`、`ui.checkbox` |
-| 表单 | `ui.combo`、`ui.numberInput`、`ui.selectableList` |
-| 装饰 | `ui.rect`、`ui.line`、`ui.panel`、`ui.circleDashed`、`ui.gearIcon`、`ui.image` |
-| 渐变 | `ui.gradientLine`、`ui.gradientPanel`、`ui.rectGradient`、`ui.radialGradient` |
-
-容器支持 `layout = "vbox" | "hbox" | "absolute"`。绝对定位需要两件事配合：容器设 `layout = "absolute"`，子元素设 `absolute = true` 并用 `x` / `y` 指定相对容器的偏移。VBox / HBox 会按 `measure()` 结果分配主轴空间，把剩余空间均分给没有显式尺寸的弹性子元素。
-
-运行时服务包括：
-
-- `ui.getWindowSize()`：获取当前窗口逻辑尺寸
-- `ui.getTime()`：获取皮肤启动以来的秒数，用于动画
-- `ui.getAssetPath(relativePath)`：解析皮肤目录内的资源，越界或文件不存在时返回 `nil`
-- `ui.getSkin()`：读取当前皮肤的有限颜色（`accentPrimary`、`accentSecondary`、`textPrimary`、`textMuted`）和字号（`typography.titlePx`、`typography.bodyPx`）
-- `ui.getData(name)`：读取 C++ 数据提供器返回的行数据，见下表
-- `ui.tr(source)`：在渲染时翻译内置英文文案；没有译文时返回原文。控件 ID、设置值及媒体数据不要作为翻译键。
-- `ui.getInput()`：读取本帧输入快照，返回 `{ x, y, down, clicked }`
-- `state.get(key)` / `state.set(key, value)`：保存 Lua 皮肤状态
-- `events.emit(action, payload)`：向 C++ 发送白名单业务 action
-- `app.version`：编译期写入的版本号字符串
-
-数据提供器（`ui.getData(name)`）：
-
-| Provider | 归属 | 内容 |
+| 平台 | 编译环境 | 构建工具 |
 | --- | --- | --- |
-| `player` | Controller | 播放状态、进度、音量、倍速、录制与下载状态 |
-| `subtitle` | Controller | 当前字幕文本与控件可见性 |
-| `qualities` | Controller | 可用画质列表 |
-| `mediaInfo` | Controller | 文件名、平台、上传者、播放量、分辨率、编解码、GOP 等 |
-| `statistics` | Controller | FPS、丢帧、码率、队列深度、硬件后端与零拷贝状态 |
-| `toasts` | Controller | 通知浮层条目（Lua 未实现 `toast` Surface 时回退 C++ 版本） |
-| `settings` | Controller | 设置项注册表快照（见「设置项注册表」） |
-| `skins` | Controller | 当前皮肤状态 + 可选皮肤列表 |
-| `hardware` | HomeScreen | 硬件解码能力与设备信息 |
-| `history` | HomeScreen | 观看历史记录 |
-| `error` | HomeScreen | 主页错误提示（仅在有错误时返回） |
-| `merge` | MergeScreen | 合并阶段、进度、输出选项与预览状态 |
-| `mergeClips` | MergeScreen | 片段列表及其 IN/OUT、有效性与预览信息 |
+| macOS（Apple Silicon） | Xcode Command Line Tools | Xmake 2.9.x 或 CMake 3.16+ |
+| Windows（x64） | MinGW-w64，确保 `gcc` 和 `g++` 在 `PATH` 中 | Xmake 2.9.x 或 CMake 3.16+ 配合 Ninja |
 
+仓库已包含这两个平台的 FFmpeg 预编译库及 Lua 源码，无需另外安装。Windows 可在 PowerShell 中运行 `.\setup_env.ps1` 初始化 MinGW 和 Xmake 环境。
 
-**action 白名单**（未知 action 记日志并忽略）：
+### 方式一：Xmake
 
-| Surface | action |
-| --- | --- |
-| Home | `openLocalFile`、`openSettings`、`openMerge`、`playUrl`、`replayHistory`、`clearHistory`、`removeHistory` |
-| Player | `togglePlayback`、`stop`、`seek`、`setVolume`、`toggleMute`、`download`、`toggleDownloadPause`、`cancelDownload`、`toggleVideoRecording`、`toggleAudioRecording`、`toggleMediaInfo`、`toggleStats`、`setQuality`、`setSpeed`、`cycleSpeed`、`openSettings`、`widgetChanged` |
-| Settings | `configChanged`、`browsePath`、`closeSettings`、`skinReload`、`skinRestoreDefault`、`openSkinsFolder` |
-| Merge | `widgetChanged`、`mergeOption`、`mergeReset`、`mergeDuplicate`、`mergeMove`、`mergeAddFiles`、`mergeBack`、`mergeStart`、`mergeCancel`、`mergeClear`、`mergeSelect`、`mergeRemove`、`mergeAgain` |
+macOS 和 Windows 使用相同的命令：
 
-Merge 的编辑类 action 仅在 `Editing` 阶段生效，`mergeStart` 等按当前阶段校验。
-
-`browsePath` 由 Schema 的 `pathKind` 驱动（见「设置项注册表」）：C++ 按该项是文件还是目录弹对应选择器，皮肤只发 `{ key }`。`browseFolder` 是仅弹目录选择器的旧动作，保留以兼容尚未迁移的皮肤。
-
-`gradientPanel` 支持 `cutLeft`、`cutRight`、`cutY` 表达非对称切角，也支持 `fill = false` 绘制仅描边的完整轮廓；不传这些新参数时仍兼容原有统一 `cut` 调用。按钮支持 `backgroundOpacity`、`hoverBackgroundOpacity` 和 `hoverTextColor`，可由皮肤独立控制悬停状态。`ui.text` 的 `baseline` 指定相对文本框顶部的逻辑像素偏移，省略时保持垂直居中。
-
-`color` / `theme` 既接受语义角色名（`accentPrimary`、`textMuted`、`bgPanel`、`lineSubtle`、`danger` 等），也接受 `#RRGGBB` / `#RRGGBBAA` 字面量；角色名未匹配时回退默认背景色。
-
-### 安全与热重载
-
-Lua 脚本运行在受限沙箱中，实际限制为：单脚本 256 KB、VM 内存 16 MB、Widget 深度 32 层、单容器 1000 个子节点、单次执行 10 万条 VM 指令；单资源 4 MB、整个皮肤目录 16 MB。沙箱只加载 `base`、`table`、`string`、`math`、`utf8`、`coroutine` 六个标准库，`io`、`os`、`debug`、`package`、`require`、`dofile`、`loadfile`、`load`、`ffi`、`collectgarbage` 全部置空，文件、网络、进程等宿主能力不直接暴露给皮肤。
-
-皮肤文件修改后由 `SkinManager` 以纳秒级 mtime + 防抖（默认 160ms，可由 `motion.reloadDebounceMs` 覆盖）热重载：新脚本在独立 VM 中解析校验，成功才原子替换快照与执行 VM，脚本失败时保留上一份有效 Lua VM，避免临时编辑错误导致当前 UI 立即失效。
-
-> 完整 API、字段含义与接口限制见 [`docs/v0.8.5 Lua皮肤系统技术方案.md`](docs/v0.8.5%20Lua皮肤系统技术方案.md)；皮肤目录规范见 [`source/UI/README.md`](source/UI/README.md)。
-
-### 设置项注册表
-
-设置面板的内容不由皮肤硬编码，而来自 C++ 的 `SettingsSchema` 注册表——每项设置登记为「键名 → 类型 + 读 + 写 + 元信息」一行：
-
-```cpp
-{"tcpLogPort", "TCP Log Port", SettingType::Integer, "logging", "LOGGING",
- 9999, 1, 65535, true, tcpLogPort_read, tcpLogPort_write, "Requires restart.",
- nullptr, 0, 0.62, PathKind::File, "*.log", "Select Log File"},
+```sh
+xmake f -m release
+xmake build FluxPlayer
+xmake run FluxPlayer
 ```
 
-皮肤用 `ui.getData("settings")` 拿到这张表的快照（`key` / `label` / `type` / `group` / `section` / `value` / `min` / `max` / `restart` / `hint` / `options` / `ratio` / `pathKind`），据此渲染控件；用户改动后统一发 `configChanged { key, value }`，由注册表的 `write` 完成解析、校验与落盘。**新增设置项只改这张表，绘制代码不动。**
+调试时将 `release` 改为 `debug`，再重新构建。也可以在启动时指定媒体文件：`xmake run FluxPlayer "video.mp4"`。
 
-几个约定：
+### 方式二：CMake
 
-- **类型校验在 C++**：`value` 一律是字符串，越界或非法值会被 `write` 拒绝并记日志，皮肤不需要自己保证合法性（但仍应在本地夹一次以避免闪烁）。
-- **`ratio`** 是控件宽度占内容区宽度的比例，让字段随面板缩放而非写死像素；为 `0` 时按 `0.75` 处理。
-- **`pathKind`**（`none` / `file` / `dir`）由 C++ 下发，皮肤据此决定是否在输入框右侧画 Browse 按钮，并发送 `browsePath { key }`。C++ 按 `pathKind` 弹对应的系统选择器（目录用 `tinyfd_selectFolderDialog`，文件用 `tinyfd_openFileDialog` 并套用 `fileFilter`）。这样皮肤不需要硬编码「哪些 key 是路径、是文件还是目录」。
+**macOS**
 
-数字输入框（`type = "int"`）采用**失焦或回车提交**，而非每次按键提交。这一点是有意为之：即时提交会在用户输入 `9999` 的过程中依次把 `9`、`99`、`999` 写进配置并落盘，一旦中途中断就会永久留下一个残值。
-
-## 技术栈
-| 组件 | 技术 |
-|------|------|
-| 语言 | C++17 / Lua 5.4.8（仓库内置静态链接，无系统依赖） |
-| 视频解码 | FFmpeg（macOS 4.x / Windows 7.x，通过版本宏自动适配），支持硬件加速 |
-| 图形渲染 | OpenGL 3.3+ |
-| 窗口管理 | GLFW 3.3.8 |
-| UI | Lua Surface + FluxUI DrawCommand + Dear ImGui 后端 |
-| 数学库 | GLM |
-| 构建系统 | xmake / CMake |
-
-## 跨平台支持
-
-| 平台 | 窗口系统 | 音频后端 | 状态 |
-|------|---------|---------|------|
-| macOS | Cocoa (GLFW) | AudioToolbox | ✅ 已支持，VideoToolbox + IOSurface/CGL 零 CPU 拷贝 |
-| Windows | Win32 (GLFW) | WinMM | ✅ 已支持，D3D11VA + WGL/OpenGL 零 CPU 拷贝 |
-| Linux | X11 (GLFW) | ALSA | ✅ 已支持 |
-
-## 项目结构
-
-```
-FluxPlayer/
-├── src/                  # 源代码
-│   ├── main.cpp
-│   ├── audio/            # 音频输出 (AudioOutput)
-│   ├── core/             # 播放控制与调度（Player、CommandQueue、SeekCoordinator、VideoScheduler、AVSync）
-│   │                     # 读包、解码与录制（DemuxWorker、DecodeWorker、PacketQueue、FrameQueue、RecordingService）
-│   ├── decoder/          # 解码器 (Demuxer, VideoDecoder, AudioDecoder, Frame)
-│   ├── recorder/         # 录制器 (Recorder)
-│   ├── renderer/         # OpenGL 渲染、硬件帧互操作与画质处理（GLRenderer、HardwareFrameInterop、VideoPipeline）
-│   ├── subtitle/         # 内嵌文本字幕解码与管理（SubtitleDecoder、SubtitleManager）
-│   ├── video/            # 视频后处理 (FrameInterpolator 帧插值)
-│   ├── ui/               # 窗口、播放主循环和交互（Window、PlaybackHost、PlaybackShortcuts、Controller、UiLanguage）
-│   │   ├── FluxUI/       # 后端无关的 Widget 树 / DrawCommand（FluxUI.cpp）与 ImGui 渲染后端（ImGuiBackend.cpp）
-│   │   ├── LuaSkinLoader.cpp   # 读取 <id>.lua 静态 token → SkinSnapshot
-│   │   ├── LuaSkinRuntime.cpp  # Lua 沙箱 VM、Surface 执行、事件分发、数据注入
-│   │   ├── SkinManager.cpp     # 候选发现、热重载、原子快照交换
-│   │   ├── SettingsSchema.cpp  # 设置项注册表：键名 → 类型 + 读 + 写（驱动设置面板）
-│   │   └── SkinRenderer.cpp    # 非 Lua 页面仍使用的通用 ImGui helper
-│   └── utils/            # 网页捕获与媒体处理（BrowserCapture、H264NalTransformer、Downloader、VideoMerger）及通用工具
-├── include/FluxPlayer/   # 模块头文件，含播放会话 PlaybackSession 和工作线程接口 WorkerPorts
-├── source/UI/skins/      # Lua 皮肤包；每个目录以 <id>.lua 作为入口，SVG/PNG 为预览或皮肤资源
-├── assets/shaders/       # GLSL 着色器
-├── docs/                 # 架构纵览（ANALYSIS.md）与专题技术文档
-├── tests/
-│   ├── core/             # 核心单元测试
-│   ├── integration/      # 播放与录制回归探针
-│   └── media/            # 本地测试素材生成脚本
-├── third_party/          # FFmpeg (Win/Mac)、GLFW、GLAD、ImGui、Lua、cctv_h5e 等
-├── scripts/              # 构建辅助脚本
-├── CMakeLists.txt
-└── xmake.lua
+```sh
+cmake -S . -B build/cmake -DCMAKE_BUILD_TYPE=Release
+cmake --build build/cmake --target FluxPlayer --parallel
+./build/bin/FluxPlayer
 ```
 
-## 总体架构图
-
-### 图一：播放控制与命令队列
-
-暂停、恢复、跳转等操作通过 `Player` 提交到 `CommandQueue`。主线程中的 `PlaybackHost` 每轮调用 `Player::tick()`，在渲染前由 `pumpCommands()` 取出并串行执行待处理命令。
-
-```mermaid
-flowchart TB
-    UI["Controller · 界面操作"] --> API["Player 播放控制接口"]
-    Keys["PlaybackShortcuts · 快捷键"] --> API
-    API -->|post| Queue[(CommandQueue)]
-
-    subgraph Main["主线程 · 播放循环"]
-        Host["PlaybackHost"] --> Tick["Player::tick()"]
-        Tick --> Pump["pumpCommands()"]
-        Pump --> State["StateManager<br/>播放状态"]
-        Pump --> Clock["ClockController<br/>时钟与倍速"]
-        Pump --> Seek["SeekCoordinator<br/>跳转协调"]
-        Pump --> Record["RecordingService<br/>录制控制"]
-    end
-    Queue -->|drain| Pump
-    Seek -.->|请求定位| Demux["DemuxWorker"]
-```
-
-### 图二：媒体输入、解码与输出
-
-`DemuxWorker` 将压缩包分发到独立的音视频队列，两个 `DecodeWorker` 分别解码。主线程调度并渲染视频帧，平台音频回调消费音频帧。实线表示媒体数据流，虚线表示时钟与同步信息。
-
-```mermaid
-flowchart TB
-    Source["本地文件 / 网络流"] --> Input
-    Browser["BrowserCapture · 网页捕获"] -->|媒体地址与请求信息| Input
-
-    subgraph Demux["解复用线程 · DemuxWorker"]
-        Input["Demuxer · FFmpeg 解复用"] --> Split["音视频分发"]
-    end
-    Split -->|视频包| VQ[(PacketQueue)]
-    Split -->|音频包| AQ[(PacketQueue)]
-    Split -->|录制时复制压缩包| Recorder["RecordingService → Recorder"]
-
-    subgraph Video["视频解码线程 · DecodeWorker"]
-        VD["VideoDecoder<br/>VideoToolbox / D3D11VA / 软解"]
-    end
-    subgraph Audio["音频解码线程 · DecodeWorker"]
-        AD["AudioDecoder<br/>解码与重采样"]
-    end
-    VQ --> VD --> VF[(视频 FrameQueue)]
-    AQ --> AD --> AF[(音频 FrameQueue)]
-
-    subgraph Main["主线程 · 视频输出"]
-        Schedule["VideoScheduler · 帧调度"] --> Render["PlaybackHost → GLRenderer"]
-    end
-    VF --> Schedule
-    Render --> Display["显示器"]
-    AF --> Output["AudioOutput · 平台音频回调"] --> Speaker["扬声器"]
-    Output -.->|音频时钟| Sync["AVSync · 音视频同步"]
-    Sync -.->|同步参考| Schedule
-```
-
-跳转时，`PacketQueue` 用 `serial` 区分跳转前后的数据。解码线程检测到序号变化后刷新解码器，避免旧位置的帧进入新的播放序列。
-
-模块职责、线程模型和播放时序见[架构纵览](docs/ANALYSIS.md)；命令队列的设计背景见[控制线程重构方案](docs/v0.6.0命令队列与控制线程架构重构方案.md)。
-
-
-## 环境依赖
-
-- C++17 编译器（GCC 8+ / Clang 10+ / MSVC 2019+）
-- OpenGL 3.3+
-- FFmpeg 已在 macOS 和 Windows 上自包含，无需系统安装
-- Lua 5.4.8 已内置于 `third_party/lua/`，作为皮肤脚本沙箱运行时静态链接，无需系统安装 Lua
-
-> **FFmpeg 版本说明**：macOS 使用 FFmpeg 4.x（avcodec-58），Windows 使用 FFmpeg 7.x（avcodec-62），两个平台的头文件和动态库均不共用。源码通过 `LIBAVCODEC_VERSION_MAJOR` 宏自动适配 API 差异（如 `channels` vs `ch_layout`）。
-
-### macOS
-
-FFmpeg 7 已集成在 `third_party/ffmpeg/macos-arm64/` 中，无需额外安装。源码与 Windows 固定到同一提交 `5a1f107b4c78318f318897900acad1b6c6aa3f9d`，各平台仍分别编译 dylib/DLL。
-
-macOS 预编译库已补齐共同清单中的 HLS/fMP4 Seek 修复，与 Windows 保持一致。未加密 EXT-X-MAP 播放列表定位时会重建 MOV 子解复用器，避免旧分片索引导致无效 NAL 长度；本地三个定位点的时间戳及像素摘要回归通过，不等于加密 HLS、真实网络或 GUI 连续拖动验收。
-
-两端构建共用 `scripts/ffmpeg/patches/series`：复用旧式 HEVC codec-id 12 读取补丁，增加显式 `flvflags=legacy_hevc` 写入和私有原始 Opus codec-id 13 单/双声道读写。默认 HEVC 写入保持上游 Enhanced FLV，不迁回旧版 Enhanced 解析器；另以小型补丁保留 AV1 配置独立起播、未知 FourCC/EOS 跳过及截断检查。macOS 全套库包含 VideoToolbox、libx264 和 avfilter/zscale/tonemap，不能与旧 FFmpeg 4 库混用。
-
-如需重新生成（开发者）：
-
-```bash
-# 复用本地精确提交源码；脚本不安装依赖或自动联网
-bash scripts/ffmpeg/build_ffmpeg_macos.sh --source-dir /path/to/ffmpeg
-# 或 --source-archive /path/to/FFmpeg-5a1f107b4c78318f318897900acad1b6c6aa3f9d.tar.gz
-python3 scripts/ffmpeg/verify_ffmpeg_macos.py \
-  --ffmpeg-prefix "$PWD/build/ffmpeg7-macos/install" \
-  --library-dir "$PWD/build/ffmpeg7-macos/bundle/lib"
-```
-
-脚本仅生成 `build/ffmpeg7-macos/bundle` 候选库，不自动替换正式依赖。使用现有 Homebrew 编解码/网络依赖，缺少时失败而非静默裁剪或安装。源码包 SHA-256、共同补丁、安装来源及库校验值会核对并记录。
-
-验收后可显式部署：`python3 scripts/ffmpeg/bundle_ffmpeg_macos.py --ffmpeg-prefix "$PWD/build/ffmpeg7-macos/install" --output-dir "$PWD/third_party/ffmpeg/macos-arm64"`，再完整重编主程序。候选验证可通过 CMake 的 `FFMPEG_ROOT` 和 `FLUXPLAYER_RUNTIME_OUTPUT_DIR` 隔离库及可执行文件。详见 `scripts/ffmpeg/README.md`。
-
-### Windows
-
-项目 Windows FFmpeg 已集成在 `third_party/ffmpeg/windows-x64/` 中，版本标识为 `n7.1.3-43-g5a1f107b4c-20261205`（头文件与 DLL 一致），无需额外安装。两平台资源归于同一个 FFmpeg 目录，但各自保留 include/lib/bin，不能交叉覆盖。
-
-Windows 的 CMake/xmake 默认使用该新路径。`scripts/package_windows.ps1` 会先检查头文件、导入库和核心 DLL，再显式传入 `FFMPEG_ROOT` 和 `build/bin` 输出目录，覆盖旧打包缓存中的路径；安装阶段继续按依赖闭包收集 DLL 到 staging 根目录，Inno Setup 将它们安装到 EXE 同级。手工 CMake 构建若使用过旧的显式路径，可执行 `cmake -S . -B build/cmake -DFFMPEG_ROOT:PATH="$PWD/third_party/ffmpeg/windows-x64"` 更新缓存；xmake 迁移后建议运行 `xmake -r`。
-
-上游原生支持 Enhanced FLV 的 `hvc1` H.265，但不原生支持旧式私有 FLV 的 HEVC codec-id 12。项目为对应源码新增 `scripts/ffmpeg/patches/ffmpeg-7.1-flv-compat.patch` 与 Windows 构建入口；验证统一使用 `scripts/ffmpeg/verify_ffmpeg_windows.py`，由 Python 编译小型 C 探针，在隔离目录加载项目 DLL 与候选补丁 DLL，对比实际解码帧、时间戳与像素摘要，不依赖系统 `ffmpeg.exe` / `ffprobe.exe`。详见[FFmpeg 封装兼容补丁](docs/硬件加速解码技术文档.md#ffmpeg-封装兼容补丁)。
-
-Windows `avformat-61.dll` 已在匹配的源码/构建环境中按[当前补丁序列](scripts/ffmpeg/patches/series)重建，包含合并后的 FLV 兼容补丁、`.fmp4` 扩展名支持，以及不连续字节范围录像的跨段时间轴修复（v0.10.0 此前只在 macOS 验证）。其余 DLL、头文件和导入库保持原配套版本。Windows 隔离加载回归验证了 `.fmp4` 契约、300 帧 HEVC 画面及时间戳、显式 legacy 与默认 Enhanced 写入路径、单/双声道 Opus、AV1/VP9、AV1 配置独立起播、异常标签与截断头，并保留原有 611 项容器/协议能力。来源、配置、补丁和 DLL 哈希见 `third_party/ffmpeg/windows-x64/build-info.json`。可用 `python scripts/ffmpeg/verify_ffmpeg_windows.py --self-test --cc C:/msys64/mingw64/bin/gcc.exe --avformat-dll third_party/ffmpeg/windows-x64/bin/avformat-61.dll` 复验；GUI 播放、D3D11VA 硬件解码和真实网络流另行验收。
-
-使用 xmake 构建时，需要 MinGW-w64 编译器，运行 `setup_env.ps1` 初始化构建环境：
+**Windows（PowerShell，MinGW + Ninja）**
 
 ```powershell
-# 首次使用需允许脚本执行（仅需一次）
-Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Scope CurrentUser
-
-# 初始化 MinGW + xmake 环境
-.\setup_env.ps1
+cmake -S . -B build/cmake -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++
+cmake --build build/cmake --target FluxPlayer --parallel
+.\build\bin\FluxPlayer.exe
 ```
 
-初始化脚本会把 xmake 构建根目录配置为 `build/windows`；主程序和运行时依赖仍按
-`xmake.lua` 的约定输出到共享的 `build/bin`。
+调试时将 `Release` 改为 `Debug`，重新配置并构建。运行时可在可执行文件名后追加文件路径或媒体 URL。
 
-如果检测 xmake 时出现 `not found main script: .../.xmake0/.../core/_xmake_main.lua`，
-说明 `xmake.exe` 已找到，但单文件 bundle 的临时运行脚本缓存不完整，并非 PATH 问题。
-关闭其他 xmake 进程后，将报错所指的版本缓存目录重命名，再运行初始化脚本让 bundle
-重新解出缓存。例如报错版本为 `2.9.9+dev.a6af349ad` 时：
+### 常用构建选项
 
-```powershell
-Rename-Item -LiteralPath "$env:TEMP\.xmake0\2.9.9+dev.a6af349ad" -NewName "2.9.9+dev.a6af349ad.backup-$(Get-Date -Format yyyyMMddHHmmss)"
-.\setup_env.ps1
-```
+| 用途 | Xmake | CMake |
+| --- | --- | --- |
+| 配置调试版本 | `xmake f -m debug` | `cmake -S . -B build/cmake -DCMAKE_BUILD_TYPE=Debug` |
+| 启用 TCP 远程日志 | `xmake f --tcp_log=y` | `cmake -S . -B build/cmake -DENABLE_TCP_LOG=ON` |
+| 增量构建播放器 | `xmake build FluxPlayer` | `cmake --build build/cmake --target FluxPlayer --parallel` |
 
-若经常复发，检查临时目录清理和安全软件记录，优先使用完整安装版 xmake 2.9.x，
-让运行脚本随安装目录保存。初始化脚本会保留真实启动错误，不再统一报告为“找不到 xmake”。
-
-### Linux
-
-```bash
-# Ubuntu / Debian
-sudo apt install libavformat-dev libavcodec-dev libavfilter-dev libavutil-dev libswscale-dev libswresample-dev libasound2-dev
-
-# Fedora
-sudo dnf install ffmpeg-devel alsa-lib-devel
-```
-
-## 构建
+上表中的 CMake 命令沿用首次配置的生成器和编译器。更换生成器时请使用新的构建目录。
 
 ### 构建目录约定
-
-CMake 与 xmake 均由 ImGui 目标统一传递 GLFW/GLAD 依赖，主程序不再重复直接声明；静态库按使用者在前、依赖库在后的顺序链接。修改该依赖图后，应分别检查两套构建的实际链接命令，确认 GLFW/GLAD 各出现一次，不通过屏蔽重复库告警替代检查。
 
 CMake 和 xmake 共用 `build/` 根目录，但中间文件严格隔离，最终运行产物统一输出：
 
 ```text
 build/
 ├── cmake/                 # CMake 缓存、生成器文件、对象文件和静态库
-├── windows/               # xmake 的缓存、对象文件和第三方静态库
+├── windows/               # Windows 下 Xmake 的中间文件
 └── bin/                   # 两者共用的 FluxPlayer、动态库和运行时资源
 ```
 
 `build/bin` 是共享运行目录，后执行的构建会覆盖同名最终产物。CMake 与 xmake
 不会共享中间文件，因此可以在两套构建系统之间切换而不污染增量编译缓存。
 
-### 使用 xmake（推荐）
+### 核心测试
 
-```bash
-# 安装 xmake 2.9.x：https://xmake.io
-# 注意：需要 xmake 2.9.x，xmake 3.x 暂不兼容
-# Release 构建
-xmake
+两套构建系统都提供 `FluxPlayerCoreTests`，无需打开播放器窗口。完成上面的环境配置后，选择对应方式运行。
 
-# Debug 构建
-xmake f -m debug
-xmake
+**Xmake**
 
-# 启用 TCP 远程日志
-xmake f --tcp_log=y
-xmake
-
-# 运行
-xmake run FluxPlayer
-
-# 播放指定文件
-xmake run FluxPlayer /path/to/video.mp4
-
-# 播放网络流
-xmake run FluxPlayer rtsp://example.com/stream
-
-# Windows 最终运行产物
-.\build\bin\FluxPlayer.exe
+```sh
+xmake build FluxPlayerCoreTests
+xmake run FluxPlayerCoreTests
 ```
 
-### 使用 CMake
+**CMake**
 
-```powershell
-# Windows：中间文件进入 build\cmake，最终产物进入 build\bin
-cmake -S . -B build\cmake -G Ninja -DCMAKE_BUILD_TYPE=Release
-cmake --build build\cmake
-
-# 运行
-.\build\bin\FluxPlayer.exe
-.\build\bin\FluxPlayer.exe <视频文件路径>
-```
-
-```bash
-# macOS / Linux
-cmake -S . -B build/cmake -DCMAKE_BUILD_TYPE=Release
-cmake --build build/cmake --parallel 2
-
-# 运行
-./build/bin/FluxPlayer
-./build/bin/FluxPlayer /path/to/video.mp4
-```
-
-构建后 CMake 会把 `source/`（包含 `source/UI/skins/`）同步到运行目录，并在 `build/bin/resources/skins/` 放置发布期皮肤副本。编辑源码目录中的 `<id>.lua` 后重新构建即可同步资源；开发运行时支持对当前皮肤文件进行热重载。
-
-### 运行测试（CMake）
-
-在仓库根目录执行以下命令。核心测试不需要打开播放器窗口或连接直播源。
-
-```bash
+```sh
 cmake -S . -B build/cmake -DBUILD_TESTING=ON
-cmake --build build/cmake --target FluxPlayerCoreTests --parallel 2
-ctest --test-dir build/cmake --output-on-failure
+cmake --build build/cmake --target FluxPlayerCoreTests --parallel
+cd build/cmake
+ctest --output-on-failure
 ```
 
-需要验证实际播放或录制时，先[生成本地测试素材](tests/media/README.md)，再按[播放探针](tests/integration/README.md)或[录制探针](tests/integration/RecordProbe.md)的说明运行 `FluxPlayerProbe` 或 `FluxPlayerRecordProbe`。这些集成探针不会随上述 `ctest` 命令自动运行。
+要验证实际媒体播放、跳转或录制，可使用 `FluxPlayerProbe` 和 `FluxPlayerRecordProbe`，详见[集成测试指南](tests/integration/README.md)。
 
-## 打包环境搭建
-
-### macOS
-
-所有工具均为系统自带，无需额外安装：
-
-| 工具 | 用途 |
-|------|------|
-| `cmake` | 构建系统（Xcode Command Line Tools 自带） |
-| `sips` | PNG 缩放生成各尺寸图标 |
-| `iconutil` | `.iconset` 目录转 `.icns` |
-| `hdiutil` | 打包 `.dmg` 磁盘镜像 |
-
-如未安装 Xcode Command Line Tools：
-
-```bash
-xcode-select --install
-```
-
-### Windows
-
-| 工具 | 下载地址 | 说明 |
-|------|---------|------|
-| CMake 3.16+ | https://cmake.org/download | 构建系统 |
-| MinGW-w64 | https://www.mingw-w64.org | C++ 编译器（或用 MSVC） |
-| Inno Setup 6 | https://jrsoftware.org/isdl.php | 安装包制作，必须 |
-| ImageMagick | https://imagemagick.org/script/download.php#windows | PNG→ICO 转换，可选 |
-
-> ImageMagick 安装时勾选 **"Add application directory to your system path"**，否则脚本找不到 `magick` 命令。
->
-> 如果不安装 ImageMagick，可用在线工具 [convertio.co](https://convertio.co/png-ico/) 将 `source\pic.png` 转为 `source\pic.ico`，脚本检测到 ico 存在后会跳过转换。
-
-首次运行需开启脚本执行权限：
-
-```powershell
-Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Scope CurrentUser
-```
-
-### 图标制作
-
-打包脚本优先使用已有的图标文件（macOS: `source/pic.icns`，Windows: `source/pic.ico`），不存在时从 `source/pic.png` 自动转换。
-
-也可以手动制作：
-
-```bash
-# ICO → PNG（macOS 系统自带 sips）
-sips -s format png source/pic.ico --out source/pic.png
-
-# PNG → ICNS（macOS 系统自带 sips + iconutil）
-mkdir AppIcon.iconset
-for size in 16 32 64 128 256 512; do
-    sips -z $size $size source/pic.png --out AppIcon.iconset/icon_${size}x${size}.png
-    sips -z $((size*2)) $((size*2)) source/pic.png --out AppIcon.iconset/icon_${size}x${size}@2x.png
-done
-iconutil -c icns AppIcon.iconset -o source/pic.icns
-rm -rf AppIcon.iconset
-
-# PNG → ICO（需要 ImageMagick，或用在线工具 convertio.co【https://webfem.com/tools/ico/】）
-magick convert source/pic.png -define icon:auto-resize="256,128,64,48,32,16" source/pic.ico
-```
-
-> 源图建议使用 512x512 或 1024x1024 的正方形 PNG，非正方形会导致图标拉伸变形。
-
-## 打包安装包
-
-### macOS（生成 .dmg）
-
-```bash
-./scripts/package_macos.sh
-# 输出：dist/FluxPlayer-<版本号>.dmg
-```
-
-脚本流程：cmake Release 构建 → 生成 `.app` bundle（含 FFmpeg dylib、shaders、fonts）→ 图标处理（优先用 `source/pic.icns`，否则从 `source/pic.png` 转换）→ 打包为 `.dmg`。
-
-### Windows（生成安装程序 .exe）
-
-```powershell
-.\scripts\package_windows.ps1
-# 输出：dist\FluxPlayer-<版本号>-Setup.exe
-```
-
-脚本流程：图标处理（优先用 `source\pic.ico`，否则用 ImageMagick 从 `source\pic.png` 转换）→ cmake Release 构建 → Inno Setup 打包（含桌面快捷方式选项）。
-
-卸载时会关闭播放器及其子进程，并删除安装目录中运行时生成的 `imgui.ini` 和
-`FluxPlayer.exe.WebView2` 网页登录数据目录。配置、日志和录制文件仍由卸载提示决定是否删除。
-
-如需指定 Inno Setup 路径：
-
-```powershell
-.\scripts\package_windows.ps1 -InnoSetup "D:\InnoSetup6\ISCC.exe"
-```
+两套构建系统提供相同的主要目标：`FluxPlayer`（播放器）、`FluxPlayerCore`（核心库）、`FluxPlayerCoreTests`（核心测试）、`FluxPlayerProbe`（播放探针）和 `FluxPlayerRecordProbe`（录制探针）。
 
 ## 使用方法
 
@@ -624,6 +183,12 @@ magick convert source/pic.png -define icon:auto-resize="256,128,64,48,32,16" sou
   - `MERGE VIDEOS`：进入多视频合并界面（见下文）
   - 右侧 `WATCH HISTORY` 侧栏：由 Lua 根据 C++ 数据提供器渲染最近观看记录，支持重播、单条删除和清空
 - **带参数启动**：`FluxPlayer <文件路径或URL>` 直接播放，跳过主界面
+
+### 进度条与跳转
+
+播放点播视频时，已播放部分表示当前播放位置，灰色部分表示播放器已确认的缓存。按住进度条拖动可预览目标时间，松开后执行跳转。预览位置与播放位置分开显示，方便比较跳转前后的位置。
+
+直播源如果没有可回看的时间范围，就不能像本地文件一样任意跳转。
 
 ### 本地文件与纯音频
 
@@ -801,6 +366,434 @@ https://www.youtube.com/watch?v=...
 | 外挂字幕文件 | ❌ 未支持 | 不加载外部 .srt / .ass 文件 |
 | 多字幕轨切换 | ❌ 未支持 | 当前仅解码第一条字幕流 |
 
+## 框架概览
+
+Lua 皮肤负责界面布局，C++ 负责交互、播放控制和媒体处理。以打开视频为例，界面将操作交给 `Player`，播放核心协调解封装、解码和音画同步，最终将视频送到窗口、音频送到播放设备。
+
+## 技术栈
+| 组件 | 技术 |
+|------|------|
+| 语言 | C++17 / Lua 5.4.8（仓库内置静态链接，无系统依赖） |
+| 视频解码 | FFmpeg（macOS 和 Windows 均使用各自平台的预编译库），支持硬件加速 |
+| 图形渲染 | OpenGL 3.3+ |
+| 窗口管理 | GLFW 3.3.8 |
+| UI | Lua Surface + FluxUI DrawCommand + Dear ImGui 后端 |
+| 数学库 | GLM |
+| 构建系统 | xmake / CMake |
+
+## 跨平台支持
+
+| 平台 | 窗口系统 | 音频后端 | 状态 |
+|------|---------|---------|------|
+| macOS | Cocoa (GLFW) | AudioToolbox | ✅ 已支持，VideoToolbox + IOSurface/CGL 零 CPU 拷贝 |
+| Windows | Win32 (GLFW) | WinMM | ✅ 已支持，D3D11VA + WGL/OpenGL 零 CPU 拷贝 |
+| Linux | X11 (GLFW) | ALSA | ✅ 已支持 |
+
+## 项目结构
+
+```
+FluxPlayer/
+├── src/                  # 源代码
+│   ├── main.cpp
+│   ├── audio/            # 音频输出 (AudioOutput)
+│   ├── core/             # 播放控制与调度（Player、CommandQueue、SeekCoordinator、VideoScheduler、AVSync）
+│   │                     # 读包、解码与录制（DemuxWorker、DecodeWorker、PacketQueue、FrameQueue、RecordingService）
+│   ├── decoder/          # 解码器 (Demuxer, VideoDecoder, AudioDecoder, Frame)
+│   ├── recorder/         # 录制器 (Recorder)
+│   ├── renderer/         # OpenGL 渲染、硬件帧互操作与画质处理（GLRenderer、HardwareFrameInterop、VideoPipeline）
+│   ├── subtitle/         # 内嵌文本字幕解码与管理（SubtitleDecoder、SubtitleManager）
+│   ├── video/            # 视频后处理 (FrameInterpolator 帧插值)
+│   ├── ui/               # 窗口、播放主循环和交互（Window、PlaybackHost、PlaybackShortcuts、Controller、UiLanguage）
+│   │   ├── FluxUI/       # 后端无关的 Widget 树 / DrawCommand（FluxUI.cpp）与 ImGui 渲染后端（ImGuiBackend.cpp）
+│   │   ├── LuaSkinLoader.cpp   # 读取 <id>.lua 静态 token → SkinSnapshot
+│   │   ├── LuaSkinRuntime.cpp  # Lua 沙箱 VM、Surface 执行、事件分发、数据注入
+│   │   ├── SkinManager.cpp     # 候选发现、热重载、原子快照交换
+│   │   ├── SettingsSchema.cpp  # 设置项注册表：键名 → 类型 + 读 + 写（驱动设置面板）
+│   │   └── SkinRenderer.cpp    # 非 Lua 页面仍使用的通用 ImGui helper
+│   └── utils/            # 网页捕获与媒体处理（BrowserCapture、H264NalTransformer、Downloader、VideoMerger）及通用工具
+├── include/FluxPlayer/   # 模块头文件，含播放会话 PlaybackSession 和工作线程接口 WorkerPorts
+├── source/UI/skins/      # Lua 皮肤包；每个目录以 <id>.lua 作为入口，SVG/PNG 为预览或皮肤资源
+├── assets/shaders/       # GLSL 着色器
+├── docs/                 # 架构纵览（ANALYSIS.md）与专题技术文档
+├── tests/
+│   ├── core/             # 核心单元测试
+│   ├── integration/      # 播放与录制回归探针
+│   └── media/            # 本地测试素材生成脚本
+├── third_party/          # FFmpeg (Win/Mac)、GLFW、GLAD、ImGui、Lua、cctv_h5e 等
+├── scripts/              # 构建辅助脚本
+├── CMakeLists.txt
+└── xmake.lua
+```
+
+## 总体架构图
+
+### 图一：播放控制与命令队列
+
+暂停、恢复、跳转等操作通过 `Player` 提交到 `CommandQueue`。主线程中的 `PlaybackHost` 每轮调用 `Player::tick()`，在渲染前由 `pumpCommands()` 取出并串行执行待处理命令。
+
+```mermaid
+flowchart TB
+    UI["Controller · 界面操作"] --> API["Player 播放控制接口"]
+    Keys["PlaybackShortcuts · 快捷键"] --> API
+    API -->|post| Queue[(CommandQueue)]
+
+    subgraph Main["主线程 · 播放循环"]
+        Host["PlaybackHost"] --> Tick["Player::tick()"]
+        Tick --> Pump["pumpCommands()"]
+        Pump --> State["StateManager<br/>播放状态"]
+        Pump --> Clock["ClockController<br/>时钟与倍速"]
+        Pump --> Seek["SeekCoordinator<br/>跳转协调"]
+        Pump --> Record["RecordingService<br/>录制控制"]
+    end
+    Queue -->|drain| Pump
+    Seek -.->|请求定位| Demux["DemuxWorker"]
+```
+
+### 图二：媒体输入、解码与输出
+
+`DemuxWorker` 将压缩包分发到独立的音视频队列，两个 `DecodeWorker` 分别解码。主线程调度并渲染视频帧，平台音频回调消费音频帧。实线表示媒体数据流，虚线表示时钟与同步信息。
+
+```mermaid
+flowchart TB
+    Source["本地文件 / 网络流"] --> Input
+    Browser["BrowserCapture · 网页捕获"] -->|媒体地址与请求信息| Input
+
+    subgraph Demux["解复用线程 · DemuxWorker"]
+        Input["Demuxer · FFmpeg 解复用"] --> Split["音视频分发"]
+    end
+    Split -->|视频包| VQ[(PacketQueue)]
+    Split -->|音频包| AQ[(PacketQueue)]
+    Split -->|录制时复制压缩包| Recorder["RecordingService → Recorder"]
+
+    subgraph Video["视频解码线程 · DecodeWorker"]
+        VD["VideoDecoder<br/>VideoToolbox / D3D11VA / 软解"]
+    end
+    subgraph Audio["音频解码线程 · DecodeWorker"]
+        AD["AudioDecoder<br/>解码与重采样"]
+    end
+    VQ --> VD --> VF[(视频 FrameQueue)]
+    AQ --> AD --> AF[(音频 FrameQueue)]
+
+    subgraph Main["主线程 · 视频输出"]
+        Schedule["VideoScheduler · 帧调度"] --> Render["PlaybackHost → GLRenderer"]
+    end
+    VF --> Schedule
+    Render --> Display["显示器"]
+    AF --> Output["AudioOutput · 平台音频回调"] --> Speaker["扬声器"]
+    Output -.->|音频时钟| Sync["AVSync · 音视频同步"]
+    Sync -.->|同步参考| Schedule
+```
+
+跳转时，`PacketQueue` 用 `serial` 区分跳转前后的数据。解码线程检测到序号变化后刷新解码器，避免旧位置的帧进入新的播放序列。
+
+模块职责、线程模型和播放时序见[架构纵览](docs/ANALYSIS.md)；命令队列的设计背景见[控制线程重构方案](docs/v0.6.0命令队列与控制线程架构重构方案.md)。
+
+### 播放控制与媒体处理
+
+播放控制和媒体数据走两条路径。以拖动进度条为例：
+
+1. **接收操作**：`Controller` 或快捷键模块把跳转请求交给 `Player`，通过 `CommandQueue` 排队。
+2. **更新状态**：主线程在 `Player::tick()` 中处理命令，协调播放状态、时钟和跳转目标。
+3. **读取并解码**：`DemuxWorker` 读取媒体包并分发到各轨道队列，`DecodeWorker` 将压缩包解码为音视频帧。
+4. **恢复输出**：`SeekCoordinator` 协调定位完成条件，视频调度和音频输出依据播放时钟恢复播放。
+
+## Lua 皮肤系统
+
+仓库提供两套可参考的皮肤：[cyberpunk-neon](source/UI/skins/cyberpunk-neon/) 和 [minimal-lua](source/UI/skins/minimal-lua/)。开发新皮肤时，可先从 `minimal-lua` 查看控件如何读取状态和响应输入。
+
+FluxPlayer 采用「Lua 描述皮肤，C++ 提供引擎」的分层设计：Lua 文件负责各 Surface 的结构、布局、颜色、响应式计算和绘制命令；C++ 负责 Lua 沙箱、Widget 树解析、布局、输入命中、业务 action、数据提供以及 ImGui/OpenGL 绘制后端。
+
+已接入的 Surface：`home`、`player`、`merge`、`subtitle`、`settings`、`toast`；`opening` / `hud` / `popup` 目前只提供 token。Opening 过渡页与 INFO / STATS 面板保留 C++ 原生绘制，消费皮肤 token。
+
+C++ 不再有任何 UI 兜底绘制：皮肤没实现某个 Surface，对应界面就不出现，而不是回退到一套与皮肤无关的界面。这条取舍是有意的——UI 的唯一来源是皮肤，回退界面会让「改皮肤」和「改功能」两件事纠缠在一起。唯一的例外是 `toast`：皮肤未实现时回退 C++ ImGui 版本，两者共用同一份动画状态，不会双份渲染。
+
+这样调整任一界面的皮肤通常只需修改一个 Lua 文件，不需要重复实现页面 C++ 代码。
+
+### 皮肤入口与资源
+
+皮肤位于 `source/UI/skins/<id>/`。每个目录使用与目录同名的 `<id>.lua` 作为可选择皮肤入口，例如：
+
+```text
+source/UI/skins/
+├── cyberpunk-neon/
+│   ├── cyberpunk-neon.lua   # 完整皮肤实现
+│   ├── logo.png              # 由 Lua 通过 ui.getAssetPath() 安全解析
+│   └── *.svg                 # 预览或设计参考，不是运行时 UI 入口
+└── minimal-lua/
+    └── minimal-lua.lua
+```
+
+皮肤发现只认 `<id>.lua`，且目录名、Lua 文件名和脚本返回的 `id` 三者必须一致。新皮肤必须提供 `<id>.lua`。皮肤资源应放在自己的皮肤目录中，Lua 不应依赖进程当前工作目录拼接相对路径。
+
+### 渲染链（Home / Player / Merge / Settings / Subtitle / Toast）
+
+```text
+页面宿主（HomeScreen / Controller / MergeScreen，窗口循环与业务桥接）
+  → SkinManager（选择、快照、热重载）
+  → LuaSkinRuntime（沙箱执行 Lua）
+  → FluxUI（Widget 树与 DrawCommand）
+  → ImGuiBackend（ImGui DrawList / OpenGL）
+```
+
+内置皮肤提供 `home`、`player`、`merge`、`subtitle`、`settings`、`toast` 六个可执行 Surface：
+
+- `HomeScreen` 处理文件拖放、文件选择、播放/设置/合并 action，以及硬件信息和观看历史数据。
+- `Controller` 把播放状态、进度、音量、倍速、录制和下载状态提供给 Lua，并处理播放/暂停、停止、Seek、音量、静音、倍速、音视频录制、下载/暂停/取消、信息面板和设置 action。进度滑块传入 0～1 的归一化进度，Seek 按 100ms 合并派发并保留最后一次拖动值；直接 `seek` action 仍以秒为单位。原生与 Lua 下载入口复用同一实现。`ui.getData("player")` 的 `maxSpeed` 每帧读取硬件能力与当前视频分辨率对应的上限（测速完成后采用实测结果）；Lua 倍速菜单仅显示不超过该上限的档位，展开面板高度随选项数量变化。`setSpeed` / `cycleSpeed` action 同样校验最新上限，不能绕过限制。首页和直接打开文件的播放器入口均会触发同一后台能力检测（不会重复启动）；测速期间使用已有硬件估算，完成后自动采用实测结果，无需重启或重新展开菜单。SVG 的倍速展开态为动态模板，省略号代表按实际能力生成的档位，不规定 4x 或 16x 上限。
+- `Controller` 同时承载 `settings` Surface：皮肤负责遮罩、分页与控件摆放，C++ 通过 `SettingsSchema` 提供行数据并完成类型校验与落盘。设置面板打开时，底层 Lua 播放 UI 保持可见但停止接收输入。
+- `Controller` 还承载 `subtitle` 与 `toast` Surface：字幕叠加由皮肤绘制；`toast` 未实现时回退 C++ ImGui 版本，两者共用 `ToastManager` 的动画状态。
+- `MergeScreen` 把阶段、合并进度、片段列表、输出选项和预览纹理提供给 Lua；默认皮肤使用双栏片段列表/IN-OUT 编辑器，支持每页 3 个片段、页内拖拽排序、预览、重置、复制片段以及输出分辨率/GOP 设置。C++ 负责片段校验、预览解码和实际合并，添加/编辑/开始 action 按当前阶段校验。
+- 皮肤未实现某个 Surface 时该界面不出现（唯一例外是 `toast` 回退 C++ 版本），不退回与皮肤无关的一套界面。
+
+#### Player 底栏与设计稿尺寸
+
+`mockup_player.svg` 使用 **1440×900** 参考坐标，默认皮肤按 `min(1, 窗口逻辑宽度/1440, 窗口逻辑高度/900)` 等比缩小，**大窗口不再放大底栏、按钮和时间字号**。左侧下载/硬件状态组贴左、播放组居中、右侧工具组贴右，进度条伸展至右侧时间列；背景和顶部光带铺满宽度，原生 Surface 不额外裁掉两侧边缘。这里的尺寸为逻辑像素，不是 Retina framebuffer 像素。
+
+| 部位 | 参考尺寸/位置 |
+| --- | --- |
+| 底栏 | y=812，高 88，贴底 |
+| 进度条 | x=8、y=819，1224×16 |
+| 时间 | 参考 x=1240..1432，宽 192，12px 等宽 mono 字体，基线 y=831；实际距右 8，格式 HH:MM:SS / HH:MM:SS |
+| 按钮行 | y=855，高 38，距底部 7 |
+| 字幕 | 使用与底栏一致的缩放，保持上方间距 |
+
+INFO / STATS 面板使用独立 `mono` 等宽字体角色、12px 基准字号及 SVG 显式基线；优先加载 Consolas，未安装时回退系统等宽字体并记录路径，不再沿用默认正文字体。
+
+SVG 的时间文字位于画布内，实际字体来自运行时字体资源。布局定义保留在 Lua 中，不向 C++ 添加 Player 专用视觉布局。
+
+C++ 不再决定这些 Surface 的主布局与视觉样式；具体如何展示数据由 Lua 决定。
+
+### Lua API 概览
+
+皮肤脚本可使用以下 21 个组件构造器（全部位于 `ui` 表）：
+
+| 类别 | 构造器 |
+| --- | --- |
+| 布局 | `ui.container`、`ui.spacer`、`ui.scroll` |
+| 内容 | `ui.text`、`ui.button`、`ui.input`、`ui.slider`、`ui.checkbox` |
+| 表单 | `ui.combo`、`ui.numberInput`、`ui.selectableList` |
+| 装饰 | `ui.rect`、`ui.line`、`ui.panel`、`ui.circleDashed`、`ui.gearIcon`、`ui.image` |
+| 渐变 | `ui.gradientLine`、`ui.gradientPanel`、`ui.rectGradient`、`ui.radialGradient` |
+
+容器支持 `layout = "vbox" | "hbox" | "absolute"`。绝对定位需要两件事配合：容器设 `layout = "absolute"`，子元素设 `absolute = true` 并用 `x` / `y` 指定相对容器的偏移。VBox / HBox 会按 `measure()` 结果分配主轴空间，把剩余空间均分给没有显式尺寸的弹性子元素。
+
+运行时服务包括：
+
+- `ui.getWindowSize()`：获取当前窗口逻辑尺寸
+- `ui.getTime()`：获取皮肤启动以来的秒数，用于动画
+- `ui.getAssetPath(relativePath)`：解析皮肤目录内的资源，越界或文件不存在时返回 `nil`
+- `ui.getSkin()`：读取当前皮肤的有限颜色（`accentPrimary`、`accentSecondary`、`textPrimary`、`textMuted`）和字号（`typography.titlePx`、`typography.bodyPx`）
+- `ui.getData(name)`：读取 C++ 数据提供器返回的行数据，见下表
+- `ui.tr(source)`：在渲染时翻译内置英文文案；没有译文时返回原文。控件 ID、设置值及媒体数据不要作为翻译键。
+- `ui.getInput()`：读取本帧输入快照，返回 `{ x, y, down, clicked }`
+- `state.get(key)` / `state.set(key, value)`：保存 Lua 皮肤状态
+- `events.emit(action, payload)`：向 C++ 发送白名单业务 action
+- `app.version`：编译期写入的版本号字符串
+
+数据提供器（`ui.getData(name)`）：
+
+| Provider | 归属 | 内容 |
+| --- | --- | --- |
+| `player` | Controller | 播放状态、进度、音量、倍速、录制与下载状态 |
+| `subtitle` | Controller | 当前字幕文本与控件可见性 |
+| `qualities` | Controller | 可用画质列表 |
+| `mediaInfo` | Controller | 文件名、平台、上传者、播放量、分辨率、编解码、GOP 等 |
+| `statistics` | Controller | FPS、丢帧、码率、队列深度、硬件后端与零拷贝状态 |
+| `toasts` | Controller | 通知浮层条目（Lua 未实现 `toast` Surface 时回退 C++ 版本） |
+| `settings` | Controller | 设置项注册表快照（见「设置项注册表」） |
+| `skins` | Controller | 当前皮肤状态 + 可选皮肤列表 |
+| `hardware` | HomeScreen | 硬件解码能力与设备信息 |
+| `history` | HomeScreen | 观看历史记录 |
+| `error` | HomeScreen | 主页错误提示（仅在有错误时返回） |
+| `merge` | MergeScreen | 合并阶段、进度、输出选项与预览状态 |
+| `mergeClips` | MergeScreen | 片段列表及其 IN/OUT、有效性与预览信息 |
+
+
+**action 白名单**（未知 action 记日志并忽略）：
+
+| Surface | action |
+| --- | --- |
+| Home | `openLocalFile`、`openSettings`、`openMerge`、`playUrl`、`replayHistory`、`clearHistory`、`removeHistory` |
+| Player | `togglePlayback`、`stop`、`seek`、`setVolume`、`toggleMute`、`download`、`toggleDownloadPause`、`cancelDownload`、`toggleVideoRecording`、`toggleAudioRecording`、`toggleMediaInfo`、`toggleStats`、`setQuality`、`setSpeed`、`cycleSpeed`、`openSettings`、`widgetChanged` |
+| Settings | `configChanged`、`browsePath`、`closeSettings`、`skinReload`、`skinRestoreDefault`、`openSkinsFolder` |
+| Merge | `widgetChanged`、`mergeOption`、`mergeReset`、`mergeDuplicate`、`mergeMove`、`mergeAddFiles`、`mergeBack`、`mergeStart`、`mergeCancel`、`mergeClear`、`mergeSelect`、`mergeRemove`、`mergeAgain` |
+
+Merge 的编辑类 action 仅在 `Editing` 阶段生效，`mergeStart` 等按当前阶段校验。
+
+`browsePath` 由 Schema 的 `pathKind` 驱动（见「设置项注册表」）：C++ 按该项是文件还是目录弹对应选择器，皮肤只发 `{ key }`。`browseFolder` 是仅弹目录选择器的旧动作，保留以兼容尚未迁移的皮肤。
+
+`gradientPanel` 支持 `cutLeft`、`cutRight`、`cutY` 表达非对称切角，也支持 `fill = false` 绘制仅描边的完整轮廓；不传这些新参数时仍兼容原有统一 `cut` 调用。按钮支持 `backgroundOpacity`、`hoverBackgroundOpacity` 和 `hoverTextColor`，可由皮肤独立控制悬停状态。`ui.text` 的 `baseline` 指定相对文本框顶部的逻辑像素偏移，省略时保持垂直居中。
+
+`color` / `theme` 既接受语义角色名（`accentPrimary`、`textMuted`、`bgPanel`、`lineSubtle`、`danger` 等），也接受 `#RRGGBB` / `#RRGGBBAA` 字面量；角色名未匹配时回退默认背景色。
+
+### 安全与热重载
+
+Lua 脚本运行在受限沙箱中，实际限制为：单脚本 256 KB、VM 内存 16 MB、Widget 深度 32 层、单容器 1000 个子节点、单次执行 10 万条 VM 指令；单资源 4 MB、整个皮肤目录 16 MB。沙箱只加载 `base`、`table`、`string`、`math`、`utf8`、`coroutine` 六个标准库，`io`、`os`、`debug`、`package`、`require`、`dofile`、`loadfile`、`load`、`ffi`、`collectgarbage` 全部置空，文件、网络、进程等宿主能力不直接暴露给皮肤。
+
+皮肤文件修改后由 `SkinManager` 以纳秒级 mtime + 防抖（默认 160ms，可由 `motion.reloadDebounceMs` 覆盖）热重载：新脚本在独立 VM 中解析校验，成功才原子替换快照与执行 VM，脚本失败时保留上一份有效 Lua VM，避免临时编辑错误导致当前 UI 立即失效。
+
+> 完整 API、字段含义与接口限制见 [`docs/v0.8.5 Lua皮肤系统技术方案.md`](docs/v0.8.5%20Lua皮肤系统技术方案.md)；皮肤目录规范见 [`source/UI/README.md`](source/UI/README.md)。
+
+### 设置项注册表
+
+设置面板的内容不由皮肤硬编码，而来自 C++ 的 `SettingsSchema` 注册表——每项设置登记为「键名 → 类型 + 读 + 写 + 元信息」一行：
+
+```cpp
+{"tcpLogPort", "TCP Log Port", SettingType::Integer, "logging", "LOGGING",
+ 9999, 1, 65535, true, tcpLogPort_read, tcpLogPort_write, "Requires restart.",
+ nullptr, 0, 0.62, PathKind::File, "*.log", "Select Log File"},
+```
+
+皮肤用 `ui.getData("settings")` 拿到这张表的快照（`key` / `label` / `type` / `group` / `section` / `value` / `min` / `max` / `restart` / `hint` / `options` / `ratio` / `pathKind`），据此渲染控件；用户改动后统一发 `configChanged { key, value }`，由注册表的 `write` 完成解析、校验与落盘。**新增设置项只改这张表，绘制代码不动。**
+
+几个约定：
+
+- **类型校验在 C++**：`value` 一律是字符串，越界或非法值会被 `write` 拒绝并记日志，皮肤不需要自己保证合法性（但仍应在本地夹一次以避免闪烁）。
+- **`ratio`** 是控件宽度占内容区宽度的比例，让字段随面板缩放而非写死像素；为 `0` 时按 `0.75` 处理。
+- **`pathKind`**（`none` / `file` / `dir`）由 C++ 下发，皮肤据此决定是否在输入框右侧画 Browse 按钮，并发送 `browsePath { key }`。C++ 按 `pathKind` 弹对应的系统选择器（目录用 `tinyfd_selectFolderDialog`，文件用 `tinyfd_openFileDialog` 并套用 `fileFilter`）。这样皮肤不需要硬编码「哪些 key 是路径、是文件还是目录」。
+
+数字输入框（`type = "int"`）采用**失焦或回车提交**，而非每次按键提交。这一点是有意为之：即时提交会在用户输入 `9999` 的过程中依次把 `9`、`99`、`999` 写进配置并落盘，一旦中途中断就会永久留下一个残值。
+
+## 环境依赖
+
+- C++17 编译器（GCC 8+ / Clang 10+ / MSVC 2019+）
+- OpenGL 3.3+
+- FFmpeg 已在 macOS 和 Windows 上自包含，无需系统安装
+- Lua 5.4.8 已内置于 `third_party/lua/`，作为皮肤脚本沙箱运行时静态链接，无需系统安装 Lua
+
+macOS 和 Windows 使用相同版本的 FFmpeg 源码，分别编译为各自平台的动态库。请勿混用头文件、导入库或动态库。重新构建依赖请参考 [FFmpeg 构建与维护](scripts/ffmpeg/README.md)。
+
+### macOS
+
+FFmpeg 7 已集成在 `third_party/ffmpeg/macos-arm64/` 中，无需额外安装。源码与 Windows 固定到同一提交 `5a1f107b4c78318f318897900acad1b6c6aa3f9d`，各平台仍分别编译 dylib/DLL。
+
+### Windows
+
+项目 Windows FFmpeg 已集成在 `third_party/ffmpeg/windows-x64/` 中，版本标识为 `n7.1.3-43-g5a1f107b4c-20261205`（头文件与 DLL 一致），无需额外安装。两平台资源归于同一个 FFmpeg 目录，但各自保留 include/lib/bin，不能交叉覆盖。
+
+使用 xmake 构建时，需要 MinGW-w64 编译器，运行 `setup_env.ps1` 初始化构建环境：
+
+```powershell
+# 初始化 MinGW + xmake 环境
+.\setup_env.ps1
+```
+
+初始化脚本会把 xmake 构建根目录配置为 `build/windows`；主程序和运行时依赖仍按
+`xmake.lua` 的约定输出到共享的 `build/bin`。
+
+如果检测 xmake 时出现 `not found main script: .../.xmake0/.../core/_xmake_main.lua`，
+说明 `xmake.exe` 已找到，但单文件 bundle 的临时运行脚本缓存不完整，并非 PATH 问题。
+关闭其他 xmake 进程后，将报错所指的版本缓存目录重命名，再运行初始化脚本让 bundle
+重新解出缓存。例如报错版本为 `2.9.9+dev.a6af349ad` 时：
+
+```powershell
+Rename-Item -LiteralPath "$env:TEMP\.xmake0\2.9.9+dev.a6af349ad" -NewName "2.9.9+dev.a6af349ad.backup-$(Get-Date -Format yyyyMMddHHmmss)"
+.\setup_env.ps1
+```
+
+若经常复发，检查临时目录清理和安全软件记录，优先使用完整安装版 xmake 2.9.x，
+让运行脚本随安装目录保存。初始化脚本会保留真实启动错误，不再统一报告为“找不到 xmake”。
+
+### Linux
+
+```bash
+# Ubuntu / Debian
+sudo apt install libavformat-dev libavcodec-dev libavfilter-dev libavutil-dev libswscale-dev libswresample-dev libasound2-dev
+
+# Fedora
+sudo dnf install ffmpeg-devel alsa-lib-devel
+```
+
+## 打包环境搭建
+
+### macOS
+
+所有工具均为系统自带，无需额外安装：
+
+| 工具 | 用途 |
+|------|------|
+| `cmake` | 构建系统（Xcode Command Line Tools 自带） |
+| `sips` | PNG 缩放生成各尺寸图标 |
+| `iconutil` | `.iconset` 目录转 `.icns` |
+| `hdiutil` | 打包 `.dmg` 磁盘镜像 |
+
+如未安装 Xcode Command Line Tools：
+
+```bash
+xcode-select --install
+```
+
+### Windows
+
+| 工具 | 下载地址 | 说明 |
+|------|---------|------|
+| CMake 3.16+ | https://cmake.org/download | 构建系统 |
+| MinGW-w64 | https://www.mingw-w64.org | C++ 编译器（或用 MSVC） |
+| Inno Setup 6 | https://jrsoftware.org/isdl.php | 安装包制作，必须 |
+| ImageMagick | https://imagemagick.org/script/download.php#windows | PNG→ICO 转换，可选 |
+
+> ImageMagick 安装时勾选 **"Add application directory to your system path"**，否则脚本找不到 `magick` 命令。
+>
+> 如果不安装 ImageMagick，可用在线工具 [convertio.co](https://convertio.co/png-ico/) 将 `source\pic.png` 转为 `source\pic.ico`，脚本检测到 ico 存在后会跳过转换。
+
+首次运行需开启脚本执行权限：
+
+```powershell
+Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Scope CurrentUser
+```
+
+### 图标制作
+
+打包脚本优先使用已有的图标文件（macOS: `source/pic.icns`，Windows: `source/pic.ico`），不存在时从 `source/pic.png` 自动转换。
+
+也可以手动制作：
+
+```bash
+# ICO → PNG（macOS 系统自带 sips）
+sips -s format png source/pic.ico --out source/pic.png
+
+# PNG → ICNS（macOS 系统自带 sips + iconutil）
+mkdir AppIcon.iconset
+for size in 16 32 64 128 256 512; do
+    sips -z $size $size source/pic.png --out AppIcon.iconset/icon_${size}x${size}.png
+    sips -z $((size*2)) $((size*2)) source/pic.png --out AppIcon.iconset/icon_${size}x${size}@2x.png
+done
+iconutil -c icns AppIcon.iconset -o source/pic.icns
+rm -rf AppIcon.iconset
+
+# PNG → ICO（需要 ImageMagick，或用在线工具 convertio.co【https://webfem.com/tools/ico/】）
+magick convert source/pic.png -define icon:auto-resize="256,128,64,48,32,16" source/pic.ico
+```
+
+> 源图建议使用 512x512 或 1024x1024 的正方形 PNG，非正方形会导致图标拉伸变形。
+
+## 打包安装包
+
+### macOS（生成 .dmg）
+
+```bash
+./scripts/package_macos.sh
+# 输出：dist/FluxPlayer-<版本号>.dmg
+```
+
+脚本流程：cmake Release 构建 → 生成 `.app` bundle（含 FFmpeg dylib、shaders、fonts）→ 图标处理（优先用 `source/pic.icns`，否则从 `source/pic.png` 转换）→ 打包为 `.dmg`。
+
+### Windows（生成安装程序 .exe）
+
+```powershell
+.\scripts\package_windows.ps1
+# 输出：dist\FluxPlayer-<版本号>-Setup.exe
+```
+
+脚本流程：图标处理（优先用 `source\pic.ico`，否则用 ImageMagick 从 `source\pic.png` 转换）→ cmake Release 构建 → Inno Setup 打包（含桌面快捷方式选项）。
+
+卸载时会关闭播放器及其子进程，并删除安装目录中运行时生成的 `imgui.ini` 和
+`FluxPlayer.exe.WebView2` 网页登录数据目录。配置、日志和录制文件仍由卸载提示决定是否删除。
+
+如需指定 Inno Setup 路径：
+
+```powershell
+.\scripts\package_windows.ps1 -InnoSetup "D:\InnoSetup6\ISCC.exe"
+```
 
 ## 配置文件
 
@@ -1097,11 +1090,6 @@ ffmpeg -re -stream_loop -1 -i test.mp4 -c copy -f flv rtmp://localhost:1935/stre
 - 网络断流指数退避重试（100ms → 3000ms，最多 30 次）
 - 实时流视频队列 3 帧 + 预缓冲 2 帧低延迟起播，音频队列 8 帧；点播流队列加深应对抖动；背压机制防止欠载
 
-### FFmpeg 版本兼容
-
-- 通过 `LIBAVCODEC_VERSION_MAJOR` 宏自动适配 FFmpeg 4.x（channels）和 5.x+（ch_layout）API 差异
-- `swr_alloc_set_opts` / `swr_alloc_set_opts2` 自动选择
-
 ## 离线视频超分
 
 首页“VIDEO SUPER RESOLUTION”进入独立工具页，两个内置 Lua 皮肤均支持。
@@ -1148,3 +1136,10 @@ RTX 5060 Ti / 1080p→2x 单会话交替对照：原路径平均约 3.13 秒/帧
 YouTube 播放数据会与当前视频成功返回的 GET 媒体请求关联，复用网页原播放器处理后的签名、n 参数和 URL 内 PO Token。仅观察到成功请求并完成音视频配对的档位才交给原生播放；未观察到的档位、cipher-only、DRM、分片请求和需要 POST 请求体的流不作为完整媒体直链。签名参数原样保留，仅移除未被签名覆盖的 range 参数。浏览器来源的地址刷新在禁止后台媒体播放的隐藏页面中尝试重捕获，无法得到数据时提示重新打开网页；yt-dlp 来源则通过 yt-dlp 重新提取当前档位。结束或超时后销毁刷新页面。
 
 此实现依赖网页原播放器完成挑战，未内置独立的签名算法或 PO Token 生成器。已通过本地模拟验证，真实网站播放、Token 跨客户端复用及 Windows 行为仍需实测，不能保证所有 YouTube 视频可播放。
+
+## 开发文档
+
+- **播放核心**：[架构分析](docs/ANALYSIS.md) · [硬件加速解码](docs/硬件加速解码技术文档.md) · [播放速度](docs/播放速度技术方案.md)
+- **界面与交互**：[Lua 皮肤系统](docs/v0.8.5%20Lua皮肤系统技术方案.md) · [字幕](docs/字幕功能技术方案.md) · [观看历史](docs/v0.7.0观看历史技术方案.md)
+- **媒体功能**：[网页视频播放](docs/网页视频播放技术方案.md) · [纯音频播放](docs/纯音频播放技术方案.md) · [视频合并](docs/视频合并技术方案.md) · [截图](docs/截图技术方案.md)
+- **构建与验证**：[FFmpeg 构建与维护](scripts/ffmpeg/README.md) · [集成测试](tests/integration/README.md)

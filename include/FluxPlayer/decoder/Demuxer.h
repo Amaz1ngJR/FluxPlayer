@@ -197,6 +197,8 @@ public:
      * @return AVFormatContext 指针
      */
     AVFormatContext* getFormatContext() { return m_formatCtx; }
+    bool fullyCached() const; ///< 仅 I/O 线程访问，按实际驻留的文件字节判断。
+    std::shared_ptr<const class Mp4CacheData> cachedInput() const;
 
 private:
     // opaque 指向不可移动的 Demuxer；回调不分配、不记录日志、不获取业务锁。
@@ -207,6 +209,8 @@ private:
     void* pipeHandle_ = nullptr; ///< Windows HANDLE，仅 I/O 所属线程创建/关闭。
     int pipeFd_ = -1; ///< POSIX 读端所有权由 DashMerger 转入。
     AVIOContext* pipeIo_ = nullptr; ///< 自定义可取消 AVIO，close_input 后由所有者回收。
+    AVIOContext* httpSource_ = nullptr;
+    std::unique_ptr<class Mp4RangeCache> rangeCache_;
     bool beginIo(int timeoutSeconds);
     int finishIo(int result);
     std::atomic<const std::atomic<bool>*> externalStop_;

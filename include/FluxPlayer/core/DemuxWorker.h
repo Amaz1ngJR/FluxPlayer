@@ -49,6 +49,7 @@ public:
     void join();
 
     bool isJoinable() const { return thread_ && thread_->joinable(); }
+    std::shared_ptr<const class Mp4CacheData> cachedInput() const { return std::atomic_load(&cachedInput_); }
 
     /**
      * Seek 协议（由 SeekCommand::execute() 调用）
@@ -113,6 +114,12 @@ private:
     uint64_t requestId_ = 0; ///< 与 seekGeneration_ 在 seekMutex_ 内成对发布、核对。
     std::mutex seekMutex_;
     std::atomic<bool> paused_{false};
+    std::shared_ptr<const Mp4CacheData> cachedInput_; ///< 仅用 atomic_load/store 跨线程发布。
+    bool cachePublished_ = false; ///< 仅解复用线程访问，避免每包操作共享指针。
+    void resetCachedInput() {
+        cachePublished_ = false;
+        std::atomic_store(&cachedInput_, std::shared_ptr<const Mp4CacheData>{});
+    }
     bool skippedLive_ = false, waitForEdge_ = false; // protected by seekMutex_
 
     // ===== 依赖 =====

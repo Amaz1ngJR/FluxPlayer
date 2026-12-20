@@ -5,7 +5,7 @@
 add_rules("mode.debug", "mode.release")
 
 -- ===== 版本号（需与 CMakeLists.txt 的 project VERSION 保持同步） =====
-local version = "0.10.4"
+local version = "0.10.5"
 
 -- 项目基本信息
 set_project("FluxPlayer")
@@ -201,8 +201,17 @@ rule("flux.ort.asset")
     set_extensions(".dylib")
     on_build_file(function (target, sourcefile) end)
 
-target("FluxPlayer")
+local function player_target(name, entry, probe_define)
+target(name)
     set_kind("binary")  -- 编译为可执行文件
+    if entry then
+        set_default(false)
+        add_defines(probe_define)
+        add_includedirs("tests/integration")
+        -- 共用主目标的资源部署，避免多个 after_build 同时重建同一目录。
+        add_deps("FluxPlayer", {inherit = false})
+        add_files(entry, {unity_ignored = true})
+    end
     add_cxxflags("/utf-8", {tools = {"cl", "clang_cl"}})
 
     -- CMake 和 xmake 共用最终运行目录。后执行的构建可以覆盖 FluxPlayer.exe，
@@ -214,10 +223,16 @@ target("FluxPlayer")
     -- src/**/*.cpp 匹配所有子目录下的 .cpp 文件
     add_files("src/*.cpp")
     add_files("src/**/*.cpp")
+    if entry then
+        add_files("src/main.cpp", {defines = "main=fluxplayer_app_main", unity_ignored = true})
+    end
 
     -- 皮肤资源登记为规则输入：内容变化触发重建，从而带动 after_build 复制。
     add_files("source/UI/skins/**/*.lua", {rule = "flux.skin.asset"})
     add_files("source/UI/skins/**/*.svg", {rule = "flux.skin.asset"})
+    if not entry then
+        add_files("assets/shaders/**", "assets/fonts/**", "third_party/cctv_h5e/**", {rule = "flux.skin.asset"})
+    end
     if is_plat("macosx") then
         add_files("source/onnxruntime/**/*.dylib", {rule = "flux.ort.asset"})
         -- Match Windows: library-only changes must also redeploy the runtime.
@@ -256,6 +271,9 @@ target("FluxPlayer")
     -- 减少重复解析头文件的开销，batchsize=8 表示每组合并 8 个文件
     -- OpenGL 相关文件排除在外，因为 glad 和系统 GL 头不能在同一编译单元中重复包含
     add_rules("c++.unity_build", {batchsize = 8})
+    add_files("src/core/DecodeWorker.cpp", {unity_ignored = true})
+    add_files("src/ui/Controller.cpp", {unity_ignored = true})
+    add_files("src/ui/PlaybackHost.cpp", {unity_ignored = true})
     add_files("src/renderer/GLRenderer.cpp", {unity_ignored = true})
     -- 硬件帧互操作同时包含 glad 与平台原生图形头（D3D11/CGL/IOSurface），
     -- 必须独立编译，避免 Unity Build 与其他源文件共享宏和系统 GL 声明。
@@ -288,7 +306,7 @@ target("FluxPlayer")
         add_files("src/utils/WebLogin_win.cpp", {unity_ignored = true})
         -- 资源脚本：把 source/pic.ico 嵌入 exe，让资源管理器/任务栏/快捷方式都显示图标
         -- （缺此步快捷方式图标为空白）。windres 默认在 .rc 所在目录搜索 pic.ico。
-        add_files("source/app.rc")
+        if not entry then add_files("source/app.rc") end
     end
 
     -- 项目头文件搜索路径
@@ -325,7 +343,10 @@ target("FluxPlayer")
 
         -- CMake 在 Windows 使用 add_executable(... WIN32)，MinGW 会传入 -mwindows。
         -- xmake 也显式使用 GUI 子系统，避免双击 xmake 产物时额外弹出控制台窗口。
-        add_ldflags("-mwindows", {force = true})
+        if not entry then
+            add_ldflags("-mwindows", {tools = {"gxx", "clangxx"}, force = true})
+            add_ldflags("/SUBSYSTEM:WINDOWS", "/ENTRY:mainCRTStartup", {tools = {"link", "lld_link"}, force = true})
+        end
 
         -- WebView2 SDK 检测：third_party/webview2/include/WebView2.h 存在时启用内置登录
         -- 不需要 .lib：运行时通过 LoadLibraryW 动态加载 WebView2Loader.dll；
@@ -375,6 +396,7 @@ target("FluxPlayer")
     end
 
     -- 构建完成后自动执行的脚本
+    if entry then return end
     after_build(function (target)
         -- 增量复制辅助函数：源文件与目标 hash 相同则跳过
         local extractor_name = is_plat("macosx") and "yt-dlp_macos" or (is_plat("windows") and "yt-dlp.exe" or nil)
@@ -389,10 +411,17 @@ target("FluxPlayer")
             end
         end
 
-        -- 把着色器文件复制到可执行文件旁边（运行时需要读取）
-        os.cp("assets/shaders", path.join(target:targetdir(), "shaders"))
-        -- 把字体文件复制到可执行文件旁边（主界面 TTF 字体运行时加载）
-        os.cp("assets/fonts", path.join(target:targetdir(), "fonts"))
+        -- 与 CMake copy_directory 一致，增量构建不能生成 shaders/shaders 或 fonts/fonts。
+        local function copy_tree(src, dst)
+            for _, file in ipairs(os.files(path.join(src, "**"))) do
+                local dir = path.directory(path.join(target:targetdir(), dst, path.relative(file, src)))
+                os.mkdir(dir)
+                cp_if_changed(file, dir)
+            end
+        end
+        copy_tree("assets/shaders", "shaders")
+        copy_tree("assets/fonts", "fonts")
+        copy_tree("third_party/cctv_h5e", "licenses/cctv_h5e")
         -- source/ 全拷贝（开发期依赖，含字幕测试、封面兜底图）
         -- 先删目标再拷：os.cp 在目标已存在时会把 source 嵌成 source/source，
         -- 且增量拷贝不会清除已删除的旧皮肤，导致加载到过期文件。
@@ -471,20 +500,21 @@ target("FluxPlayer")
         print("使用 'xmake' 编译")
         print("使用 'xmake run' 运行程序")
     end)
+end
+
+player_target("FluxPlayer")
+player_target("FluxPlayerProbe", "tests/integration/ProbeMain.cpp", "FLUX_SEEK_PROBE")
+player_target("FluxPlayerRecordProbe", "tests/integration/RecordProbe.cpp", "FLUX_RECORD_PROBE")
 
 -- ========================
 -- 核心规则回归测试（与 CMake 的 FluxPlayerCoreTests 对应）
 -- ========================
 -- 只链接不依赖窗口/GL/音频设备的核心源文件；不属于默认构建目标，
 -- 需要显式执行 `xmake build FluxPlayerCoreTests && xmake run FluxPlayerCoreTests`。
-target("FluxPlayerCoreTests")
-    set_kind("binary")
+target("FluxPlayerCore")
+    set_kind("static")
     set_default(false)
-    set_languages("c++17")
-    add_files("tests/core/*.cpp")
     add_files("src/audio/AudioTempo.cpp")
-    add_files("src/utils/H264NalTransformer.cpp")
-    add_includedirs("third_party")
     add_files("src/core/SeekCoordinator.cpp")
     add_files("src/core/CommandQueue.cpp")
     add_files("src/ui/PlaybackShortcuts.cpp")
@@ -501,22 +531,25 @@ target("FluxPlayerCoreTests")
     add_files("src/utils/AtomicFile.cpp")
     add_files("src/renderer/DisplayGeometry.cpp")
     add_files("src/renderer/PictureSettings.cpp")
-    add_includedirs("include")
-    add_includedirs(ffmpeg_root .. "/include")
-    add_linkdirs(ffmpeg_root .. "/lib")
-    add_links("avfilter", "avcodec", "avutil", "swscale", "swresample")
+    add_includedirs("include", ffmpeg_root .. "/include", {public = true})
+    add_linkdirs(ffmpeg_root .. "/lib", {public = true})
+    add_links("avfilter", "avcodec", "avutil", "swresample", "swscale", {public = true})
+    if is_plat("windows") then
+        add_syslinks("shell32", "advapi32", {public = true})
+    end
+    add_cxxflags("/utf-8", {tools = {"cl", "clang_cl"}})
+
+target("FluxPlayerCoreTests")
+    set_kind("binary")
+    set_default(false)
+    set_targetdir("build/bin")
+    set_rundir("build/bin")
+    add_deps("FluxPlayerCore")
+    add_deps("FluxPlayer", {inherit = false})
+    add_files("tests/core/*.cpp", "src/utils/H264NalTransformer.cpp")
+    add_includedirs("third_party")
+    add_links("avformat")
     add_cxxflags("/utf-8", {tools = {"cl", "clang_cl"}})
     if is_plat("macosx") then
         add_rpathdirs("@executable_path")
-        -- FFmpeg dylib 由主目标部署到 build/bin；测试产物在 build/<plat>/<arch>/<mode>，
-        -- 因此把依赖路径从 @loader_path 改写为那个绝对目录。xmake 会把每个 flag
-        -- 拆成独立参数，改写参数需用逗号拼接成一个 -Wl 参数。
-        -- 运行库统一用相对可执行文件的布局：链接后把已部署的 dylib 复制到测试产物旁，
-        -- 与主程序 @executable_path 约定保持一致，不做 rpath/install_name 改写。
-        local deployed_dir = path.join(os.projectdir(), "build", "bin")
-        after_link(function (target)
-            for _, dylib in ipairs(os.files(path.join(deployed_dir, "*.dylib"))) do
-                os.cp(dylib, target:targetdir(), {symlink = true})
-            end
-        end)
     end

@@ -63,6 +63,7 @@ public:
     void flush();
     // 仅解码线程在送包前调用，参考帧判定交给 codec。
     void setSkipNonReference(bool skip);
+    bool canSkipDuringSeek(const AVPacket* packet, double target, double interval) const;
 
     // ==================== 视频属性 ====================
 
@@ -97,6 +98,8 @@ public:
 
     /** @brief 获取 FFmpeg 硬件设备上下文的借用指针，所有权仍归 VideoDecoder */
     AVBufferRef* getHWDeviceContext() const { return m_hwDeviceCtx; }
+    const AVCodecParameters* codecParameters() const { return m_savedCodecParams; }
+    AVRational timeBase() const { return m_timeBase; }
 
     /**
      * @brief 在播放线程启动前将已打开的硬件解码器重建为软件解码器

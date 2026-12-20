@@ -270,6 +270,7 @@ bool DemuxWorker::processSeekRequest() {
                 if (!pipeline_.shouldQuit_.load() && seekGeneration_.load(std::memory_order_acquire) == generation) {
                     oldInput = std::move(ports_.demuxer_);
                     ports_.demuxer_ = std::move(candidate);
+                    resetCachedInput();
                     seekOk = true;
                 }
             }
@@ -294,6 +295,7 @@ bool DemuxWorker::processSeekRequest() {
                         if (!pipeline_.shouldQuit_.load() && seekGeneration_.load(std::memory_order_acquire) == generation) {
                             oldInput = std::move(ports_.demuxer_);
                             ports_.demuxer_ = std::move(candidate);
+                            resetCachedInput();
                             sourceSession_ = std::move(refreshed);
                             progress_.publishMediaSession(sourceSession_);
                             seekOk = true;
@@ -462,6 +464,7 @@ bool DemuxWorker::restartDashMerger(double seekTime, uint64_t generation) {
             oldInput = std::move(ports_.demuxer_);
             oldMerger = std::move(ports_.dashMerger_);
             ports_.demuxer_ = std::move(candidateDemuxer);
+            resetCachedInput();
             ports_.dashMerger_ = std::move(candidateMerger);
             pipeline_.clockController_->avSync()->seekTo(seekTime);
             pipeline_.currentAudioFramePTS_.store(seekTime);
@@ -568,6 +571,10 @@ void DemuxWorker::run() {
         if (demuxer_->readPacket(packet, &seekGeneration_, readGeneration,
                                 recordingService_ ? recordingService_->readWakeFlag() : nullptr,
                                 allowSeekReadGrace)) {
+            if (!cachePublished_ && demuxer_->fullyCached()) {
+                std::atomic_store(&cachedInput_, demuxer_->cachedInput());
+                cachePublished_ = true;
+            }
 #ifdef FLUX_RECORD_PROBE
             RecordMetrics::onRead(recordingService_.get(), demuxer_->getFormatContext());
 #endif

@@ -58,6 +58,7 @@ private:
     bool submitAudio(Frame& pcm, int serial, uint64_t requestId, bool align);
     bool submitPreparedFrame(Frame& frame, FrameQueue* queue, PacketQueue* packets, FrameQueue::Tag tag);
     AudioTempo tempo_;
+    double lastPrerollPTS_ = -1.0;
     Frame preparedFrame_; ///< 仅本解码线程访问，格式转换不借用队列槽位。
     FrameQueue::Tag outputTag_; ///< 在 receive 前捕获，flush 后不可给旧输出重新贴标签。
 

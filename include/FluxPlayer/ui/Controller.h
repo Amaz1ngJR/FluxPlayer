@@ -13,6 +13,7 @@
 #include "FluxPlayer/core/PlayerState.h"   // stateText(PlayerState) 按值取参，需完整类型
 
 namespace FluxPlayer {
+class VideoFramePreviewer;
 
 // 前向声明
 class Player;
@@ -253,6 +254,15 @@ private:
     uint64_t appliedSkinGeneration_ = 0;
     std::unique_ptr<FluxUI::ImGuiBackend> luaBackend_;
     double pendingLuaSeekProgress_ = -1.0;
+    void updateSeekPreview();
+    std::unique_ptr<VideoFramePreviewer> seekPreview_;
+    unsigned int seekTexture_ = 0;
+    double seekPreviewRatio_ = 0.0;
+    double seekPreviewTime_ = -1.0;
+    double releasedSeekTarget_ = -1.0; ///< 保留已匹配的缩略图，直到本次目标首帧提交。
+    double seekPreviewRequestedAt_ = 0.0;
+    uint64_t seekPreviewId_ = 0;
+    std::string seekPreviewSource_;
     /// Appearance 子页是否展开
     bool showAppearanceMenu_ = false;
     enum class SettingsPage { General, Capture, Logging, Appearance };

@@ -7,6 +7,7 @@
  */
 
 #include "FluxPlayer/utils/VideoFramePreviewer.h"
+#include "../decoder/Mp4RangeCache.h"
 
 extern "C" {
 #include <libavformat/avformat.h>
@@ -26,7 +27,7 @@ constexpr int kMaxPreviewW = 480;
 constexpr int kMaxPreviewH = 270;
 }
 
-VideoFramePreviewer::VideoFramePreviewer() {
+VideoFramePreviewer::VideoFramePreviewer(bool keyframeOnly) : keyframeOnly_(keyframeOnly) {
     worker_ = std::thread(&VideoFramePreviewer::workerLoop, this);
 }
 
@@ -39,13 +40,15 @@ VideoFramePreviewer::~VideoFramePreviewer() {
     if (worker_.joinable()) worker_.join();
 }
 
-uint64_t VideoFramePreviewer::request(const std::string& path, double timestampSec) {
+uint64_t VideoFramePreviewer::request(const std::string& path, double timestampSec,
+                                      std::shared_ptr<const Mp4CacheData> input) {
     uint64_t gen;
     std::string key = cacheKey(path, timestampSec);
     {
         std::lock_guard<std::mutex> lock(mutex_);
         gen = generation_.fetch_add(1) + 1;
         hasPending_ = false;
+        pending_.input.reset();
         done_.clear();
         PreviewFrame cached;
         if (cacheGet(key, cached)) {
@@ -53,7 +56,7 @@ uint64_t VideoFramePreviewer::request(const std::string& path, double timestampS
             done_.push_back(std::move(cached));
             return gen;
         }
-        pending_ = {gen, path, timestampSec};
+        pending_ = {gen, path, timestampSec, std::move(input)};
         hasPending_ = true;
     }
     cv_.notify_one();
@@ -78,6 +81,7 @@ void VideoFramePreviewer::cancel() {
     std::lock_guard<std::mutex> lock(mutex_);
     generation_.fetch_add(1);
     hasPending_ = false;
+    pending_.input.reset();
     done_.clear();
 }
 
@@ -132,6 +136,7 @@ void VideoFramePreviewer::workerLoop() {
         std::string path;
         double ts = 0.0;
         uint64_t gen = 0;
+        std::shared_ptr<const Mp4CacheData> input;
         {
             std::unique_lock<std::mutex> lock(mutex_);
             cv_.wait(lock, [this] { return hasPending_ || !running_.load(); });
@@ -139,12 +144,13 @@ void VideoFramePreviewer::workerLoop() {
             path = std::move(pending_.path);
             ts = pending_.timestamp;
             gen = pending_.id;
+            input = std::move(pending_.input);
             hasPending_ = false;
         }
 
         PreviewFrame frame;
         try {
-            frame = decodeFrame(path, ts, gen);
+            frame = decodeFrame(path, ts, gen, std::move(input));
         } catch (...) {
             frame.generation = gen;
         }
@@ -163,7 +169,7 @@ void VideoFramePreviewer::workerLoop() {
 }
 
 PreviewFrame VideoFramePreviewer::decodeFrame(const std::string& path, double timestampSec,
-                                              uint64_t generation) {
+                                              uint64_t generation, std::shared_ptr<const Mp4CacheData> input) {
     PreviewFrame result;
     result.path = path;
     result.timestampSec = timestampSec;
@@ -180,6 +186,7 @@ PreviewFrame VideoFramePreviewer::decodeFrame(const std::string& path, double ti
         }
     } interrupt{this, generation, std::chrono::steady_clock::now() + std::chrono::seconds(10)};
     struct Resources {
+        std::unique_ptr<Mp4RangeCache> reader;
         AVFormatContext* fmt = nullptr;
         AVCodecContext* ctx = nullptr;
         AVFrame* frame = nullptr;
@@ -201,6 +208,12 @@ PreviewFrame VideoFramePreviewer::decodeFrame(const std::string& path, double ti
     fmt = avformat_alloc_context();
     if (!fmt) return result;
     fmt->interrupt_callback = {Interrupt::check, &interrupt};
+    if (input) {
+        resources.reader = std::make_unique<Mp4RangeCache>(std::move(input));
+        fmt->pb = resources.reader->open();
+        if (!fmt->pb) return result;
+        fmt->flags |= AVFMT_FLAG_CUSTOM_IO;
+    }
     if (avformat_open_input(&fmt, path.c_str(), nullptr, nullptr) < 0) return result;
     if (avformat_find_stream_info(fmt, nullptr) < 0) { avformat_close_input(&fmt); return result; }
 
@@ -210,6 +223,10 @@ PreviewFrame VideoFramePreviewer::decodeFrame(const std::string& path, double ti
     AVStream* st = fmt->streams[vIdx];
     const AVCodec* dec = avcodec_find_decoder(st->codecpar->codec_id);
     ctx = avcodec_alloc_context3(dec);
+    if (ctx && keyframeOnly_) {
+        ctx->thread_count = 1;
+        ctx->flags |= AV_CODEC_FLAG_LOW_DELAY;
+    }
     if (!ctx || !dec || avcodec_parameters_to_context(ctx, st->codecpar) < 0 ||
         avcodec_open2(ctx, dec, nullptr) < 0) {
         if (ctx) avcodec_free_context(&ctx);
@@ -225,7 +242,8 @@ PreviewFrame VideoFramePreviewer::decodeFrame(const std::string& path, double ti
     // seek 到目标时间前最近关键帧（目标按绝对时间轴 = 0 基准目标 + start_time 偏移）
     if (timestampSec > 0.0) {
         int64_t target = (int64_t)((timestampSec + startOffset) * AV_TIME_BASE);
-        avformat_seek_file(fmt, -1, INT64_MIN, target, target, AVSEEK_FLAG_BACKWARD);
+        if (avformat_seek_file(fmt, -1, INT64_MIN, target, target, AVSEEK_FLAG_BACKWARD) < 0 && keyframeOnly_)
+            return result;
         avcodec_flush_buffers(ctx);
     }
 
@@ -249,7 +267,7 @@ PreviewFrame VideoFramePreviewer::decodeFrame(const std::string& path, double ti
                              ? frame->best_effort_timestamp : frame->pts;
                 double sec = (ts != AV_NOPTS_VALUE) ? ts * av_q2d(tb) - startOffset : timestampSec;
                 // 解码到目标时间附近的第一帧（>= 目标，或无时间戳时取首帧）
-                if (sec + 1e-6 < timestampSec && ts != AV_NOPTS_VALUE) { av_frame_unref(frame); continue; }
+                if (!keyframeOnly_ && sec + 1e-6 < timestampSec && ts != AV_NOPTS_VALUE) { av_frame_unref(frame); continue; }
 
                 if (!sws) {
                     sws = sws_getContext(frame->width, frame->height, (AVPixelFormat)frame->format,

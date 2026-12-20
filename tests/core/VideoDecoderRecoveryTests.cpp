@@ -3,6 +3,7 @@
 // VideoDecoder 依赖真实 codec 上下文才能走 sendPacket/receiveFrame；这里只验证
 // 「状态机」本身：首次失败进入等关键帧、非关键帧被丢弃、关键帧恢复、flush 复位。
 #include "FluxPlayer/decoder/VideoDecoder.h"
+#include "FluxPlayer/decoder/SeekPreroll.h"
 #include "TestHarness.h"
 
 extern "C" {
@@ -19,6 +20,56 @@ AVPacket* makePacket(bool keyframe) {
 }
 
 }  // namespace
+
+TEST(SeekPreroll_HlsPolicyIsDeviceBounded) {
+    using FluxPlayer::SeekPreroll;
+    AVCodecParameters codec{};
+    codec.codec_id = AV_CODEC_ID_HEVC;
+    codec.format = AV_PIX_FMT_YUV420P;
+    codec.width = 1920;
+    codec.height = 1080;
+    CHECK(SeekPreroll::preferSoftwareHls(&codec, 30, 8));
+    CHECK(!SeekPreroll::preferSoftwareHls(&codec, 30, 4));
+    CHECK(!SeekPreroll::preferSoftwareHls(&codec, 60, 16));
+    codec.format = AV_PIX_FMT_YUV420P10LE;
+    CHECK(!SeekPreroll::preferSoftwareHls(&codec, 30, 16));
+}
+
+TEST(SeekPreroll_SharedBackendEligibility) {
+    using FluxPlayer::SeekPreroll;
+    AVCodecParameters codec{};
+    codec.codec_id = AV_CODEC_ID_HEVC;
+    codec.codec_tag = MKTAG('h','e','v','1');
+    codec.format = AV_PIX_FMT_YUV420P;
+    AVPacket* p = makePacket(true);
+    p->pts = p->dts = 250;
+    auto eligible = [&](double target) { return SeekPreroll::eligible(&codec, {1, 30}, p, target); };
+    CHECK(eligible(16.5));
+    CHECK(!eligible(8.5));
+    codec.video_delay = 1;
+    CHECK(!eligible(16.5));
+    codec.video_delay = 0;
+    p->dts = 249;
+    CHECK(!eligible(16.5));
+    p->pts = p->dts = AV_NOPTS_VALUE;
+    CHECK(!eligible(16.5));
+    p->pts = p->dts = 250;
+    p->flags |= AV_PKT_FLAG_CORRUPT;
+    CHECK(!eligible(16.5));
+    p->flags = 0;
+    CHECK(!eligible(16.5));
+    av_packet_free(&p);
+}
+
+TEST(SeekPreroll_PreserveTargetAndProgressUpdates) {
+    using FluxPlayer::SeekPreroll;
+    CHECK(SeekPreroll::discardOutput(7.8, false, 8.1, 7.5));
+    CHECK(!SeekPreroll::discardOutput(7.8, true, 8.1, 7.5));
+    CHECK(!SeekPreroll::discardOutput(8.0, false, 8.1, 7.5));
+    CHECK(!SeekPreroll::discardOutput(8.0995, false, 8.1, 8.0));
+    CHECK(!SeekPreroll::discardOutput(8.1, false, 8.1, 8.0));
+    CHECK(!SeekPreroll::discardOutput(8.2, false, 8.1, 8.0));
+}
 
 // 未初始化解码器时 sendPacket 直接失败，但不能因此崩溃或改变状态。
 TEST(HwDecode_UninitializedDecoderDoesNotEnterKeyframeWait) {

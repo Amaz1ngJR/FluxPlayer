@@ -1,4 +1,6 @@
+#include <glad/glad.h>
 #include "FluxPlayer/ui/Controller.h"
+#include "FluxPlayer/utils/VideoFramePreviewer.h"
 #include "FluxPlayer/core/Player.h"
 #include "FluxPlayer/core/MediaInfo.h"
 #include "FluxPlayer/ui/Window.h"
@@ -177,6 +179,10 @@ bool Controller::init() {
 
 void Controller::destroy() {
     cancelGopProbe();
+    seekPreview_.reset();
+    if (seekTexture_) glDeleteTextures(1, &seekTexture_);
+    seekTexture_ = 0;
+    seekPreviewRatio_ = 0.0;
     if (!initialized_) {
         return;
     }
@@ -243,8 +249,9 @@ void Controller::processInput() {
         // 仍返回坐标，可能超出窗口范围但为正数，所以必须检查上界）
         bool mouseInWindow = (io.MousePos.x >= 0.0f && io.MousePos.y >= 0.0f &&
                               io.MousePos.x < io.DisplaySize.x && io.MousePos.y < io.DisplaySize.y);
-        // 检测鼠标移动（含 2px 死区过滤抖动）
-        if (io.MouseDelta.x * io.MouseDelta.x + io.MouseDelta.y * io.MouseDelta.y >= 4.0f) {
+        // 长按松手后也留出完整的控件显示时间，便于观察定位结果。
+        if (pendingLuaSeekProgress_ >= 0.0 ||
+            io.MouseDelta.x * io.MouseDelta.x + io.MouseDelta.y * io.MouseDelta.y >= 4.0f) {
             lastMouseMoveTime_ = glfwGetTime();
         }
         double now = glfwGetTime();
@@ -283,8 +290,7 @@ void Controller::render() {
         settingsModalWasOpen_ = false;
     }
 
-    // 先用最后一次拖动值绘制释放帧，再由控件提交实际释放位置。
-    // 提前清预览会在 SeekCommand 下一帧执行前画一次旧时钟。
+    // 释放帧保留定位标记，由控件提交实际释放位置后再清除。
     if (!visible_ || showSettingsMenu_ || (!ImGui::IsMouseDown(0) && !ImGui::IsMouseReleased(0)))
         pendingLuaSeekProgress_ = -1.0;
 
@@ -432,8 +438,61 @@ void Controller::applyPendingSkinOps() {
     pendingSkinOp_ = PendingSkinOp::None;
 }
 
+void Controller::updateSeekPreview() {
+    const auto& path = player_.getCurrentSourceUrl();
+    if (pendingLuaSeekProgress_ < 0 && releasedSeekTarget_ >= 0 && path == seekPreviewSource_ &&
+        !showSettingsMenu_ && player_.awaitingSeekFrame(releasedSeekTarget_)) return;
+    releasedSeekTarget_ = -1.0;
+    if (pendingLuaSeekProgress_ < 0 || path != seekPreviewSource_) {
+        if (seekPreview_ && seekPreviewId_) seekPreview_->cancel();
+        seekPreviewId_ = 0;
+        seekPreviewTime_ = -1.0;
+        seekPreviewRatio_ = 0.0;
+        seekPreviewSource_ = path;
+    }
+    if (pendingLuaSeekProgress_ < 0 || path.empty() || player_.getDuration() <= 0) return;
+    // 不将网页地址、直播清单或浏览器的认证信息传给独立预览解码器。
+    if (player_.isCurrentSourceNetwork()) {
+        if (path.rfind("https://", 0) != 0 && path.rfind("http://", 0) != 0) return;
+        const auto end = path.find_first_of("?#");
+        const auto len = end == std::string::npos ? path.size() : end;
+        if (len < 4 || path.compare(len - 4, 4, ".mp4") != 0) return;
+    }
+    const double seconds = pendingLuaSeekProgress_ * player_.getDuration();
+    const auto* info = player_.getMediaInfo();
+    const double target = info ? info->previewTime(seconds) : seconds;
+    const bool changed = std::abs(target - seekPreviewTime_) >= 0.1;
+    if (changed) seekPreviewRatio_ = 0.0;
+    if (!seekPreview_) seekPreview_ = std::make_unique<VideoFramePreviewer>(true);
+    PreviewFrame f;
+    if (seekPreview_->poll(f) && f.generation == seekPreviewId_) {
+        seekPreviewId_ = 0;
+        if (!changed && f.path == path && f.ok && f.width > 0 && f.height > 0 && !f.rgba.empty()) {
+            GLint previous = 0;
+            glGetIntegerv(GL_TEXTURE_BINDING_2D, &previous);
+            if (!seekTexture_) glGenTextures(1, &seekTexture_);
+            glBindTexture(GL_TEXTURE_2D, seekTexture_);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, f.width, f.height, 0, GL_RGBA, GL_UNSIGNED_BYTE, f.rgba.data());
+            glBindTexture(GL_TEXTURE_2D, previous);
+            seekPreviewRatio_ = double(f.width) / f.height;
+        }
+    }
+    // 旧组请求已结束但仍在节流窗口：折返时允许重新命中 LRU，不重试静止的失败请求。
+    if (changed && !seekPreviewId_) seekPreviewTime_ = -1.0;
+    const double now = glfwGetTime();
+    if (!seekPreviewId_ && now - seekPreviewRequestedAt_ >= 0.15 && changed) {
+        seekPreviewTime_ = target;
+        seekPreviewRequestedAt_ = now;
+        seekPreviewId_ = seekPreview_->request(path, target, player_.cachedInput());
+    }
+}
+
 void Controller::renderLuaPlayer() {
     if (!luaBackend_) return;
+    updateSeekPreview();
+    luaBackend_->bindTexture("texture:seekPreview", reinterpret_cast<void*>(static_cast<intptr_t>(seekTexture_)));
     const ImGuiIO& io = ImGui::GetIO();
     const FluxUI::Rect bounds{0.0f, 0.0f, io.DisplaySize.x, io.DisplaySize.y};
     SkinManager::instance().renderLuaSurface("player", *luaBackend_, bounds, io.DeltaTime);
@@ -604,13 +663,20 @@ Controller::provideLuaData(const std::string& name) const {
     }
     if (name != "player") return {};
     const double duration = player_.getDuration();
-    const double current = pendingLuaSeekProgress_ >= 0.0 && duration > 0.0
-        ? pendingLuaSeekProgress_ * duration : player_.getCurrentTime();
+    // 拖动只改变预览坐标，播放头和前向缓存始终使用同一播放时钟。
+    const double current = player_.getCurrentTime();
+    const double buffered = duration > 0.0
+        ? std::clamp(player_.getBufferedDuration(current) / duration, 0.0, 1.0) : 0.0;
     std::lock_guard<std::mutex> lock(downloadMutex_);
     return {{{"state", player_.isPaused() ? "paused" : (player_.isPlaying() ? "playing" : "stopped")},
              {"current", std::to_string(current)},
+             {"seeking", player_.showSeekIndicator() ? "true" : "false"},
+             {"seekPreviewProgress", std::to_string(releasedSeekTarget_ >= 0 && duration > 0
+                 ? releasedSeekTarget_ / duration : pendingLuaSeekProgress_)},
+             {"seekPreviewRatio", std::to_string(seekPreviewRatio_)},
              {"duration", std::to_string(duration)},
              {"progress", std::to_string(duration > 0.0 ? current / duration : 0.0)},
+             {"bufferedRatio", std::to_string(buffered)},
              {"volume", std::to_string(player_.getVolume())},
              {"muted", player_.isMuted() ? "true" : "false"},
              {"speed", std::to_string(player_.getPlaybackSpeed())},
@@ -827,9 +893,15 @@ void Controller::handleLuaAction(
         if (id == payload.end() || value == payload.end()) return;
         if (id->second == "playerSeek") {
             pendingLuaSeekProgress_ = -1.0;
+            releasedSeekTarget_ = -1.0;
             const double duration = player_.getDuration();
-            if (duration > 0.0 && glfwGetWindowAttrib(window_.getGLFWWindow(), GLFW_FOCUSED))
-                player_.seek(std::clamp(number("value", 0.0), 0.0, 1.0) * duration);
+            if (duration > 0.0 && glfwGetWindowAttrib(window_.getGLFWWindow(), GLFW_FOCUSED)) {
+                const double target = std::clamp(number("value", 0.0), 0.0, 1.0) * duration;
+                const auto* info = player_.getMediaInfo();
+                const double preview = info ? info->previewTime(target) : target;
+                if (player_.seek(target) && seekPreviewRatio_ > 0 && std::abs(preview - seekPreviewTime_) < 0.1)
+                    releasedSeekTarget_ = target;
+            }
         } else if (id->second == "playerBrightness") {
             player_.setBrightness(static_cast<float>(std::clamp(number("value", 1.0), 0.25, 2.0)));
         } else if (id->second == "playerVolume") {

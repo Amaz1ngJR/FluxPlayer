@@ -473,16 +473,40 @@ local function render_player()
     local player = (ui.getData("player") or {})[1] or {}
     local progress = math.max(0, math.min(1, tonumber(player.progress) or 0))
     local dockY = math.max(0, height - 88)
+    local seekW = math.max(0, width - 32)
+    local preview = tonumber(player.seekPreviewProgress) or -1
+    local previewX = 16 + seekW*math.max(0, preview)
+    local headX = 16 + seekW*progress
+    local buffered = tonumber(player.bufferedRatio) or 0
+    local cachedW = math.min(seekW*(1-progress), math.max(6, seekW*buffered))
+    local ratio = tonumber(player.seekPreviewRatio) or 0
+    local pw = math.max(0, math.min(240, 135*ratio, width-32))
+    local ph = ratio > 0 and pw/ratio or 0
     return ui.container { layout = "absolute", width = width, height = height,
         ui.rect { color = "bgPanel", x = 0, y = dockY, width = width, height = 88, absolute = true },
-        ui.slider { id = "playerSeek", value = progress, min = 0, max = 1,
-            x = 16, y = dockY + 10, width = width - 32, height = 18, absolute = true },
+        -- 原生滑块在按下时就移动滑块头；仅用它接收输入，播放头由时钟驱动。
+        ui.rect { color = "bgPanelRaised", x = 16, y = dockY + 15, width = seekW, height = 8, absolute = true },
+        ui.rect { color = "accentPrimary", opacity = progress > 0 and 1 or 0,
+            x = 16, y = dockY + 15, width = seekW*progress, height = 8, absolute = true },
+        ui.rect { color = "#969696", opacity = buffered > 0 and cachedW > 0 and 1 or 0,
+            x = headX, y = dockY + 15, width = cachedW, height = 8, absolute = true },
+        ui.rect { color = "accentPrimary", x = headX-3, y = dockY+11, width = 6, height = 16, rounding = 3, absolute = true },
+        ui.rect { color = "#FFFFFF", opacity = preview >= 0 and 1 or 0,
+            x = previewX-1, y = dockY+9, width = 2, height = 20, absolute = true },
+        ui.slider { id = "playerSeek", value = progress, min = 0, max = 1, invisible = true,
+            x = 16, y = dockY + 10, width = seekW, height = 18, absolute = true },
+        ui.text { content = player.seeking == "true" and ui.tr("Seeking...")
+                or preview >= 0 and sr_duration(preview*(tonumber(player.duration) or 0)) or "", color = "textPrimary",
+            x = 230, y = dockY + 43, width = math.max(0, width - 370), height = 24, absolute = true },
         ui.button { text = ui.tr(player.state == "playing" and "PAUSE" or "PLAY"), action = "togglePlayback",
             theme = "primary", x = 20, y = dockY + 38, width = 100, height = 34, absolute = true },
         ui.button { text = ui.tr("STOP"), action = "stop", theme = "secondary",
             x = 130, y = dockY + 38, width = 90, height = 34, absolute = true },
         ui.button { text = ui.tr("SETTINGS"), action = "openSettings", theme = "secondary",
-            x = width - 130, y = dockY + 38, width = 110, height = 34, absolute = true }
+            x = width - 130, y = dockY + 38, width = 110, height = 34, absolute = true },
+        preview >= 0 and ratio > 0 and ui.image { path = "texture:seekPreview", absolute = true,
+            x = math.max(16, math.min(width-16-pw, previewX-pw/2)),
+            y = dockY-ph-8, width = pw, height = ph } or nil
     }
 end
 
