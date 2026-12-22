@@ -3,7 +3,7 @@
  * @brief macOS WKWebView 内置登录窗口实现
  *
  * 用 Cocoa NSWindow 包裹 WKWebView，弹出模态登录窗口。
- * 用户点击「完成登录」后通过 WKHTTPCookieStore 异步读取 cookies，
+ * 用户点击「使用网页登录状态」后通过 WKHTTPCookieStore 异步读取 cookies，
  * 转换为 NetscapeCookie 列表返回。
  *
  * 设计要点：
@@ -17,6 +17,8 @@
 #include "FluxPlayer/utils/WebLogin.h"
 #include "FluxPlayer/utils/Logger.h"
 #include "FluxPlayer/utils/BrowserCapture.h"
+#include "BrowserMediaCatalog.h"
+#include "BrowserPreviewService.h"
 
 #import <Cocoa/Cocoa.h>
 #import <WebKit/WebKit.h>
@@ -34,7 +36,14 @@ static const NSInteger kWebLoginModalCapture = 1005;
 // ───────────────────────────────────────────────
 // Objective-C 委托：处理按钮回调和窗口关闭事件
 // ───────────────────────────────────────────────
-@interface FPWebLoginController : NSObject <NSWindowDelegate, WKNavigationDelegate, WKScriptMessageHandler>
+@interface FPWebLoginController : NSObject <NSWindowDelegate, WKNavigationDelegate, WKScriptMessageHandler, NSTableViewDataSource, NSTableViewDelegate>
+{
+@public
+    FluxPlayer::BrowserMediaCatalog catalog;
+    FluxPlayer::BrowserPreviewService previews;
+    std::vector<int> rows;
+    FluxPlayer::ExtractedStream selected;
+}
 @property(nonatomic, strong) NSWindow* window;
 @property(nonatomic, strong) WKWebView* webView;
 @property(nonatomic, strong) NSTextField* statusLabel;  ///< 当前 URL 提示
@@ -43,15 +52,14 @@ static const NSInteger kWebLoginModalCapture = 1005;
 @property(nonatomic, assign) NSInteger pendingResponse;  ///< 0 表示活动中；非零阻止迟到回调结束其他模态窗口
 @property(nonatomic, copy)   NSString* pageUrlString;
 @property(nonatomic, strong) NSMutableArray<NSHTTPCookie*>* readCookies;
-@property(nonatomic, strong) NSPopUpButton* streamPicker;
+@property(nonatomic, strong) NSTableView* streamPicker;
+@property(nonatomic, assign) NSButton* panelToggle;
 @property(nonatomic, strong) NSButton* captureButton;
-@property(nonatomic, strong) NSMutableArray<NSString*>* captureMessages;
-@property(nonatomic, copy) NSString* selectedCapture;
+@property(nonatomic, assign) BOOL refreshPending;
 @property(nonatomic, assign) BOOL readingCookies;
 /// 捕获后为真：此后每个新文档都必须重新进入暂停态。
 @property(nonatomic, assign) BOOL pageMediaSuspended;
 @property(nonatomic, assign) BOOL captureHandoffPending;
-- (NSString*)labelPrefixForStream:(const FluxPlayer::ExtractedStream&)stream;
 - (void)suspendPageMedia;
 @end
 
@@ -75,14 +83,11 @@ static const NSInteger kWebLoginModalCapture = 1005;
     [_readCookies release];
     [_streamPicker release];
     [_captureButton release];
-    [_captureMessages release];
-    [_selectedCapture release];
     [super dealloc];
 }
 
 - (void)onCompleteClicked:(id)sender {
     if (self.captureHandoffPending || self.readingCookies || self.pendingResponse != 0) return;
-    self.selectedCapture = nil;
     [self suspendPageMedia];
     // yt-dlp only needs cookies. The WebView is destroyed before extraction;
     // do not require successful capture or frame confirmation for this path.
@@ -91,13 +96,13 @@ static const NSInteger kWebLoginModalCapture = 1005;
 
 - (void)onCaptureClicked:(id)sender {
     if (self.captureHandoffPending || self.readingCookies || self.pendingResponse != 0) return;
-    NSInteger index = self.streamPicker.indexOfSelectedItem;
-    if (index < 0 || index >= (NSInteger)self.captureMessages.count) {
+    const auto row = self.streamPicker.selectedRow;
+    const int index = static_cast<size_t>(row) < rows.size() ? rows[row] : -1;
+    if (index < 0 || index >= (NSInteger)catalog.cards.size()) {
         self.statusLabel.stringValue = @"请先在网页点击播放，等待捕获到媒体后再继续";
         return;
     }
-    FluxPlayer::ExtractedStream stream;
-    if (!FluxPlayer::parseBrowserCapture([self.captureMessages[index] UTF8String] ?: "", stream)) return;
+    const auto& stream = catalog.cards[index].stream;
     // 两类都不能直接交给 FFmpeg，但原因不同：调度地址需要网页按需生成，
     // 保护流则根本不在原生处理范围。混成一句会把调度误报成 DRM。
     if (stream.webMedia != FluxPlayer::WebMediaState::Native &&
@@ -112,7 +117,10 @@ static const NSInteger kWebLoginModalCapture = 1005;
     // 捕获即交接：网页媒体必须先停下，且不再自动恢复。静音不算停止。
     self.pageMediaSuspended = YES;
     self.captureHandoffPending = YES;
-    self.selectedCapture = self.captureMessages[index];
+    previews.cancel();
+    selected = stream;
+    for (const auto& card : catalog.cards)
+        if (!card.stream.hlsSourceUrl.empty()) selected.hlsManifestCandidates.push_back(card.stream.hlsSourceUrl);
     self.captureButton.enabled = NO;
     self.completeButton.enabled = NO;
     self.streamPicker.enabled = NO;
@@ -149,12 +157,85 @@ static const NSInteger kWebLoginModalCapture = 1005;
     decisionHandler(self.pageMediaSuspended ? WKNavigationActionPolicyCancel : WKNavigationActionPolicyAllow);
 }
 
-// 标签前缀只描述处理路径，不把站点调度说成 DRM。
-- (NSString*)labelPrefixForStream:(const FluxPlayer::ExtractedStream&)stream {
-    if (stream.cctvProtection != FluxPlayer::CctvProtectionMode::None) return @"[央视原生] ";
-    if (stream.webMedia == FluxPlayer::WebMediaState::Scheduling) return @"[需网页调度] ";
-    if (stream.webMedia == FluxPlayer::WebMediaState::Protected) return @"[暂不支持] ";
-    return @"";
+- (void)refreshCards {
+    self.refreshPending = NO;
+    if (!self.streamPicker || self.readingCookies || self.captureHandoffPending) return;
+    rows = catalog.rows();
+    [self.streamPicker reloadData];
+    auto pinned = catalog.pinned < 0 ? rows.end() : std::find(rows.begin(), rows.end(), catalog.pinned);
+    if (!rows.empty()) [self.streamPicker selectRowIndexes:[NSIndexSet indexSetWithIndex:
+        pinned == rows.end() ? 0 : pinned - rows.begin()] byExtendingSelection:NO];
+    self.panelToggle.title = [NSString stringWithFormat:@"%@媒体列表 (%lu)",
+        self.streamPicker.enclosingScrollView.hidden ? @"展开" : @"收起", (unsigned long)catalog.cards.size()];
+    self.captureButton.enabled = !catalog.cards.empty();
+}
+
+- (NSInteger)numberOfRowsInTableView:(NSTableView*)tableView { return rows.empty() ? 1 : rows.size(); }
+
+- (NSView*)tableView:(NSTableView*)tableView viewForTableColumn:(NSTableColumn*)column row:(NSInteger)row {
+    using Card = FluxPlayer::BrowserCard;
+    const int slot = static_cast<size_t>(row) < rows.size() ? rows[row] : -1;
+    const bool valid = static_cast<size_t>(slot) < catalog.cards.size();
+    NSTableCellView* cell = [tableView makeViewWithIdentifier:@"media" owner:self];
+    if (!cell) {
+        cell = [[[NSTableCellView alloc] initWithFrame:NSMakeRect(0,0,column.width,84)] autorelease];
+        cell.identifier = @"media";
+        NSImageView* image = [[[NSImageView alloc] initWithFrame:NSMakeRect(5,10,Card::width,Card::height)] autorelease];
+        image.imageScaling = NSImageScaleProportionallyUpOrDown;
+        [cell addSubview:image];
+        cell.imageView = image;
+        NSTextField* text = [NSTextField wrappingLabelWithString:@""];
+        text.font = [NSFont systemFontOfSize:12];
+        text.maximumNumberOfLines = 4;
+        text.autoresizingMask = NSViewWidthSizable;
+        [cell addSubview:text];
+        cell.textField = text;
+    }
+    const CGFloat left = valid ? 126 : 10;
+    cell.textField.frame = NSMakeRect(left,8,column.width-left-8,68);
+    cell.textField.stringValue = rows.empty() ? @"尚未捕获视频，请在网页中点击播放" :
+        ([NSString stringWithUTF8String:catalog.label(slot).c_str()] ?: @"视频");
+    cell.toolTip = cell.textField.stringValue;
+    cell.imageView.image = valid ? [NSImage imageNamed:NSImageNameQuickLookTemplate] : nil;
+    if (valid && !catalog.cards[slot].rgba.empty()) {
+        NSBitmapImageRep* rep = [[[NSBitmapImageRep alloc] initWithBitmapDataPlanes:nullptr
+            pixelsWide:Card::width pixelsHigh:Card::height bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES
+            isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:Card::width*4 bitsPerPixel:32] autorelease];
+        if (rep.bitmapData) {
+            const auto& bytes = catalog.cards[slot].rgba;
+            std::copy(bytes.begin(), bytes.end(), rep.bitmapData);
+            NSImage* image = [[[NSImage alloc] initWithSize:NSMakeSize(Card::width, Card::height)] autorelease];
+            [image addRepresentation:rep];
+            cell.imageView.image = image;
+        }
+    }
+    return cell;
+}
+
+- (void)chooseCard:(NSTableView*)sender {
+    const auto row = sender.selectedRow;
+    if (static_cast<size_t>(row) >= rows.size()) return;
+    const int slot = rows[row];
+    if (slot < 0) catalog.expanded = true;
+    else {
+        catalog.pinned = slot;
+        previews.retry(catalog,slot);
+    }
+    [self refreshCards];
+}
+
+- (void)togglePanel:(NSButton*)sender {
+    NSScrollView* panel = self.streamPicker.enclosingScrollView;
+    panel.hidden = !panel.hidden;
+    NSRect frame = self.webView.frame;
+    frame.size.width = self.webView.superview.bounds.size.width - (panel.hidden ? 0 : panel.frame.size.width);
+    self.webView.frame = frame;
+    [self refreshCards];
+}
+
+- (void)pollPreviews:(NSTimer*)timer {
+    if (!self.pendingResponse && !self.readingCookies && !self.captureHandoffPending &&
+        !self.streamPicker.enclosingScrollView.hidden && previews.tick(catalog)) [self refreshCards];
 }
 
 // 只暂停、不启动播放。注入的守护脚本在每个 frame 内自行生效。
@@ -172,6 +253,7 @@ static const NSInteger kWebLoginModalCapture = 1005;
 - (void)readCookiesForResponse:(NSInteger)response {
     if (self.readingCookies || self.pendingResponse != 0) return;
     self.readingCookies = YES;
+    previews.cancel();
     // 防止重复点击：禁用按钮
     self.useExistingButton.enabled = NO;
     self.completeButton.enabled = NO;
@@ -193,48 +275,13 @@ static const NSInteger kWebLoginModalCapture = 1005;
     if (self.pendingResponse != 0 || self.readingCookies || ![message.body isKindOfClass:[NSString class]]) return;
     NSString* payload = (NSString*)message.body;
     if (FluxPlayer::logBrowserNetworkObservation(payload.UTF8String ?: "")) return;
-    FluxPlayer::ExtractedStream stream;
-    if (!FluxPlayer::parseBrowserCapture(payload.UTF8String ?: "", stream)) return;
-
-    for (NSUInteger i = 0; i < self.captureMessages.count; ++i) {
-        NSString* existing = self.captureMessages[i];
-        FluxPlayer::ExtractedStream previous;
-        if (FluxPlayer::parseBrowserCapture(existing.UTF8String ?: "", previous) && FluxPlayer::sameBrowserCapture(previous, stream)) {
-            if (!stream.qualities.empty()) {
-                self.captureMessages[i] = payload;
-                NSString* title = [NSString stringWithUTF8String:stream.title.c_str()] ?: @"音视频";
-                for (const auto& q : stream.qualities)
-                    if (q.formatId == stream.selectedFormatId)
-                        title = [title stringByAppendingFormat:@" · %@", [NSString stringWithUTF8String:q.label.c_str()] ?: @""];
-                [self.streamPicker itemAtIndex:i].title = title;
-            } else if (stream.webMedia != previous.webMedia || stream.cctvProtection != previous.cctvProtection) {
-                self.captureMessages[i] = payload;
-                NSMenuItem* item = [self.streamPicker itemAtIndex:i];
-                NSString* title = item.title;
-                for (NSString* prefix in @[@"[需网页调度] ", @"[暂不支持] ", @"[央视原生] "])
-                    if ([title hasPrefix:prefix]) { title = [title substringFromIndex:prefix.length]; break; }
-                item.title = [[self labelPrefixForStream:stream] stringByAppendingString:title];
-            }
-            return;
-        }
+    if (self.captureHandoffPending || !catalog.receive(payload.UTF8String ?: "")) return;
+    if (catalog.cards.empty()) { previews.cancel(); [self refreshCards]; }
+    else if (!self.refreshPending) {
+        self.refreshPending = YES;
+        [self performSelector:@selector(refreshCards) withObject:nil afterDelay:0.05
+            inModes:@[NSModalPanelRunLoopMode, NSDefaultRunLoopMode]];
     }
-    if (self.captureMessages.count >= 128) return;
-    [self.captureMessages addObject:payload];
-    // Keep signed query strings out of the visible labels/logs.
-    NSURL* url = [NSURL URLWithString:[NSString stringWithUTF8String:stream.videoUrl.c_str()]];
-    NSString* label = [NSString stringWithFormat:@"%lu. %@%@", (unsigned long)self.captureMessages.count, url.host ?: @"", url.path ?: @""];
-    if (stream.platform == "InlinePlaylist") label = @"网页生成的完整播放清单";
-    if (!stream.qualities.empty()) {
-        label = [NSString stringWithFormat:@"%@ · %@", stream.isDash ? @"音视频" : @"视频", [NSString stringWithUTF8String:stream.title.c_str()] ?: @""];
-        for (const auto& quality : stream.qualities)
-            if (quality.formatId == stream.selectedFormatId)
-                label = [label stringByAppendingFormat:@" · %@", [NSString stringWithUTF8String:quality.label.c_str()] ?: @""];
-    }
-    label = [[self labelPrefixForStream:stream] stringByAppendingString:label];
-    [self.streamPicker addItemWithTitle:label];
-    if (stream.platform == "InlinePlaylist") [self.streamPicker selectItemAtIndex:self.captureMessages.count - 1];
-    self.captureButton.enabled = YES;
-    LOG_INFO("WebLogin: 捕获到可选媒体流 count=" + std::to_string(self.captureMessages.count));
 }
 
 - (void)webView:(WKWebView*)webView didStartProvisionalNavigation:(WKNavigation*)navigation {
@@ -242,8 +289,9 @@ static const NSInteger kWebLoginModalCapture = 1005;
     // 交接之后必须在新文档上再停一次。
     if (self.pageMediaSuspended) [self suspendPageMedia];
     if (self.readingCookies) return;
-    [self.captureMessages removeAllObjects];
-    [self.streamPicker removeAllItems];
+    catalog = {};
+    previews.cancel();
+    [self refreshCards];
     self.captureButton.enabled = NO;
 }
 
@@ -365,7 +413,7 @@ WebLoginOutcome WebLogin::showLoginDialog(const std::string& pageUrl) {
             return outcome;
         }
         // ── 创建窗口 ──
-        const CGFloat winW = 980, winH = 720;
+        const CGFloat winW = MIN(1220, NSScreen.mainScreen.visibleFrame.size.width), winH = 720;
         NSRect frame = NSMakeRect(0, 0, winW, winH);
         NSUInteger style = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskResizable;
         NSWindow* window = [[NSWindow alloc] initWithContentRect:frame
@@ -373,14 +421,13 @@ WebLoginOutcome WebLogin::showLoginDialog(const std::string& pageUrl) {
                                                           backing:NSBackingStoreBuffered
                                                             defer:NO];
         [window setReleasedWhenClosed:NO]; // MRC：统一清理显式释放，避免 close 隐式重复释放。
-        [window setTitle:@"FluxPlayer 网页视频 — 浏览器捕获 / yt-dlp"];
+        [window setTitle:@"FluxPlayer 网络视频 — 选择提取方式：网页捕获 或 yt-dlp"];
         [window setContentMinSize:NSMakeSize(660, 360)];
         [window center];
 
         FPWebLoginController* ctrl = [[FPWebLoginController alloc] init];
         ctrl.window = window;
         ctrl.pageUrlString = pageUrlString;
-        ctrl.captureMessages = [NSMutableArray array];
         [window setDelegate:ctrl];
 
         NSView* content = [window contentView];
@@ -394,7 +441,7 @@ WebLoginOutcome WebLogin::showLoginDialog(const std::string& pageUrl) {
         WKUserContentController* scripts = config.userContentController;
         [scripts addScriptMessageHandler:ctrl name:@"fluxCapture"];
         WKUserScript* captureScript = [[WKUserScript alloc]
-            initWithSource:[NSString stringWithUTF8String:browserCaptureScript()]
+            initWithSource:[NSString stringWithUTF8String:browserCaptureScript(true)]
             injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:NO];
         [scripts addUserScript:captureScript];
         [captureScript release];
@@ -405,8 +452,8 @@ WebLoginOutcome WebLogin::showLoginDialog(const std::string& pageUrl) {
         [scripts addUserScript:guardScript];
         [guardScript release];
 
-        const CGFloat bottomBarH = 94.0;
-        NSRect webFrame = NSMakeRect(0, bottomBarH, winW, winH - bottomBarH - 28);  // 顶部留空给地址栏
+        const CGFloat bottomBarH = 90.0, panelWidth = 328;
+        NSRect webFrame = NSMakeRect(0, bottomBarH, winW - panelWidth, winH - bottomBarH - 28);
         WKWebView* webView = [[WKWebView alloc] initWithFrame:webFrame configuration:config];
         webView.navigationDelegate = ctrl;
         webView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
@@ -429,8 +476,23 @@ WebLoginOutcome WebLogin::showLoginDialog(const std::string& pageUrl) {
         ctrl.statusLabel = statusLabel;
 
         // ── 底部按钮区 ──
+        auto addPath = [&](NSString* name, NSString* hint, CGFloat y) {
+            NSTextField* label = [NSTextField labelWithString:name];
+            label.font = [NSFont boldSystemFontOfSize:13];
+            label.frame = NSMakeRect(14,y+6,100,20);
+            label.autoresizingMask = NSViewMaxXMargin | NSViewMaxYMargin;
+            [content addSubview:label];
+            NSTextField* detail = [NSTextField labelWithString:hint];
+            detail.textColor = NSColor.secondaryLabelColor;
+            detail.font = [NSFont systemFontOfSize:12];
+            detail.frame = NSMakeRect(114,y+6,winW-504,20);
+            detail.autoresizingMask = NSViewWidthSizable | NSViewMaxYMargin;
+            [content addSubview:detail];
+        };
+        addPath(@"① 网页捕获", @"在网页播放，从列表选视频", 50);
+        addPath(@"② yt-dlp", @"直接解析原始网页地址", 10);
         // 取消
-        NSButton* cancelBtn = [[NSButton alloc] initWithFrame:NSMakeRect(winW - 240, 10, 100, 32)];
+        NSButton* cancelBtn = [[NSButton alloc] initWithFrame:NSMakeRect(winW - 84, 10, 74, 32)];
         cancelBtn.bezelStyle = NSBezelStyleRounded;
         cancelBtn.title = @"取消";
         cancelBtn.target = ctrl;
@@ -439,21 +501,22 @@ WebLoginOutcome WebLogin::showLoginDialog(const std::string& pageUrl) {
         [content addSubview:cancelBtn];
 
         // 不读取浏览器 Cookie，直接复用应用已有存储。
-        NSButton* useExistingBtn = [[NSButton alloc] initWithFrame:NSMakeRect(10, 10, 360, 32)];
+        NSButton* useExistingBtn = [[NSButton alloc] initWithFrame:NSMakeRect(winW - 390, 10, 148, 32)];
         useExistingBtn.bezelStyle = NSBezelStyleRounded;
         useExistingBtn.title = CookieStore::hasCookiesForUrl(pageUrl)
-            ? @"不登录，使用已有 Cookie 继续"
-            : @"不登录，直接继续（暂无可用 Cookie）";
+            ? @"使用已保存登录状态"
+            : @"匿名提取";
+        useExistingBtn.toolTip = @"使用 yt-dlp 解析原始地址，不读取本次网页登录信息";
         useExistingBtn.target = ctrl;
         useExistingBtn.action = @selector(onUseExistingClicked:);
-        useExistingBtn.autoresizingMask = NSViewMaxXMargin | NSViewMaxYMargin;
+        useExistingBtn.autoresizingMask = NSViewMinXMargin | NSViewMaxYMargin;
         [content addSubview:useExistingBtn];
         ctrl.useExistingButton = useExistingBtn;
 
-        // 完成登录
-        NSButton* completeBtn = [[NSButton alloc] initWithFrame:NSMakeRect(winW - 130, 10, 120, 32)];
+        // yt-dlp 使用当前网页的登录状态。
+        NSButton* completeBtn = [[NSButton alloc] initWithFrame:NSMakeRect(winW - 240, 10, 154, 32)];
         completeBtn.bezelStyle = NSBezelStyleRounded;
-        completeBtn.title = @"完成登录";
+        completeBtn.title = @"使用网页登录状态";
         completeBtn.toolTip = @"保存登录 Cookie，然后使用 yt-dlp 提取播放地址";
         completeBtn.target = ctrl;
         completeBtn.action = @selector(onCompleteClicked:);
@@ -461,14 +524,34 @@ WebLoginOutcome WebLogin::showLoginDialog(const std::string& pageUrl) {
         [content addSubview:completeBtn];
         ctrl.completeButton = completeBtn;
 
-        NSPopUpButton* picker = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(12, 52, winW - 194, 28) pullsDown:NO];
-        picker.autoresizingMask = NSViewWidthSizable | NSViewMaxYMargin;
-        picker.toolTip = @"先在网页里点播放，再选择媒体流；多个结果可能包含广告或不同画质";
-        [content addSubview:picker];
+        NSScrollView* panel = [[[NSScrollView alloc] initWithFrame:NSMakeRect(winW-panelWidth,bottomBarH,
+            panelWidth,webFrame.size.height)] autorelease];
+        panel.autoresizingMask = NSViewMinXMargin | NSViewHeightSizable;
+        panel.hasVerticalScroller = YES;
+        panel.borderType = NSLineBorder;
+        NSTableView* picker = [[NSTableView alloc] initWithFrame:panel.contentView.bounds];
+        picker.headerView = nil;
+        picker.rowHeight = 84;
+        picker.usesAlternatingRowBackgroundColors = YES;
+        NSTableColumn* column = [[[NSTableColumn alloc] initWithIdentifier:@"media"] autorelease];
+        column.width = panelWidth - 24;
+        [picker addTableColumn:column];
+        picker.delegate = ctrl;
+        picker.dataSource = ctrl;
+        picker.target = ctrl;
+        picker.action = @selector(chooseCard:);
+        picker.doubleAction = @selector(onCaptureClicked:);
+        panel.documentView = picker;
+        [content addSubview:panel];
         ctrl.streamPicker = picker;
-        NSButton* captureBtn = [[NSButton alloc] initWithFrame:NSMakeRect(winW - 176, 50, 164, 32)];
+        NSButton* toggle = [NSButton buttonWithTitle:@"媒体列表" target:ctrl action:@selector(togglePanel:)];
+        toggle.frame = NSMakeRect(winW-390,50,148,32);
+        toggle.autoresizingMask = NSViewMinXMargin | NSViewMaxYMargin;
+        [content addSubview:toggle];
+        ctrl.panelToggle = toggle;
+        NSButton* captureBtn = [[NSButton alloc] initWithFrame:NSMakeRect(winW - 240, 50, 154, 32)];
         captureBtn.bezelStyle = NSBezelStyleRounded;
-        captureBtn.title = @"播放捕获视频";
+        captureBtn.title = @"播放选中视频";
         captureBtn.keyEquivalent = @"\r";
         captureBtn.toolTip = @"使用当前网页捕获的媒体和登录信息";
         captureBtn.enabled = NO;
@@ -477,6 +560,10 @@ WebLoginOutcome WebLogin::showLoginDialog(const std::string& pageUrl) {
         captureBtn.autoresizingMask = NSViewMinXMargin | NSViewMaxYMargin;
         [content addSubview:captureBtn];
         ctrl.captureButton = captureBtn;
+        [ctrl refreshCards];
+        NSTimer* timer = [NSTimer timerWithTimeInterval:0.15 target:ctrl selector:@selector(pollPreviews:)
+            userInfo:nil repeats:YES];
+        [[NSRunLoop mainRunLoop] addTimer:timer forMode:NSModalPanelRunLoopMode];
 
         // ── 加载起始 URL ──
         [webView loadRequest:[NSURLRequest requestWithURL:url]];
@@ -484,6 +571,13 @@ WebLoginOutcome WebLogin::showLoginDialog(const std::string& pageUrl) {
         // ── 弹出模态 ──
         [window makeKeyAndOrderFront:nil];
         NSInteger response = [NSApp runModalForWindow:window];
+        [timer invalidate];
+        ctrl->previews.cancel();
+        picker.delegate = nil;
+        picker.dataSource = nil;
+        picker.target = nil;
+        toggle.target = nil;
+        ctrl.panelToggle = nil;
 
         // 隐藏窗口不会停止媒体；退出后必须拆除并释放 WKWebView。
         // 先使迟到 Cookie 回调失效，随后断开委托与控制器引用。
@@ -512,6 +606,8 @@ WebLoginOutcome WebLogin::showLoginDialog(const std::string& pageUrl) {
         [cancelBtn release];
         [useExistingBtn release];
         [completeBtn release];
+        [NSObject cancelPreviousPerformRequestsWithTarget:ctrl];
+        [NSObject cancelPreviousPerformRequestsWithTarget:picker];
         ctrl.streamPicker = nil;
         ctrl.captureButton = nil;
         [picker release];
@@ -524,16 +620,12 @@ WebLoginOutcome WebLogin::showLoginDialog(const std::string& pageUrl) {
             std::string host = extractHost(pageUrl);
             std::string mediaHost;
             std::string audioHost;
-            if (response == kWebLoginModalCapture && parseBrowserCapture(ctrl.selectedCapture.UTF8String ?: "", outcome.capturedStream)) {
+            if (response == kWebLoginModalCapture && !ctrl->selected.videoUrl.empty()) {
+                outcome.capturedStream = ctrl->selected;
                 if (outcome.capturedStream.originalUrl.empty()) outcome.capturedStream.originalUrl = pageUrl;
                 host = extractHost(outcome.capturedStream.originalUrl);
                 mediaHost = extractHost(outcome.capturedStream.videoUrl);
                 audioHost = extractHost(outcome.capturedStream.audioUrl);
-                for (NSString* payload in ctrl.captureMessages) {
-                    ExtractedStream candidate;
-                    if (parseBrowserCapture(payload.UTF8String ?: "", candidate) && !candidate.hlsSourceUrl.empty())
-                        outcome.capturedStream.hlsManifestCandidates.push_back(candidate.hlsSourceUrl);
-                }
             }
             std::vector<NetscapeCookie> playbackCookies;
             outcome.cookies.reserve(ctrl.readCookies.count);

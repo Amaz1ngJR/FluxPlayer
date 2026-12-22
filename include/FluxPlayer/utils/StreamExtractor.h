@@ -32,8 +32,12 @@ public:
     /// 检测 yt-dlp 是否已安装
     static bool isAvailable();
 
-    /// 获取 yt-dlp 可执行文件路径（优先打包版本，回退到系统 PATH）
+    /// macOS 和 Windows 仅使用随播放器部署的目录版。
     static std::string getExecutablePath();
+#if defined(__APPLE__) || defined(_WIN32)
+    /// 新部署的目录版在后台做一次离线启动，不读取网页、用户配置或 Cookie。
+    static bool warmup(const std::atomic<bool>& cancelled);
+#endif
 
     /**
      * @brief 根据 URL 构建 yt-dlp cookie 参数

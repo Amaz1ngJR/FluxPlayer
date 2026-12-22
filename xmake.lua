@@ -5,12 +5,16 @@
 add_rules("mode.debug", "mode.release")
 
 -- ===== 版本号（需与 CMakeLists.txt 的 project VERSION 保持同步） =====
-local version = "0.10.7"
+local version = "0.10.8"
 
 -- 项目基本信息
 set_project("FluxPlayer")
 set_version(version)
 set_languages("cxx17")  -- 要求 C++17 标准
+
+if is_plat("windows", "mingw") then 
+    add_requires("libcurl", {configs = {shared = false}})
+end 
 
 -- 配置阶段第一次加载 xmake.lua 时目标平台可能尚未写入缓存，因此这里按稳定的
 -- Windows 主机条件设置默认 buildir，确保首次执行 xmake f/xmake 就使用 build/windows。
@@ -201,10 +205,6 @@ rule("flux.ort.asset")
     set_extensions(".dylib")
     on_build_file(function (target, sourcefile) end)
 
-if is_plat("windows", "mingw") then
-    add_requires("libcurl", {configs = {shared = false}})
-end
-
 local function player_target(name, entry, probe_define)
 target(name)
     if is_plat("windows", "mingw") then
@@ -374,20 +374,6 @@ target(name)
         add_syslinks("GL", "X11", "pthread", "dl", "asound")  -- asound = ALSA 音频
     end
 
-    -- yt-dlp 打包路径：编译时固定，避免运行时路径推算失败
-    if is_plat("macosx") then
-        local ytdlp_path = path.join(os.projectdir(), "third_party/yt-dlp/yt-dlp_macos")
-        if os.isfile(ytdlp_path) then
-            add_defines('YTDLP_BUNDLED_PATH="' .. ytdlp_path .. '"')
-        end
-    elseif is_plat("windows") then
-        local ytdlp_path = path.join(os.projectdir(), "third_party/yt-dlp/yt-dlp.exe")
-        if os.isfile(ytdlp_path) then
-            ytdlp_path = ytdlp_path:gsub("\\", "/")
-            add_defines('YTDLP_BUNDLED_PATH="' .. ytdlp_path .. '"')
-        end
-    end
-
     -- Debug 模式：保留调试符号，关闭优化，定义 DEBUG 宏
     -- Release 模式：最高优化，去除符号表（减小文件体积）
     if is_mode("debug") then
@@ -404,15 +390,26 @@ target(name)
         add_defines("ENABLE_TCP_LOG")
     end
 
+    -- 主程序和独立探针均使用同一套目录版，不依赖 CMake 或系统 Python。
+    if is_plat("macosx", "windows") then
+        before_build(function (target)
+            local platform = target:is_plat("macosx") and "macos" or "windows-x64"
+            local src = path.join(os.projectdir(), "third_party/yt-dlp", platform)
+            local dst = path.join(target:targetdir(), "yt-dlp-runtime")
+            for _, file in ipairs(os.files(path.join(src, "**"))) do
+                local out = path.join(dst, path.relative(file, src))
+                if not os.isfile(out) or hash.md5(file) ~= hash.md5(out) then
+                    os.mkdir(path.directory(out))
+                    os.cp(file, out)
+                end
+            end
+        end)
+    end
+
     -- 构建完成后自动执行的脚本
     if entry then return end
     after_build(function (target)
         -- 增量复制辅助函数：源文件与目标 hash 相同则跳过
-        local extractor_name = is_plat("macosx") and "yt-dlp_macos" or (is_plat("windows") and "yt-dlp.exe" or nil)
-        if extractor_name then
-            local extractor = path.join(os.projectdir(), "third_party/yt-dlp", extractor_name)
-            if os.isfile(extractor) then os.cp(extractor, target:targetdir()) end
-        end
         local function cp_if_changed(src, dst_dir)
             local dst = path.join(dst_dir, path.filename(src))
             if not os.isfile(dst) or hash.md5(src) ~= hash.md5(dst) then

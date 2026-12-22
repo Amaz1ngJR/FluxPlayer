@@ -55,7 +55,8 @@
 - ⏩ 播放速度控制（候选档位 0.5x～16.0x，按启动能力检测与当前视频分辨率动态筛选，并非固定上限），音频最近邻重采样变速
 - 🚀 高倍速智能抽帧（≥2x）：本地文件 + 硬件加速时自动启用，按固定间隔保留帧（8x 时每 8 帧保留 1 帧），保持原视频 fps 渲染，避免性能瓶颈；永不丢弃 I 帧，优先丢弃 B 帧，按间隔保留 P 帧
 - 💬 内嵌字幕流解码渲染（SRT / ASS / WebVTT / mov_text），ImGui 底部居中叠加，支持 CJK 字体自动探测
-- 🌍 网页视频播放（B站、YouTube 等 1000+ 平台），自动提取真实流地址，支持 DASH 分离流合并
+- 🌍 网页视频播放（B 站、YouTube 等）：支持浏览器捕获和 yt-dlp 提取。DASH 分离轨并行读取，直接交给播放器解码，不需要先合成临时文件。
+- ⏩ 网页点播定位：HLS 可按分片索引跳转；DASH 可复用压缩包、HTTP 连接及已下载区间。具体路径取决于来源、容器和服务器的 Range 支持。
 - 🍪 Cookie 由 `CookieStore` 和 `MediaSource` 统一管理；Lua Home 只提交 `playUrl` action，不直接打开网页或承担网页登录 UI。macOS 登录网页要求用户主动播放媒体，Windows 登录网页在导航前静音；退出时分别销毁 WKWebView 或关闭 WebView2 控制器，拒绝迟到的异步结果，避免隐藏页面继续播放。Windows 静音接口不可用时明确报错；保存已有 Cookie 存储。
 - 📥 网络媒体保存：复用当前播放会话的媒体地址、画质和鉴权，支持分离音视频合并、暂停恢复、地址刷新；VOD 取消删除 `.part`，Live 停止后封口保留，禁止覆盖已有文件。
 - 🎯 画质切换（360P / 480P / 720P / 1080P）：统一命令入口，成功安装后更新画质标签及媒体快照，保持播放/暂停意图；替换前停止旧回调并重建音频格式、字幕和硬件互操作。候选提取/打开失败保留旧管线，替换后的初始化失败明确报错。候选准备已后台化，期间旧流继续播放并响应 Pause/Resume/Seek；新请求取消旧候选，仅主线程安装最新结果。安装及旧 Worker join 可能等待网络 I/O 退出。
@@ -93,6 +94,17 @@
 仓库已包含这两个平台的 FFmpeg 预编译库及 Lua 源码，无需另外安装。Windows 可在 PowerShell 中运行 `.\setup_env.ps1` 初始化 MinGW 和 Xmake 环境。
 
 DASH HTTPS Range 连接池使用 libcurl。macOS 使用系统库；Windows 的 Xmake 构建自动获取静态 libcurl，首次配置需要联网。Windows CMake 构建需先安装与工具链匹配、启用 TLS 的 libcurl 开发包（7.61+，推荐静态 Schannel 版本），必要时用 `-DCURL_ROOT=...` 指定路径。使用动态库时需自行部署对应的 DLL 及依赖。
+
+### 网页视频运行时（macOS / Windows）
+
+仓库已内置解压后的 yt-dlp 目录版。CMake 和 Xmake 按目标平台复制整套运行时，用户无需安装 Python 或系统 yt-dlp。手动分发时，请保留播放器可执行文件旁的 `yt-dlp-runtime/`，不能只复制其中的启动程序。
+
+| 平台 | 仓库来源 | 相对播放器可执行文件的入口 |
+| --- | --- | --- |
+| macOS | `third_party/yt-dlp/macos/` | `yt-dlp-runtime/yt-dlp_macos` |
+| Windows x64 | `third_party/yt-dlp/windows-x64/` | `yt-dlp-runtime/yt-dlp.exe` |
+
+进入 GUI 首页时，后台用离线 `--version` 预热。相同部署已有成功标记时跳过；直接用命令行打开媒体不依赖这一步。若提示运行时缺失，请检查入口、`_internal/base_library.zip` 和 macOS 执行权限，重新构建或安装完整目录。两端不会回退到系统 `PATH`。升级方法见 [yt-dlp 运行时说明](third_party/yt-dlp/README.md)。
 
 ### 方式一：Xmake
 
@@ -352,7 +364,7 @@ https://www.youtube.com/watch?v=...
 | RTMP | ✅ 已支持 | 直播模式（rtmp_live=live），禁用 seek |
 | HTTP / HTTPS | ✅ 已支持 | 有限 duration 的直链按 VOD，支持 Range seek、断流重连及 seek 音频门控；512KB 探测 / 2s 分析 |
 | HLS (m3u8) | ✅ 已支持 | HTTP Live Streaming，支持画质选择、断流重连 |
-| DASH (mpd) | ✅ 已支持 | 通过 DashMerger 合并视频/音频分离流，支持 seek |
+| DASH | ✅ 已支持 | 已解析为独立音视频 URL 时由 `DashMerger` 交错投递压缩包；直接输入 `.mpd` 的能力取决于 FFmpeg |
 | RTP | ⚠️ 基础支持 | 可识别协议头，无专用优化参数 |
 | SRT | ❌ 未支持 | Secure Reliable Transport |
 | WebRTC | ❌ 未支持 | 实时通信协议 |
@@ -458,10 +470,14 @@ flowchart TB
 ```mermaid
 flowchart TB
     Source["本地文件 / 网络流"] --> Input
-    Browser["BrowserCapture · 网页捕获"] -->|媒体地址与请求信息| Input
+    Browser["浏览器捕获 / yt-dlp 提取"] --> Session["ExtractedStream · 画质与鉴权"]
+    Session -->|单路或 HLS| Input
+    Session -->|DASH 分离轨| Dash["DashMerger · 双轨并行读取"]
+    Dash --> Packets["DashPacketSource · 有界压缩包队列"]
+    Packets --> Input
 
     subgraph Demux["解复用线程 · DemuxWorker"]
-        Input["Demuxer · FFmpeg 解复用"] --> Split["音视频分发"]
+        Input["Demuxer · 常规解复用或 DASH 直读"] --> Split["音视频分发"]
     end
     Split -->|视频包| VQ[(PacketQueue)]
     Split -->|音频包| AQ[(PacketQueue)]

@@ -8,6 +8,7 @@
 // 输出：每行以 PROBE 开头，便于脚本比对。
 #include "FluxPlayer/core/Player.h"
 #include "FluxPlayer/utils/Config.h"
+#include "FluxPlayer/utils/StreamExtractor.h"
 #include "FluxPlayer/core/MediaInfo.h"
 #include "FluxPlayer/utils/VideoFramePreviewer.h"
 #include "../../src/decoder/Mp4RangeCache.h"
@@ -123,6 +124,16 @@ int main(int argc, char** argv) {
     }
 
     const std::string media = argv[1];
+#if defined(__APPLE__) || defined(_WIN32)
+    if (argc == 2 && media == "--yt-dlp-warmup") {
+        FluxPlayer::Config::getInstance(); // 与 GUI 一样初始化缓存目录。
+        const auto start = Clock::now();
+        std::atomic<bool> cancelled{false};
+        const bool ready = FluxPlayer::StreamExtractor::warmup(cancelled);
+        std::printf("PROBE yt-dlp ready=%d elapsed_ms=%lld\n", ready, msSince(start));
+        return ready ? 0 : 1;
+    }
+#endif
     if (argc == 3 && std::string(argv[2]) == "--preview-cache") return previewCacheProbe(media);
     if (argc == 3 && std::string(argv[2]) == "--preview-fill") return previewCacheProbe(media, true);
     if (argc == 3 && std::string(argv[2]) == "--headless") {

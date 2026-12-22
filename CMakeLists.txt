@@ -2,7 +2,7 @@
 cmake_minimum_required(VERSION 3.16)
 
 # 声明项目名称、版本，启用 C 和 C++ 两种语言
-project(FluxPlayer VERSION 0.10.7 LANGUAGES C CXX)
+project(FluxPlayer VERSION 0.10.8 LANGUAGES C CXX)
 
 # macOS 上需要 Objective-C++ 才能编译 WebLogin_mac.mm（WKWebView 桥接层）
 if(APPLE)
@@ -235,20 +235,6 @@ foreach(_config DEBUG RELEASE RELWITHDEBINFO MINSIZEREL)
     )
 endforeach()
 
-
-# yt-dlp 打包路径：编译时固定，避免运行时路径推算失败
-if(APPLE)
-    set(YTDLP_BUNDLED_PATH "${CMAKE_CURRENT_SOURCE_DIR}/third_party/yt-dlp/yt-dlp_macos")
-elseif(WIN32)
-    set(YTDLP_BUNDLED_PATH "${CMAKE_CURRENT_SOURCE_DIR}/third_party/yt-dlp/yt-dlp.exe")
-else()
-    set(YTDLP_BUNDLED_PATH "")
-endif()
-string(REPLACE "\\" "/" YTDLP_BUNDLED_PATH "${YTDLP_BUNDLED_PATH}")
-if(EXISTS "${YTDLP_BUNDLED_PATH}")
-    target_compile_definitions(FluxPlayer PRIVATE
-        YTDLP_BUNDLED_PATH="${YTDLP_BUNDLED_PATH}")
-endif()
 
 # 传递版本号宏到代码（从 project VERSION 读取，用于 UI 显示和打包）
 target_compile_definitions(FluxPlayer PRIVATE
@@ -658,15 +644,6 @@ endif()
 #   按 PE 导入表递归解析 DLL 依赖闭包（FFmpeg + 其 codec 子依赖 + MinGW 运行时），
 #   排除 Windows 系统 DLL。两台机器装出来的内容一致，Inno Setup 只需抓 staging。
 install(TARGETS FluxPlayer RUNTIME DESTINATION .)
-# yt-dlp 可执行文件：发布版必须随程序分发到 exe 同级，
-# 否则安装到目标机后 StreamExtractor 找不到 yt-dlp（运行时报「找不到 dlp」）。
-# 运行期由 getYtDlpPath() 优先在 exe 同级目录查找。
-if(WIN32)
-    install(PROGRAMS third_party/yt-dlp/yt-dlp.exe DESTINATION .)
-elseif(APPLE)
-    install(PROGRAMS third_party/yt-dlp/yt-dlp_macos DESTINATION .)
-endif()
-
 
 install(DIRECTORY third_party/cctv_h5e/ DESTINATION licenses/cctv_h5e)
 install(DIRECTORY assets/shaders/ DESTINATION shaders)
@@ -751,8 +728,22 @@ if(WIN32)
     ")
 endif()
 
-if(EXISTS "${YTDLP_BUNDLED_PATH}")
-    add_custom_command(TARGET FluxPlayer POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${YTDLP_BUNDLED_PATH}" $<TARGET_FILE_DIR:FluxPlayer>
+if(APPLE OR WIN32)
+    if(APPLE)
+        set(_dlp_source "${CMAKE_CURRENT_SOURCE_DIR}/third_party/yt-dlp/macos")
+    else()
+        set(_dlp_source "${CMAKE_CURRENT_SOURCE_DIR}/third_party/yt-dlp/windows-x64")
+    endif()
+    # file(COPY) 在 CMake 3.16 也保留权限和时间戳，避免增量构建重复触发预热。
+    file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/copy_ytdlp.cmake"
+        "file(COPY [=[${_dlp_source}/]=] DESTINATION [=[${FLUXPLAYER_RUNTIME_OUTPUT_DIR}/yt-dlp-runtime]=] USE_SOURCE_PERMISSIONS)\n")
+    add_custom_target(FluxPlayerYtDlp
+        COMMAND ${CMAKE_COMMAND} -P "${CMAKE_CURRENT_BINARY_DIR}/copy_ytdlp.cmake"
         VERBATIM)
+    foreach(_target FluxPlayer FluxPlayerProbe FluxPlayerRecordProbe)
+        if(TARGET ${_target})
+            add_dependencies(${_target} FluxPlayerYtDlp)
+        endif()
+    endforeach()
+    install(DIRECTORY "${_dlp_source}/" DESTINATION yt-dlp-runtime USE_SOURCE_PERMISSIONS)
 endif()

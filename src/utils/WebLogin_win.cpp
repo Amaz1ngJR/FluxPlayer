@@ -21,12 +21,14 @@
  *   WebView2Loader.dll，DLL 随应用分发，与系统 WebView2 Runtime 分开部署；
  * - 异步流程通过私有消息泵驱动：模态期间持续 GetMessage/DispatchMessage，
  *   保证 WebView2 的回调能被处理；
- * - 「完成登录」点击后异步读取所有 cookies，回调里用 PostMessage 通知主流程退出循环。
+ * - 「使用网页登录状态」点击后异步读取所有 cookies，回调里用 PostMessage 通知主流程退出循环。
  */
 
 #include "FluxPlayer/utils/WebLogin.h"
 #include "FluxPlayer/utils/Logger.h"
 #include "FluxPlayer/utils/BrowserCapture.h"
+#include "BrowserMediaCatalog.h"
+#include "BrowserPreviewService.h"
 #include "FluxPlayer/utils/BrowserRefresh.h"
 #include <memory>
 
@@ -257,8 +259,16 @@ struct LoginContext {
     HWND useExistingBtn = nullptr;
     HWND cancelBtn = nullptr;
     HWND captureBtn = nullptr;
-    HWND streamPicker = nullptr;
-    std::vector<ExtractedStream> captures;
+    HWND mediaList = nullptr;
+    HWND panelToggle = nullptr;
+    HWND capturePath = nullptr;
+    HWND dlpPath = nullptr;
+    bool panelOpen = true;
+    bool reorderPending = false;
+    int clickedSlot = -1;
+    BrowserMediaCatalog catalog;
+    BrowserPreviewService previews;
+    std::vector<int> rows;
     ExtractedStream selectedCapture;
     bool readingCookies = false;
     // 捕获后为真：此后每个新文档都必须重新进入暂停态。
@@ -287,17 +297,92 @@ struct LoginContext {
 constexpr UINT WM_FP_QUIT_LOGIN = WM_USER + 1;
 constexpr UINT WM_FP_READ_COOKIES = WM_USER + 2;
 constexpr UINT_PTR kMediaHandoffTimer = 73;
+constexpr UINT_PTR kPreviewTimer = 74;
 
 // 控件 ID
 constexpr int kIdComplete = 1001;
 constexpr int kIdCancel = 1002;
 constexpr int kIdUseExisting = 1003;
 constexpr int kIdCapture = 1004;
+constexpr int kIdMediaList = 1005;
+constexpr int kIdPanelToggle = 1006;
+
+RECT webBounds(const LoginContext& ctx, RECT rc) {
+    const LONG panelWidth = (std::clamp)(rc.right / 3, 300L, 380L);
+    if (ctx.panelOpen) rc.right = (std::max)(0L, rc.right - panelWidth);
+    rc.bottom = (std::max)(0L, rc.bottom - 76);
+    return rc;
+}
+
+void refreshCards(LoginContext& ctx) {
+    const HWND list = ctx.mediaList;
+    if (!list || ctx.readingCookies || ctx.pageMediaSuspended) return;
+    // 鼠标按下到松开期间保持行号稳定，避免选中刚重排到该位置的其他视频。
+    ctx.reorderPending = !ctx.catalog.cards.empty() && GetCapture() == list;
+    if (ctx.reorderPending) return;
+    auto rows = ctx.catalog.rows();
+    if (rows != ctx.rows) {
+        const auto top = SendMessageW(list, LB_GETTOPINDEX, 0, 0);
+        ctx.rows = std::move(rows);
+        SendMessageW(list, LB_SETCOUNT, ctx.rows.size(), 0);
+        const auto pinned = std::find(ctx.rows.begin(), ctx.rows.end(), ctx.catalog.pinned);
+        const auto selected = ctx.catalog.pinned >= 0 && pinned != ctx.rows.end() ? pinned - ctx.rows.begin() : 0;
+        if (!ctx.rows.empty()) {
+            SendMessageW(list, LB_SETCURSEL, selected, 0);
+            SendMessageW(list, LB_SETTOPINDEX, top, 0);
+        } else {
+            ctx.clickedSlot = -1;
+            ctx.previews.cancel(); // SPA 路由切换也会清空目录。
+        }
+    }
+    InvalidateRect(list, nullptr, FALSE);
+    EnableWindow(ctx.captureBtn, !ctx.rows.empty());
+}
 
 LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     auto* ctx = reinterpret_cast<LoginContext*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
 
     switch (msg) {
+    case WM_MEASUREITEM:
+        if (wp == kIdMediaList) {
+            reinterpret_cast<MEASUREITEMSTRUCT*>(lp)->itemHeight = BrowserCard::height + 6;
+            return TRUE;
+        }
+        break;
+    case WM_DRAWITEM: {
+        if (!ctx || wp != kIdMediaList) break;
+        auto& d = *reinterpret_cast<DRAWITEMSTRUCT*>(lp);
+        const bool selected = (d.itemState & ODS_SELECTED) != 0;
+        FillRect(d.hDC, &d.rcItem, GetSysColorBrush(selected ? COLOR_HIGHLIGHT : COLOR_WINDOW));
+        if (d.itemID >= ctx->rows.size()) return TRUE;
+        const int slot = ctx->rows[d.itemID];
+        if (slot >= 0 && static_cast<size_t>(slot) >= ctx->catalog.cards.size()) return TRUE;
+        RECT text = d.rcItem;
+        text.left += 4;
+        if (slot >= 0 && ctx->catalog.cards[slot].rgba.size() == BrowserCard::width * BrowserCard::height * 4) {
+            BITMAPINFO info{};
+            info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+            info.bmiHeader.biWidth = BrowserCard::width;
+            info.bmiHeader.biHeight = -BrowserCard::height;
+            info.bmiHeader.biPlanes = 1;
+            info.bmiHeader.biBitCount = 32;
+            info.bmiHeader.biCompression = BI_RGB;
+            auto bgra = ctx->catalog.cards[slot].rgba;
+            for (size_t i = 0; i < bgra.size(); i += 4) std::swap(bgra[i], bgra[i+2]);
+            SetDIBitsToDevice(d.hDC, text.left, text.top + 3, BrowserCard::width, BrowserCard::height,
+                              0, 0, 0, BrowserCard::height, bgra.data(), &info, DIB_RGB_COLORS);
+            text.left += BrowserCard::width + 8;
+        }
+        text.top += 3;
+        text.right -= 4;
+        const auto label = utf8ToWide(ctx->catalog.label(slot));
+        const auto color = SetTextColor(d.hDC, GetSysColor(selected ? COLOR_HIGHLIGHTTEXT : COLOR_WINDOWTEXT));
+        const auto mode = SetBkMode(d.hDC, TRANSPARENT);
+        DrawTextW(d.hDC, label.c_str(), -1, &text, DT_WORDBREAK | DT_END_ELLIPSIS | DT_NOPREFIX);
+        SetBkMode(d.hDC, mode);
+        SetTextColor(d.hDC, color);
+        return TRUE;
+    }
     case WM_GETMINMAXINFO: {
         auto* limits = reinterpret_cast<MINMAXINFO*>(lp);
         limits->ptMinTrackSize.x = 680;
@@ -305,20 +390,23 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
     case WM_SIZE: {
-        if (ctx) {
+        if (ctx && wp != SIZE_MINIMIZED) {
             RECT rc; GetClientRect(hwnd, &rc);
-            const int btnH = 78;
+            const RECT webRc = webBounds(*ctx, rc);
             // 按钮位置不依赖 WebView2 controller（异步创建）：
             // 第一次 WM_SIZE 触发时 controller 仍为 null，但按钮必须立即可见，
             // 否则用户只能点窗口右上角红叉关闭，相当于取消，不会读到 cookie。
-            if (ctx->completeBtn) MoveWindow(ctx->completeBtn, rc.right - 130, rc.bottom - 32, 120, 28, TRUE);
-            if (ctx->cancelBtn)   MoveWindow(ctx->cancelBtn,   rc.right - 250, rc.bottom - 32, 100, 28, TRUE);
-            if (ctx->useExistingBtn) MoveWindow(ctx->useExistingBtn, 10, rc.bottom - 32, 360, 28, TRUE);
-            if (ctx->streamPicker) MoveWindow(ctx->streamPicker, 10, rc.bottom - 70, rc.right - 190, 240, TRUE);
-            if (ctx->captureBtn) MoveWindow(ctx->captureBtn, rc.right - 170, rc.bottom - 72, 160, 28, TRUE);
+            if (ctx->capturePath) MoveWindow(ctx->capturePath, 10, rc.bottom - 72, rc.right - 408, 28, TRUE);
+            if (ctx->dlpPath) MoveWindow(ctx->dlpPath, 10, rc.bottom - 32, rc.right - 408, 28, TRUE);
+            if (ctx->completeBtn) MoveWindow(ctx->completeBtn, rc.right - 238, rc.bottom - 32, 148, 28, TRUE);
+            if (ctx->cancelBtn)   MoveWindow(ctx->cancelBtn,   rc.right - 80, rc.bottom - 32, 70, 28, TRUE);
+            if (ctx->useExistingBtn) MoveWindow(ctx->useExistingBtn, rc.right - 394, rc.bottom - 32, 148, 28, TRUE);
+            if (ctx->mediaList && ctx->panelOpen)
+                MoveWindow(ctx->mediaList, webRc.right, 0, rc.right - webRc.right, webRc.bottom, TRUE);
+            if (ctx->panelToggle) MoveWindow(ctx->panelToggle, rc.right - 394, rc.bottom - 72, 148, 28, TRUE);
+            if (ctx->captureBtn) MoveWindow(ctx->captureBtn, rc.right - 238, rc.bottom - 72, 148, 28, TRUE);
             // WebView 区域只在 controller 就绪后才有效
             if (ctx->controller) {
-                RECT webRc{ rc.left, rc.top, rc.right, rc.bottom - btnH };
                 ctx->controller->put_Bounds(webRc);
             }
         }
@@ -327,6 +415,36 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_COMMAND: {
         if (!ctx || ctx->modalResult != ModalResult::None) return 0;
         const int id = LOWORD(wp);
+        if (id == kIdPanelToggle) {
+            ctx->panelOpen = !ctx->panelOpen;
+            SetWindowTextW(ctx->panelToggle, ctx->panelOpen ? L"收起媒体列表" : L"展开媒体列表");
+            ShowWindow(ctx->mediaList, ctx->panelOpen ? SW_SHOWNA : SW_HIDE);
+            SendMessageW(hwnd, WM_SIZE, 0, 0);
+            return 0;
+        }
+        if (id == kIdMediaList) {
+            if (ctx->readingCookies || ctx->pageMediaSuspended) return 0;
+            const auto index = SendMessageW(ctx->mediaList, LB_GETCURSEL, 0, 0);
+            if (static_cast<size_t>(index) >= ctx->rows.size()) return 0;
+            const int slot = ctx->rows[index];
+            if (HIWORD(wp) == LBN_SELCHANGE) {
+                ctx->clickedSlot = slot;
+                if (slot == BrowserMediaCatalog::more) {
+                    ctx->catalog.expanded = true;
+                    refreshCards(*ctx);
+                } else {
+                    ctx->catalog.pinned = slot;
+                    const auto preview = ctx->catalog.cards[slot].preview;
+                    if (preview == BrowserCard::Preview::Failed || preview == BrowserCard::Preview::Deferred) {
+                        ctx->previews.retry(ctx->catalog, slot);
+                        InvalidateRect(ctx->mediaList, nullptr, FALSE);
+                    }
+                }
+            } else if (HIWORD(wp) == LBN_DBLCLK && slot >= 0 && slot == ctx->clickedSlot) {
+                SendMessageW(hwnd, WM_COMMAND, kIdCapture, 0);
+            }
+            return 0;
+        }
         if (id == kIdCancel) {
             ctx->modalResult = ModalResult::Cancel;
             PostMessageW(hwnd, WM_FP_QUIT_LOGIN, 0, 0);
@@ -339,13 +457,16 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         if (id == kIdComplete || id == kIdCapture) {
             if (!ctx->webView) return 0;
-            if (ctx->readingCookies || ctx->handoffPending) return 0;
+            if (ctx->readingCookies || ctx->pageMediaSuspended) return 0;
             if (id == kIdCapture) {
-                LRESULT index = SendMessageW(ctx->streamPicker, CB_GETCURSEL, 0, 0);
-                if (index == CB_ERR || static_cast<size_t>(index) >= ctx->captures.size()) return 0;
-                ctx->selectedCapture = ctx->captures[index];
-                for (const auto& candidate : ctx->captures)
-                    if (!candidate.hlsSourceUrl.empty()) ctx->selectedCapture.hlsManifestCandidates.push_back(candidate.hlsSourceUrl);
+                LRESULT index = SendMessageW(ctx->mediaList, LB_GETCURSEL, 0, 0);
+                if (static_cast<size_t>(index) >= ctx->rows.size()) return 0;
+                const int slot = ctx->rows[index];
+                if (static_cast<size_t>(slot) >= ctx->catalog.cards.size()) return 0;
+                ctx->selectedCapture = ctx->catalog.cards[slot].stream;
+                if (ctx->selectedCapture.originalUrl.empty()) ctx->selectedCapture.originalUrl = ctx->startUrlUtf8;
+                for (const auto& card : ctx->catalog.cards)
+                    if (!card.stream.hlsSourceUrl.empty()) ctx->selectedCapture.hlsManifestCandidates.push_back(card.stream.hlsSourceUrl);
                 if (ctx->selectedCapture.webMedia != WebMediaState::Native &&
                     ctx->selectedCapture.cctvProtection == CctvProtectionMode::None) {
                     const wchar_t* text = ctx->selectedCapture.webMedia == WebMediaState::Scheduling
@@ -358,6 +479,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 }
             } else {
                 ctx->selectedCapture = ExtractedStream{}; // 完成登录选择 yt-dlp，与捕获流独立。
+                ctx->previews.cancel();
                 ctx->pageMediaSuspended = true;
                 ctx->webView->ExecuteScript(utf8ToWide(browserMediaSuspendScript()).c_str(),nullptr);
                 // Cookies only; Close destroys the page before yt-dlp starts.
@@ -367,10 +489,11 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             // 捕获即交接：先让网页媒体停下，且退出前不再自动恢复。
             ctx->pageMediaSuspended = true;
             ctx->handoffPending = true;
+            ctx->previews.cancel();
             ctx->confirmationTicks = 0;
             EnableWindow(ctx->completeBtn,FALSE);
             EnableWindow(ctx->captureBtn,FALSE);
-            EnableWindow(ctx->streamPicker,FALSE);
+            EnableWindow(ctx->mediaList,FALSE);
             if (!SetTimer(hwnd,kMediaHandoffTimer,100,nullptr)) {
                 ctx->error = "无法启动网页暂停确认";
                 ctx->modalResult = ModalResult::Failed;
@@ -381,6 +504,13 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         break;
     }
     case WM_TIMER: {
+        if (ctx && wp == kPreviewTimer) {
+            if (ctx->running.load() && ctx->modalResult == ModalResult::None && !ctx->readingCookies &&
+                !ctx->handoffPending && !ctx->pageMediaSuspended &&
+                (ctx->previews.tick(ctx->catalog) || ctx->reorderPending))
+                refreshCards(*ctx);
+            return 0;
+        }
         if (!ctx || wp != kMediaHandoffTimer || !ctx->handoffPending) break;
         if (++ctx->confirmationTicks > 30) {
             KillTimer(hwnd,kMediaHandoffTimer);
@@ -416,7 +546,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             EnableWindow(ctx->useExistingBtn, FALSE);
             EnableWindow(ctx->completeBtn, FALSE);
             EnableWindow(ctx->captureBtn, FALSE);
-            EnableWindow(ctx->streamPicker, FALSE);
+            EnableWindow(ctx->mediaList, FALSE);
             SetWindowTextW(ctx->completeBtn, L"读取登录信息中…");
 
             // 异步读取所有 cookies
@@ -702,7 +832,7 @@ WebLoginOutcome WebLogin::showLoginDialog(const std::string& pageUrl) {
     ctx.host = extractHost(pageUrl);
 
     HWND hwnd = CreateWindowExW(
-        0, cls, L"FluxPlayer 网页视频 — 浏览器捕获 / yt-dlp",
+        0, cls, L"FluxPlayer 网络视频 — 选择提取方式：网页捕获 或 yt-dlp",
         WS_OVERLAPPEDWINDOW | WS_VISIBLE,
         CW_USEDEFAULT, CW_USEDEFAULT, 1000, 760,
         nullptr, nullptr, hInst, nullptr);
@@ -718,25 +848,34 @@ WebLoginOutcome WebLogin::showLoginDialog(const std::string& pageUrl) {
     ctx.cancelBtn = CreateWindowExW(0, L"BUTTON", L"取消",
         WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
         0, 0, 0, 0, hwnd, (HMENU)(INT_PTR)kIdCancel, hInst, nullptr);
-    ctx.completeBtn = CreateWindowExW(0, L"BUTTON", L"完成登录",
+    ctx.capturePath = CreateWindowExW(0, L"STATIC", L"① 网页捕获   在网页播放，从列表选视频",
+        WS_CHILD | WS_VISIBLE | SS_CENTERIMAGE | SS_ENDELLIPSIS, 0, 0, 0, 0, hwnd, nullptr, hInst, nullptr);
+    ctx.dlpPath = CreateWindowExW(0, L"STATIC", L"② yt-dlp     直接解析原始网页地址",
+        WS_CHILD | WS_VISIBLE | SS_CENTERIMAGE | SS_ENDELLIPSIS, 0, 0, 0, 0, hwnd, nullptr, hInst, nullptr);
+    ctx.completeBtn = CreateWindowExW(0, L"BUTTON", L"使用网页登录状态",
         WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
         0, 0, 0, 0, hwnd, (HMENU)(INT_PTR)kIdComplete, hInst, nullptr);
     ctx.useExistingBtn = CreateWindowExW(0, L"BUTTON",
         CookieStore::hasCookiesForUrl(pageUrl)
-            ? L"不登录，使用已有 Cookie 继续"
-            : L"不登录，直接继续（暂无可用 Cookie）",
+            ? L"使用已保存登录状态"
+            : L"匿名提取",
         WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
         0, 0, 0, 0, hwnd, (HMENU)(INT_PTR)kIdUseExisting, hInst, nullptr);
     // 控件初始化完成即可继续，不必等待网页加载或登录。
     EnableWindow(ctx.completeBtn, FALSE);
     ShowWindow(ctx.useExistingBtn, SW_SHOW);
-    ctx.streamPicker = CreateWindowExW(0, L"COMBOBOX", L"",
-        WS_CHILD | WS_VISIBLE | WS_VSCROLL | CBS_DROPDOWNLIST,
-        0, 0, 0, 0, hwnd, nullptr, hInst, nullptr);
-    ctx.captureBtn = CreateWindowExW(0, L"BUTTON", L"播放捕获视频",
+    ctx.mediaList = CreateWindowExW(WS_EX_CLIENTEDGE, L"LISTBOX", L"",
+        WS_CHILD | WS_VISIBLE | WS_VSCROLL | WS_TABSTOP | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT |
+        LBS_OWNERDRAWFIXED | LBS_NODATA,
+        0, 0, 0, 0, hwnd, reinterpret_cast<HMENU>(kIdMediaList), hInst, nullptr);
+    ctx.panelToggle = CreateWindowExW(0, L"BUTTON", L"收起媒体列表",
+        WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
+        0, 0, 0, 0, hwnd, reinterpret_cast<HMENU>(kIdPanelToggle), hInst, nullptr);
+    ctx.captureBtn = CreateWindowExW(0, L"BUTTON", L"播放选中视频",
         WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON,
         0, 0, 0, 0, hwnd, (HMENU)(INT_PTR)kIdCapture, hInst, nullptr);
     EnableWindow(ctx.captureBtn, FALSE);
+    if (!SetTimer(hwnd, kPreviewTimer, 150, nullptr)) LOG_WARN("WebLogin: 无法启动媒体预览定时器");
     // 触发首次布局
     SendMessageW(hwnd, WM_SIZE, 0, 0);
 
@@ -827,7 +966,7 @@ WebLoginOutcome WebLogin::showLoginDialog(const std::string& pageUrl) {
                                 return S_OK;
                             }
                             RECT rc; GetClientRect(hwnd, &rc);
-                            rc.bottom -= 78;
+                            rc = webBounds(ctx, rc);
                             HRESULT captureResult = wv->add_WebMessageReceived(
                                 MakeEvent<ICoreWebView2WebMessageReceivedEventHandler, ICoreWebView2WebMessageReceivedEventArgs>(
                                     IID_ICoreWebView2WebMessageReceivedEventHandler,
@@ -839,51 +978,7 @@ WebLoginOutcome WebLogin::showLoginDialog(const std::string& pageUrl) {
                                         std::string message = wideToUtf8(raw);
                                         CoTaskMemFree(raw);
                                         if (logBrowserNetworkObservation(message)) return S_OK;
-                                        ExtractedStream stream;
-                                        if (!parseBrowserCapture(message, stream)) return S_OK;
-                                        for (auto& previous : ctx.captures) {
-                                            if (!sameBrowserCapture(previous, stream)) continue;
-                                            if (!stream.qualities.empty()) {
-                                                const auto index = static_cast<size_t>(&previous - ctx.captures.data());
-                                                const auto selected = SendMessageW(ctx.streamPicker, CB_GETCURSEL, 0, 0);
-                                                auto label = utf8ToWide(stream.title);
-                                                for (const auto& q : stream.qualities)
-                                                    if (q.formatId == stream.selectedFormatId) label += utf8ToWide(" · " + q.label);
-                                                previous = stream;
-                                                SendMessageW(ctx.streamPicker, CB_DELETESTRING, index, 0);
-                                                SendMessageW(ctx.streamPicker, CB_INSERTSTRING, index, reinterpret_cast<LPARAM>(label.c_str()));
-                                                if (selected != CB_ERR) SendMessageW(ctx.streamPicker, CB_SETCURSEL, selected, 0);
-                                                return S_OK;
-                                            }
-                                            if (stream.webMedia != WebMediaState::Native) previous.webMedia = stream.webMedia;
-                                            if (stream.cctvProtection != CctvProtectionMode::None && previous.cctvProtection == CctvProtectionMode::None) {
-                                                previous.cctvProtection = stream.cctvProtection;
-                                                const auto index = static_cast<size_t>(&previous - ctx.captures.data());
-                                                const auto selected = SendMessageW(ctx.streamPicker, CB_GETCURSEL, 0, 0);
-                                                const auto clean = previous.videoUrl.substr(0, previous.videoUrl.find_first_of("?#"));
-                                                const auto label = utf8ToWide("[央视原生] " + std::to_string(index + 1) + ". " + clean);
-                                                SendMessageW(ctx.streamPicker, CB_DELETESTRING, index, 0);
-                                                SendMessageW(ctx.streamPicker, CB_INSERTSTRING, index, reinterpret_cast<LPARAM>(label.c_str()));
-                                                if (selected != CB_ERR) SendMessageW(ctx.streamPicker, CB_SETCURSEL, selected, 0);
-                                            }
-                                            return S_OK;
-                                        }
-                                        if (ctx.captures.size() >= 128) return S_OK;
-                                        if (stream.originalUrl.empty()) stream.originalUrl = ctx.startUrlUtf8;
-                                        auto cleanUrl = stream.videoUrl.substr(0, stream.videoUrl.find_first_of("?#"));
-                                        auto label = utf8ToWide(std::to_string(ctx.captures.size() + 1) + ". " + cleanUrl);
-                                        if (stream.platform == "InlinePlaylist") label = L"网页生成的完整播放清单";
-                                        if (!stream.qualities.empty()) label = utf8ToWide("音视频 · " + stream.title);
-                                        if (!stream.qualities.empty())
-                                            for (const auto& quality : stream.qualities)
-                                                if (quality.formatId == stream.selectedFormatId) label += utf8ToWide(" · " + quality.label);
-                                        if (stream.cctvProtection != CctvProtectionMode::None) label = L"[央视原生] " + label;
-                                        const bool inlinePlaylist = stream.platform == "InlinePlaylist";
-                                        ctx.captures.push_back(std::move(stream));
-                                        SendMessageW(ctx.streamPicker, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label.c_str()));
-                                        if (ctx.captures.size() == 1 || inlinePlaylist) SendMessageW(ctx.streamPicker, CB_SETCURSEL, ctx.captures.size() - 1, 0);
-                                        EnableWindow(ctx.captureBtn, TRUE);
-                                        LOG_INFO("WebLogin: 捕获到可选媒体流 count=" + std::to_string(ctx.captures.size()));
+                                        if (!ctx.handoffPending && ctx.catalog.receive(message)) refreshCards(ctx);
                                         return S_OK;
                                     }).Get(), &ctx.captureToken);
                             HRESULT navResult = wv->add_NavigationStarting(
@@ -893,8 +988,11 @@ WebLoginOutcome WebLogin::showLoginDialog(const std::string& pageUrl) {
                                         auto& ctx = *state.Get();
                                         if (ctx.pageMediaSuspended) { args->put_Cancel(TRUE); return S_OK; }
                                         if (!ctx.running.load() || ctx.readingCookies) return S_OK;
-                                        ctx.captures.clear();
-                                        SendMessageW(ctx.streamPicker, CB_RESETCONTENT, 0, 0);
+                                        ctx.previews.cancel();
+                                        ctx.catalog = {};
+                                        ctx.clickedSlot = -1;
+                                        ctx.rows.clear();
+                                        SendMessageW(ctx.mediaList, LB_SETCOUNT, 0, 0);
                                         EnableWindow(ctx.captureBtn, FALSE);
                                         return S_OK;
                                     }).Get(), &ctx.navigationToken);
@@ -912,7 +1010,7 @@ WebLoginOutcome WebLogin::showLoginDialog(const std::string& pageUrl) {
                                     }).Get(), &ctx.completedToken);
                             // Registration completes before navigation so early player requests are observed.
                             // 登录期间允许用户自己点播放；交接后由守护脚本暂停并阻止重播。
-                            const std::string pageScript = std::string(browserMediaGuardScript(false)) + "\n" + browserCaptureScript();
+                            const std::string pageScript = std::string(browserMediaGuardScript(false)) + "\n" + browserCaptureScript(true);
                             HRESULT scriptResult = wv->AddScriptToExecuteOnDocumentCreated(
                                 utf8ToWide(pageScript).c_str(),
                                 MakeCallback<ICoreWebView2AddScriptToExecuteOnDocumentCreatedCompletedHandler, const wchar_t>(
@@ -979,6 +1077,8 @@ WebLoginOutcome WebLogin::showLoginDialog(const std::string& pageUrl) {
     // 先失效，再关闭页面。Close 结束网页媒体，Stop 只取消导航，不能替代 Close。
     ctx.running = false;
     KillTimer(hwnd,kMediaHandoffTimer);
+    KillTimer(hwnd, kPreviewTimer);
+    ctx.previews.cancel();
     SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
     ctx.hwnd = nullptr;
     if (ctx.webView) {

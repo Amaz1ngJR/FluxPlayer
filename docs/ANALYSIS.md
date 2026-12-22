@@ -2,7 +2,7 @@
 
 ## 1. 一分钟看懂播放架构
 
-FluxPlayer 是单进程、多线程的 C++20 播放器。**主线程决定播什么、何时画；Worker 负责读包和解码；音频设备决定声音实际播到哪里。** 先看一次普通音视频播放，暂时忽略网页解析、皮肤和导出。下图实线表示调用或数据传递，虚线表示时钟反馈，不是目录依赖图。
+FluxPlayer 的播放核心采用 C++17 和多线程架构。**主线程决定播什么、何时画；Worker 负责读包和解码；音频设备决定声音实际播到哪里。** 网页解析可启动独立的 yt-dlp 子进程。下图实线表示调用或数据传递，虚线表示时钟反馈，不是目录依赖图。
 
 ```mermaid
 flowchart TB
@@ -225,21 +225,22 @@ flowchart TD
     Kind -->|"本地文件 / 直链 / RTSP / RTMP"| DemuxOpen["Demuxer::open<br/>headers · Cookie · 保护模块 · 超时"]
     Kind -->|"网页视频"| Capture["BrowserCapture<br/>WebView2 / WKWebView 观察媒体请求"]
 
-    Capture -->|"提取失败"| Ytdlp["StreamExtractor<br/>yt-dlp 兜底"]
+    Kind -->|"网页：选择提取或使用已保存的 Cookie"| Ytdlp["StreamExtractor<br/>yt-dlp JSON"]
     Capture --> ES["ExtractedStream<br/>URL · headers · cookies · 画质列表 · DASH/直播标记 · 元数据"]
     Ytdlp --> ES
 
     ES --> HLS["HlsStreamResolver<br/>主清单 → 画质列表"]
     ES --> Refresh["MediaSourceResolver<br/>签名过期 → 同画质刷新"]
-    ES --> Dash["DashMerger<br/>双路并行打开 → 轨道快照"]
-    ES --> DemuxOpen
+    ES -->|分离轨| Dash["DashMerger<br/>双路并行打开 → 轨道快照"]
+    ES -->|单路| DemuxOpen
 
     HLS --> DemuxOpen
-    Dash --> DemuxOpen
+    Dash --> DashOpen["Demuxer::openDash<br/>复制轨道描述和时长"]
     Dash --> DirectSeek["打开 / 切换画质 / Seek<br/>双轨验证 → 有界 AVPacket 队列"]
     DirectSeek -->|复用轨道描述，按原时间基送包| PacketRead["Demuxer::readPacket"]
 
     DemuxOpen --> Install["Player::open 安装事务<br/>拓扑确定 → 建组件 → 快照 MediaInfo"]
+    DashOpen --> Install
     Install --> Topo{"播放拓扑"}
     Topo -->|"视频 + 音频"| Full["双 DecodeWorker + AudioOutput<br/>音频主时钟"]
     Topo -->|"仅视频 / 音频设备失败"| Fallback["拆音频播放分支<br/>外部主时钟"]
@@ -373,7 +374,28 @@ sequenceDiagram
 - **暂停与缺轨**：暂停时允许更新画面，保留待播 PCM，恢复播放后才放行。纯音频或视频已耗尽时不等画面；纯视频不等 PCM。音频先耗尽而视频仍在继续时，切换到外部时钟。已确认的流尾与暂时缺包分别处理。
 - **测量边界**：`seekInternal()` 会预写 `lastRenderedPTS_`，不能用它证明画面已经更新。探针分别记录入队、交换缓冲与有效 PCM 提交，验收方法见 §16.4。
 
-### 7.3 长 GOP 定位与倍速追赶
+### 7.3 网页点播的定位路径
+
+**HLS**：`HlsStreamResolver` 在后台解析点播清单。可验证的静态清单可以从目标分片构建候选输入，复用初始化段并校验时间轴。直播、滑动窗口和不支持的清单不能套用这个索引。`HlsSeekDeadline` 限制准备与恢复耗时，失败时由控制路径决定重试或回到原生定位。
+
+**DASH**：分离轨按以下顺序尝试复用，前一条不满足时才重建输入。
+
+1. `Player` 尝试在已排队的帧或压缩包覆盖范围内前跳。`DashPacketSource::rewind` 还能从当前输入的连续历史中回放，要求视频关键帧、DTS 和音频覆盖同时成立。
+2. `DemuxWorker` 创建私有候选。`DashMerger` 并行打开两轨、定位并读取首包，保留原时基；`DashSeekIndex` 的平坦 sidx v0/v1 只作提示，首包 PTS 和独立访问点不匹配时按原目标重新定位。
+3. 视频先就绪时，已验证的压缩包可交给原 `DecodeWorker` 预滚。`PacketQueue` 暂缓目标帧提交，直到双轨验证通过；候选失败、被抢占或停止时使临时代次失效。已预送的包仍经过历史与录制路径，不重复送解码器。
+4. 同一媒体会话可复用网络资源，但不共享 AVIO 游标和解封装上下文。`DashPacketSource` 直接投递 `AVPacket`，无需中间 MKV 或 IPC 管道。
+
+| 层次 | 作用与边界 |
+| --- | --- |
+| `DashHttpPool` | macOS / Windows 上符合条件的 yt-dlp 直连 HTTPS 点播按轨维护两个连接槽。初始探测和定位优先槽 0，视频续读优先槽 1。代理及不支持的请求回退 FFmpeg。 |
+| `DashRangeStream` | 每个读取器一个在途窗口。已知总长时按完整的 32 KiB 块交付，最后一块等待请求成功。新定位期间旧播放暂缓读取，取消或失败后解除等待。 |
+| `Mp4RangeCache` | 每轨 32 MiB，最多保护四个定位区间，每个不超过 4 MiB，保护区计入原预算。URL、请求头或 Cookie 改变时不复用旧会话缓存。 |
+| `DashPacketSource` | 候选间不共享包队列。历史保留最多 2048 包、12 MiB，与网络压缩块缓存独立。 |
+| `HotGop` / `HardwarePreroll` | 短尾解码结果与压缩块是不同层次。压缩数据全部命中仍可能需要恢复参考链。AVC 预滚仅在确认目标前非参考切片时省略提交，保留完整回放链，不据耗时切换软硬解。 |
+
+排查回跳先看 `DASH_GOP` 的 `full` 和 `fetched`，再对比 `SEEK_PROFILE` 的 `packetWaitMs` 与 `hardwareMs`。`DASH_HTTP` 包括后台续读，不能直接相加为定位耗时。详见[探针与对照方法](../tests/integration/README.md)。
+
+### 7.4 长 GOP 定位与倍速追赶
 
 点播定位需要从可解码的位置向前解码。`VideoDecoder::canSkipDuringSeek()` 仅对具有有效 PTS、远离目标的 H.264/HEVC 非关键包允许跳过非参考帧；目标前至少保留 0.5 秒的正常解码区间。未到目标的画面在格式转换前丢弃。预解码 PTS 持续推进时，`DecodeWorker` 可在有限时间内重置对齐计时器。对齐预算不是端到端耗时上限，参考帧密集或网络读取慢时仍需等待。
 
@@ -500,7 +522,8 @@ flowchart TB
 ## 13. 配置、资源与日志
 
 - **配置**：`fluxplayer.ini`（`fluxplayer.ini.sample` 为模板），`Config` 单例内部互斥；`checkAndReload()` 检测 mtime 热重载；写回走 `AtomicFile` 防写坏。
-- **资源定位**：`Config::getResourcePath()` 相对可执行文件查找；运行资源（`shaders/`、字体、`yt-dlp`、`skins/`、`pic2.png`、超分模型 `models/realesrgan/`）按安装器要求放在 exe 旁，CMake 与 xmake 的安装规则需保持一致（`install()` 仅 CMake 提供）。
+- **资源定位**：`Config::getResourcePath()` 相对可执行文件查找着色器、字体、皮肤和模型。macOS / Windows 的 `StreamExtractor` 单独定位可执行文件旁的 `yt-dlp-runtime/`。CMake、Xmake 和发布脚本均须保留目录结构、`_internal` 和可执行权限。
+- **提取器预热**：`main.cpp` 在 GUI 首页循环外创建 `ExtractorWarmup`，后台执行 `--ignore-config --no-plugin-dirs --version`。成功后在 `Config::getAppDataDir()` 写入 `yt-dlp-warmup`，按入口路径、入口与 `base_library.zip` 的修改时间判定是否重跑。退出时取消并回收线程。它不连接视频网站，与打开 DASH 后首段 GET 建立连接是两件事。
 - **可重生数据**：`getAppDataDir()` 下存 `history.json`、自定义皮肤；日志目录同理。
 - **日志**：`Logger` 单例（级别来自配置），Windows GUI 子系统启动时附着父控制台并重开 `CONOUT$`；`ENABLE_TCP_LOG` 编译期开启 TCP 日志端口。
 

@@ -232,7 +232,8 @@ Get-ChildItem -LiteralPath $stage -Filter "*.dll" -File | Where-Object {
 } | Remove-Item -Force
 
 $requiredFiles = @(
-    "FluxPlayer.exe", "yt-dlp.exe", "resources\pic2.png",
+    "FluxPlayer.exe", "resources\pic2.png",
+    "yt-dlp-runtime\yt-dlp.exe", "yt-dlp-runtime\_internal\base_library.zip",
     "resources\video\video_01.mp4",
     "resources\skins\cyberpunk-neon\cyberpunk-neon.lua",
     "resources\skins\minimal-lua\minimal-lua.lua"

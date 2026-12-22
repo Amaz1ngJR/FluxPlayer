@@ -25,7 +25,7 @@ WizardStyle=modern
 [Files]
 ; 主程序
 Source: "..\dist\staging\FluxPlayer.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\dist\staging\yt-dlp.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\dist\staging\yt-dlp-runtime\*"; DestDir: "{app}\yt-dlp-runtime"; Flags: ignoreversion recursesubdirs
 ; 运行时 DLL：FFmpeg 源依赖位于 third_party\ffmpeg\windows-x64，
 ; 由 cmake --install + file(GET_RUNTIME_DEPENDENCIES) 收集到 staging 根目录。
 ; 安装时仍放在 EXE 旁边，不把 third_party 的平台目录结构带入安装目录。
@@ -37,6 +37,10 @@ Source: "..\dist\staging\fonts\*";        DestDir: "{app}\fonts";   Flags: ignor
 ; 运行时资源：纯音频兜底封面和内置皮肤都由 CMake 安装到 resources/
 ; Config::getResourcePath() 在发布版中会从 {app}\resources 解析这些文件
 Source: "..\dist\staging\resources\*";    DestDir: "{app}\resources"; Flags: ignoreversion recursesubdirs
+
+[InstallDelete]
+; 升级时清理旧版随包安装的单文件提取器。
+Type: files; Name: "{app}\yt-dlp.exe"
 
 [UninstallDelete]
 ; 卸载时清理运行时生成的文件

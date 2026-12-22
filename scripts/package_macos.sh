@@ -32,10 +32,10 @@ VERSION=$(grep -m1 'project(FluxPlayer VERSION' "$ROOT/CMakeLists.txt" | grep -o
 APP_BUNDLE="$BIN_DIR/$APP_NAME.app"
 DMG_OUT="$ROOT/dist/$APP_NAME-$VERSION.dmg"
 FFMPEG_LIB_DIR="$ROOT/third_party/ffmpeg/macos-arm64/lib"
-YTDLP="$ROOT/third_party/yt-dlp/yt-dlp_macos"
+YTDLP="$ROOT/third_party/yt-dlp/macos"
 ORT_LIBRARY="$ROOT/source/onnxruntime/macos-arm64/libonnxruntime.1.23.2.dylib"
 
-for required in "$FFMPEG_LIB_DIR/libavformat.dylib" "$YTDLP" \
+for required in "$FFMPEG_LIB_DIR/libavformat.dylib" "$YTDLP/yt-dlp_macos" "$YTDLP/_internal/base_library.zip" \
     "$ROOT/source/pic2.png" "$ROOT/source/video/video_01.mp4" \
     "$ROOT/source/UI/skins/cyberpunk-neon/cyberpunk-neon.lua" \
     "$ROOT/source/models/realesrgan/realesr-general-x4v3.onnx" \
@@ -127,9 +127,7 @@ for binary in "$APP_BUNDLE/Contents/MacOS/$APP_NAME" "$APP_BUNDLE/Contents/MacOS
     done
 done
 
-# 与播放器同级部署，移动安装包后仍可找到工具。
-cp "$YTDLP" "$APP_BUNDLE/Contents/MacOS/yt-dlp_macos"
-chmod +x "$APP_BUNDLE/Contents/MacOS/yt-dlp_macos"
+ditto "$YTDLP" "$APP_BUNDLE/Contents/MacOS/yt-dlp-runtime"
 
 # ── 3. 图标处理 ───────────────────────────────────────────────────────────────
 ICNS_OUT="$APP_BUNDLE/Contents/Resources/AppIcon.icns"

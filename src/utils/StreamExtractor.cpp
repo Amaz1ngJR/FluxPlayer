@@ -21,6 +21,8 @@
 #include <algorithm>
 #include <thread>
 #include <chrono>
+#include <filesystem>
+#include <fstream>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -58,18 +60,19 @@ static const std::vector<std::string> kDirectExts = {
 // ─────────────────────────────────────────────
 
 // 返回可执行文件所在目录（不含末尾分隔符）。
-// 发布版的 yt-dlp 随安装包拷到 exe 同级，必须按 exe 路径解析而非 CWD
+// 发布版的 yt-dlp 在 exe 旁的独立目录中，必须按 exe 路径解析而非 CWD
 // （从开始菜单/快捷方式启动时 CWD 不一定是安装目录）。
 static std::string getExeDir() {
 #ifdef _WIN32
-    char buf[MAX_PATH];
-    GetModuleFileNameA(nullptr, buf, MAX_PATH);
-    std::string p(buf);
-    return p.substr(0, p.find_last_of("\\/"));
+    std::wstring buf(32768, L'\0');
+    const DWORD length = GetModuleFileNameW(nullptr, buf.data(), static_cast<DWORD>(buf.size()));
+    if (!length || length >= buf.size()) return {};
+    buf.resize(length);
+    return std::filesystem::path(buf).parent_path().u8string();
 #elif defined(__APPLE__)
     char buf[PATH_MAX];
     uint32_t size = PATH_MAX;
-    if (_NSGetExecutablePath(buf, &size) != 0) return ".";
+    if (_NSGetExecutablePath(buf, &size) != 0) return {};
     std::string p(buf);
     return p.substr(0, p.find_last_of('/'));
 #else
@@ -81,45 +84,20 @@ static std::string getExeDir() {
 #endif
 }
 
-// 获取 yt-dlp 可执行文件路径，按优先级查找：
-//   1) exe 同级目录（发布版安装包把 yt-dlp 拷到这里）
-//   2) YTDLP_BUNDLED_PATH（编译期固定的源码树路径，仅开发期从 build/ 启动时有效）
-//   3) 回退到系统 PATH 中的 "yt-dlp"
 static std::string getYtDlpPath() {
-    // 1) exe 同级：发布版的权威位置（安装包随程序分发）
+#if defined(__APPLE__) || defined(_WIN32)
+    const auto dir = getExeDir();
+    if (dir.empty()) return {};
+    const auto runtime = std::filesystem::u8path(dir) / "yt-dlp-runtime";
 #ifdef _WIN32
-    std::string exeLocal = getExeDir() + "\\yt-dlp.exe";
-    if (_access(exeLocal.c_str(), 0) == 0) {
-        LOG_INFO("getYtDlpPath: 命中 exe 同级 " + exeLocal);
-        return exeLocal;
-    }
-#elif defined(__APPLE__)
-    std::string exeLocal = getExeDir() + "/yt-dlp_macos";
-    if (access(exeLocal.c_str(), X_OK) == 0) {
-        LOG_INFO("getYtDlpPath: 命中 exe 同级 " + exeLocal);
-        return exeLocal;
-    }
+    return (runtime / "yt-dlp.exe").u8string();
+#else
+    return (runtime / "yt-dlp_macos").u8string();
+#endif
 #else
     std::string exeLocal = getExeDir() + "/yt-dlp";
-    if (access(exeLocal.c_str(), X_OK) == 0) {
-        LOG_INFO("getYtDlpPath: 命中 exe 同级 " + exeLocal);
-        return exeLocal;
-    }
+    return access(exeLocal.c_str(), X_OK) == 0 ? exeLocal : "yt-dlp";
 #endif
-
-    // 2) 编译期固定路径（开发期从 build/ 目录直接启动时用源码树里的副本）
-#ifdef YTDLP_BUNDLED_PATH
-#ifdef _WIN32
-    int ret = _access(YTDLP_BUNDLED_PATH, 0);  // Windows：0 = 检查文件是否存在
-#else
-    int ret = access(YTDLP_BUNDLED_PATH, X_OK);
-#endif
-    LOG_INFO(std::string("getYtDlpPath: bundled path=") + YTDLP_BUNDLED_PATH + " access=" + std::to_string(ret));
-    if (ret == 0) return YTDLP_BUNDLED_PATH;
-#endif
-
-    // 3) 回退到系统 PATH
-    return "yt-dlp";
 }
 
 // 根据系统默认浏览器返回 yt-dlp --impersonate 参数
@@ -322,6 +300,37 @@ static std::string runCommand(const std::vector<std::string>& args, int timeoutS
 // StreamExtractor 实现
 // ─────────────────────────────────────────────
 
+#if defined(__APPLE__) || defined(_WIN32)
+bool StreamExtractor::warmup(const std::atomic<bool>& cancelled) {
+    if (cancelled.load() || !isAvailable()) return false;
+    const auto exe = getYtDlpPath();
+    const auto path = std::filesystem::u8path(exe);
+    std::error_code ec;
+    const auto modified = std::filesystem::last_write_time(path, ec);
+    if (ec) return false;
+    const auto library = std::filesystem::last_write_time(path.parent_path() / "_internal/base_library.zip", ec);
+    if (ec) return false;
+    const auto stamp = [](std::filesystem::file_time_type time) {
+        return std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(time.time_since_epoch()).count());
+    };
+    const auto id = stamp(modified) + ":" + stamp(library) + ":" + exe;
+    const auto dir = Config::getAppDataDir();
+    if (dir.empty()) return false;
+    const auto marker = dir + "/yt-dlp-warmup";
+    std::string previous;
+    std::ifstream input(marker);
+    std::getline(input, previous);
+    input.close();
+    if (cancelled.load()) return false;
+    if (previous == id) return true;
+    const auto output = runCommand({exe, "--ignore-config", "--no-plugin-dirs", "--version"}, 30, &cancelled);
+    if (cancelled.load() || output.empty() || !std::isdigit(static_cast<unsigned char>(output.front()))) return false;
+    std::ofstream file(marker);
+    file << id;
+    return file.flush().good();
+}
+#endif
+
 bool StreamExtractor::needsExtraction(const std::string& url) {
     // 只有 HTTP(S) 才可能是网页；其他协议和本地文件交给播放器。
     if (!isHttpUrl(url)) return false;
@@ -347,11 +356,18 @@ bool StreamExtractor::needsExtraction(const std::string& url) {
 bool StreamExtractor::isAvailable() {
     std::string ytdlp = getYtDlpPath();
     LOG_INFO("StreamExtractor::isAvailable ytdlp=" + ytdlp);
-    if (ytdlp != "yt-dlp" && ytdlp != "yt-dlp.exe") return true;
-#ifdef _WIN32
-    return system("where yt-dlp >nul 2>&1") == 0;
+#if defined(__APPLE__) || defined(_WIN32)
+    const auto exe = std::filesystem::u8path(ytdlp);
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(exe, ec) ||
+        !std::filesystem::is_regular_file(exe.parent_path() / "_internal/base_library.zip", ec)) return false;
+#ifdef __APPLE__
+    return access(exe.c_str(), X_OK) == 0;
 #else
-    return system("which yt-dlp >/dev/null 2>&1") == 0;
+    return true;
+#endif
+#else
+    return ytdlp != "yt-dlp" || system("which yt-dlp >/dev/null 2>&1") == 0;
 #endif
 }
 
@@ -523,10 +539,8 @@ bool StreamExtractor::extract(const std::string& pageUrl,
     }
 
     if (!isAvailable()) {
-#ifdef _WIN32
-        error = "yt-dlp 未安装，请将 yt-dlp.exe 放入 third_party/yt-dlp/ 或添加到系统 PATH";
-#elif defined(__APPLE__)
-        error = "yt-dlp 未安装，请运行: brew install yt-dlp";
+#if defined(__APPLE__) || defined(_WIN32)
+        error = "内置 yt-dlp-runtime 缺失或不完整，请重新构建或安装播放器";
 #else
         error = "yt-dlp 未安装，请运行: sudo apt install yt-dlp 或 pip install yt-dlp";
 #endif
@@ -554,7 +568,12 @@ bool StreamExtractor::extract(const std::string& pageUrl,
         auto invocation=arguments;
         invocation.insert(invocation.end(), {"--proxy", proxy, "--", pageUrl});
         LOG_INFO(std::string("StreamExtractor: ")+(proxy.empty()?"直连":"使用配置代理"));
-        return runCommand(invocation,60,cancelled);
+        const auto started = std::chrono::steady_clock::now();
+        auto output = runCommand(invocation,60,cancelled);
+        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - started).count();
+        LOG_INFO("StreamExtractor: yt-dlp elapsedMs=" + std::to_string(ms));
+        return output;
     };
     auto isJsonObject = [](const std::string& output) {
         return json::parse(output, nullptr, false).is_object();

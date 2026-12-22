@@ -1,5 +1,10 @@
 # 播放回归探针
 
+macOS 和 Windows 首次启动：连续运行两次 `build/bin/FluxPlayerProbe --yt-dlp-warmup`（Windows 使用 `.exe`）。
+第一次仅调用随包目录版的离线 `--version`，第二次应命中同一部署的标记。随后使用相同用户缓存目录
+打开网页，对比 `StreamExtractor: yt-dlp elapsedMs`、`PROBE opened` 及首帧日志。分别记录未预热、
+预热后和新进程的结果；不要把预热时间计作已消除的开销。
+
 先按 [媒体样本说明](../media/README.md) 生成 `/tmp/fp-p0-media`。需要图形会话与真实音频设备。
 `FLUX_SEEK_PROBE` 只由 `FluxPlayerProbe` 定义，不会给正式播放器增加事件记录或故障开关。
 

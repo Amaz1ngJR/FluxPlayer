@@ -1,2 +1,4 @@
 # A blank context line in a unified diff consists of one space.
 scripts/ffmpeg/patches/*.patch whitespace=-blank-at-eol,-blank-at-eof
+third_party/yt-dlp/macos/** binary
+third_party/yt-dlp/windows-x64/** binary

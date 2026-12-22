@@ -27,6 +27,11 @@
 #include "FluxPlayer/utils/PathUtils.h"
 #include "FluxPlayer/utils/MediaSource.h"
 #include "FluxPlayer/utils/HistoryStore.h"
+#if defined(__APPLE__) || defined(_WIN32)
+#include "FluxPlayer/utils/StreamExtractor.h"
+#include <atomic>
+#include <thread>
+#endif
 #include <imgui.h>
 #include <imgui_impl_glfw.h>
 #include <imgui_impl_opengl3.h>
@@ -314,6 +319,25 @@ static std::string playMediaCli(const std::string& mediaPath) {
  */
 namespace {
 volatile std::sig_atomic_t offlineExportInterrupted = 0;
+#if defined(__APPLE__) || defined(_WIN32)
+// 仅在 GUI 首页启动，退出时取消并回收；不拖慢命令行直接打开或离线任务。
+struct ExtractorWarmup {
+    std::atomic<bool> stop{false};
+    std::thread worker;
+    ExtractorWarmup() {
+        try {
+            worker = std::thread([this] {
+                try { StreamExtractor::warmup(stop); }
+                catch (const std::exception&) { LOG_WARN("yt-dlp warmup skipped"); }
+            });
+        } catch (const std::system_error&) { LOG_WARN("yt-dlp warmup unavailable"); }
+    }
+    ~ExtractorWarmup() {
+        stop.store(true);
+        if (worker.joinable()) worker.join();
+    }
+};
+#endif
 void interruptOfflineExport(int) { offlineExportInterrupted = 1; }
 }
 
@@ -433,6 +457,9 @@ int main(int argc, char* argv[]) {
 
         std::string lastError;
         std::string pendingPath;
+#if defined(__APPLE__) || defined(_WIN32)
+        ExtractorWarmup extractorWarmup;
+#endif
 
         while (!ui.shouldClose()) {
             Config::getInstance().checkAndReload();

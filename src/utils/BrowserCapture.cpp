@@ -186,8 +186,9 @@ std::string browserCaptureCookies(const std::vector<NetscapeCookie>& cookies, co
     return result;
 }
 
-const char* browserCaptureScript() {
-    return R"FPJS((() => {
+const char* browserCaptureScript(bool interactive) {
+    static const char script[] = R"FPJS((() => {
+    const previews = false;
     if (window.__fluxCaptureInstalled) return;
     window.__fluxCaptureInstalled = true;
     const seen = new Map();
@@ -210,7 +211,11 @@ const char* browserCaptureScript() {
         const message = JSON.stringify(payload);
         if (window.webkit?.messageHandlers?.fluxCapture)
             window.webkit.messageHandlers.fluxCapture.postMessage(message);
-        else if (window !== window.top) window.top.postMessage({fluxCapture: message}, '*');
+        else if (window !== window.top) {
+            // A cross-origin parent must never receive pixels from its child.
+            if (payload.pixels) window.top.postMessage({fluxCapture: message},location.origin);
+            else window.top.postMessage({fluxCapture: message}, '*');
+        }
         else if (window.chrome?.webview) window.chrome.webview.postMessage(message);
     };
     const biliPage = /(^|\.)bilibili\.com$/i.test(location.hostname || '');
@@ -366,13 +371,185 @@ const char* browserCaptureScript() {
         try { const u = new URL(raw); return playerPage && /(^|\.)youtube\.com$/i.test(u.hostname) && /\/youtubei\/v1\/player$/.test(u.pathname); }
         catch (_) { return false; }
     };
+    // Preview work stays in the document's security context. No native fetch
+    // of page-provided URLs and no seek/play on the site's own elements.
+    const cards = new Map(), groups = new WeakMap(), jobs = new Set();
+    const frameId = Math.random().toString(36).slice(2);
+    let groupId = 0, page = location.href, requests = 0;
+    const stopJobs = () => { for (const job of jobs) job.abort(); };
+    const route = () => {
+        if (!previews || page === location.href) return;
+        stopJobs(); cards.clear(); seen.clear(); requests = 0;
+        lastPlayerResponse = ''; lastBiliPayload = '';
+        page = location.href;
+        if (window === window.top) post({kind:'capture-route'});
+    };
+    const pixels = source => {
+        const w = source.videoWidth || source.naturalWidth, h = source.videoHeight || source.naturalHeight;
+        if (!w || !h) return '';
+        const canvas = document.createElement('canvas');
+        canvas.width = 112; canvas.height = 63;
+        const ctx = canvas.getContext('2d');
+        const scale = Math.min(112/w,63/h);
+        ctx.fillRect(0,0,112,63);
+        ctx.drawImage(source,(112-w*scale)/2,(63-h*scale)/2,w*scale,h*scale);
+        const data = ctx.getImageData(0,0,112,63).data;
+        // A WebKit video can have dimensions before the first decoded surface.
+        if (!data.some((channel,i) => i%4!==3 && channel>4)) return '';
+        let raw = '';
+        for (let i=0; i<data.length; i+=1024) raw += String.fromCharCode(...data.subarray(i,i+1024));
+        return btoa(raw);
+    };
+    const loadPreview = async (card, el, poster) => {
+        const job = new AbortController(), {signal} = job;
+        card.job = job;
+        jobs.add(job);
+        const timer = setTimeout(() => job.abort(),3000);
+        let objectUrl, source;
+        try {
+            if (poster) {
+                source = new Image();
+                source.crossOrigin = 'anonymous';
+            } else {
+                // Only the prefix of a range-capable, unprotected file. Never
+                // follow playlist links or buffer a server's full 200 response.
+                const limit = 2*1024*1024;
+                const response = await originalFetch.call(window,card.url,{
+                    headers:{Range:`bytes=0-${limit-1}`},signal,redirect:'error',credentials:'same-origin'});
+                if (response.status !== 206 || !response.body) return;
+                const reader = response.body.getReader(), chunks = [];
+                let bytes = 0;
+                while (!signal.aborted) {
+                    const {done,value} = await reader.read();
+                    if (done) break;
+                    if ((bytes += value.length) > limit) return;
+                    chunks.push(value);
+                }
+                if (signal.aborted) return;
+                objectUrl = originalCreateObjectURL.call(URL,new Blob(chunks,{type:/\.webm(?:[?#]|$)/i.test(card.url)?'video/webm':'video/mp4'}));
+                source = document.createElement('video');
+                source.muted = true; source.preload = 'auto';
+            }
+            await new Promise((resolve,reject) => {
+                signal.addEventListener('abort',reject,{once:true});
+                source.onerror = reject;
+                if (poster) source.onload = resolve;
+                if (!poster) {
+                    // WKWebView can fire seeked before drawImage can read the
+                    // surface. Only seek the private blob, never the page.
+                    source.onloadedmetadata = () => {
+                        setTimeout(() => {
+                            if (!signal.aborted) source.currentTime = Math.min(0.2,source.duration/2 || 0.04);
+                        },100);
+                    };
+                    source.onseeked = () => setTimeout(resolve,250);
+                }
+                source.src = poster || objectUrl;
+                if (!poster) source.load();
+            });
+            if (signal.aborted || protectedMedia || window.__fluxMediaGuard?.suspended || cards.get(card.url)!==card ||
+                page!==location.href || !el.isConnected || (el.currentSrc || el.src)!==card.src || card.done) return;
+            const image = pixels(source);
+            if (image) {
+                if (!poster) {
+                    card.info.w = source.videoWidth; card.info.h = source.videoHeight;
+                    if (Number.isFinite(source.duration)) card.info.duration = source.duration;
+                }
+                post({...card.info,pixels:image}); card.done = true;
+            }
+        } catch (_) { /* CORS, CSP, timeout or incomplete moov: keep the label. */ }
+        finally {
+            clearTimeout(timer); job.abort(); jobs.delete(job); card.job=null;
+            if (source) { source.removeAttribute('src'); if (!poster) source.load(); }
+            if (objectUrl) URL.revokeObjectURL(objectUrl);
+        }
+    };
+    const inspect = () => {
+        if (window.__fluxMediaGuard?.suspended || protectedMedia) { stopJobs(); return; }
+        const active = new Set();
+        const videos = Array.from(document.querySelectorAll('video'));
+        videos.sort((a,b)=>Number(a.paused)-Number(b.paused));
+        for (const el of videos) {
+            if (!groups.has(el)) groups.set(el,frameId+':'+(++groupId));
+            const src = el.currentSrc || el.src;
+            let current = src;
+            // Never associate arbitrary blob URLs by discovery order. Only
+            // use a known primary player and its matching playback metadata.
+            if (src.startsWith('blob:')) {
+                if (playerPage && activePlayerId && activePlayerId===currentPlayerId() &&
+                    el.closest('#movie_player:not(.ad-showing)') && el.matches('.html5-main-video'))
+                    current='player:'+activePlayerId;
+                else if (biliPage && lastBiliPayload && el.closest('.bpx-player-video-wrap') &&
+                    document.querySelectorAll('.bpx-player-video-wrap video').length===1) current='bilibili:main';
+            }
+            const rect = el.getBoundingClientRect();
+            const style = getComputedStyle(el);
+            const visible = style.visibility==='visible' && Number(style.opacity)>0 && rect.width>=48 && rect.height>=32 &&
+                rect.bottom>0 && rect.right>0 && rect.top<innerHeight && rect.left<innerWidth;
+            const ad = !!el.closest('.ad-showing,[data-ad-slot],[data-ad-client]');
+            const alternatives = Array.from(el.querySelectorAll('source'),s=>s.src);
+            for (const url of new Set([current,...alternatives])) {
+                if (!url || (!seen.has(url) && !(current!==src && current===url)) || active.has(url) || (!cards.has(url) && cards.size>=128)) continue;
+                active.add(url);
+                const selected = current===url;
+                let card = cards.get(url);
+                if (!card || (selected && card.src!==src)) {
+                    card?.job?.abort();
+                    card = {url,src:selected?src:url};
+                }
+                cards.set(url,card);
+                const playing = selected && !el.paused && !el.ended;
+                const info = {kind:'capture-card',url,page,group:alternatives.includes(url)?groups.get(el):'',
+                    w:selected?el.videoWidth:0,h:selected?el.videoHeight:0,
+                    duration:selected && Number.isFinite(el.duration)?el.duration:0,
+                    playing,visible:selected && visible && !ad,background:ad || !selected || (!visible && (!playing || el.muted))};
+                const key = JSON.stringify(info);
+                if (key!==card.key) { card.key=key; card.info=info; post(info); }
+                if (!selected || !visible || card.done || el.mediaKeys || ad) continue;
+                if (el.readyState>=2 && !card.triedFrame) {
+                    card.triedFrame = true;
+                    try {
+                        const image = pixels(el);
+                        if (image) { post({...info,pixels:image}); card.done=true; card.job?.abort(); continue; }
+                        card.triedFrame = false;
+                    } catch (_) {}
+                }
+                if (jobs.size>=2 || card.pending) continue;
+                let poster = '';
+                if (!card.poster && /^https?:/i.test(el.poster)) { poster=el.poster; card.poster=true; }
+                // Only same-origin requests benefit from browser credentials.
+                // Leave CDN/network-only sources to the bounded native worker.
+                else if (card.range || requests>=8 || !originalFetch || !/^https?:/i.test(url) ||
+                    new URL(url).origin!==location.origin || !/\.(mp4|webm|mov)(?:[?#]|$)/i.test(url)) continue;
+                else { card.range=true; ++requests; }
+                card.pending=true;
+                post({...card.info,browserLoading:true});
+                loadPreview(card,el,poster).finally(()=>{
+                    card.pending=false;
+                    if (!card.done && cards.get(url)===card) post({...card.info,browserLoading:false});
+                });
+            }
+        }
+        for (const [url,card] of cards) if (!active.has(url)) {
+            card.job?.abort();
+            post({...card.info,playing:false,visible:false,background:true}); cards.delete(url);
+        }
+    };
+    let inspectionPending = false;
     const scan = () => {
+        route();
         scanBili();
         capturePlayer(window.ytInitialPlayerResponse);
         try { capturePlayer(document.getElementById('movie_player')?.getPlayerResponse?.()); } catch (_) {}
         document.querySelectorAll('video, video source').forEach(el => {
             send(el.currentSrc || el.src, el.type || '');
         });
+        // Reading geometry can force layout. Coalesce mutation bursts and
+        // media events without delaying discovery of the original resources.
+        if (previews && !inspectionPending) {
+            inspectionPending = true;
+            setTimeout(() => { inspectionPending=false; route(); inspect(); },50);
+        }
     };
     // Resource timing covers native media loads as well as JS player requests.
     try {
@@ -629,6 +806,16 @@ const char* browserCaptureScript() {
         if (String(name).toLowerCase() === 'accept') this.__fluxCaptureHeaders.Accept = String(value);
         return result;
     };
+    if (previews) {
+        window.addEventListener('pagehide',stopJobs);
+        window.addEventListener('flux-stop-previews',stopJobs);
+        for (const type of ['pause','playing','loadeddata','emptied','ended']) document.addEventListener(type,scan,true);
+        for (const name of ['pushState','replaceState']) {
+            const original = history[name];
+            history[name] = function(...args) { const result=original.apply(this,args); route(); return result; };
+        }
+        window.addEventListener('popstate',route);
+    }
     document.addEventListener('loadedmetadata', scan, true);
     document.addEventListener('play', scan, true);
     document.addEventListener('loadstart', scan, true);
@@ -638,6 +825,13 @@ const char* browserCaptureScript() {
         attributes: true, attributeFilter: ['src']});
     document.addEventListener('DOMContentLoaded', scan, {once: true});
 })();)FPJS";
+    static const auto withPreviews = [] {
+        std::string source(script);
+        const std::string marker = "const previews = false";
+        source.replace(source.find(marker), marker.size(), "const previews = true");
+        return source;
+    }();
+    return interactive ? withPreviews.c_str() : script;
 }
 
 namespace {
@@ -762,7 +956,10 @@ const char* const kMediaGuardTemplate = R"FPJS((() => {
     const broadcast = () => {
         for(const frame of children())try{frame.postMessage({__fluxMediaSuspend:true},'*');}catch(_){}
     };
-    window.__fluxSuspendMedia = () => {guard.suspended=true;stop();broadcast();report();return window.__fluxMediaState();};
+    window.__fluxSuspendMedia = () => {
+        if (!guard.suspended) window.dispatchEvent(new Event('flux-stop-previews'));
+        guard.suspended=true;stop();broadcast();report();return window.__fluxMediaState();
+    };
     window.addEventListener('message',event=>{
         if(event.data?.__fluxMediaSuspend===true && event.source===window.parent && window.parent!==window) {
             window.__fluxSuspendMedia();

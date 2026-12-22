@@ -27,9 +27,12 @@ __pycache__/
 !third_party/ffmpeg/windows-x64/lib/*.lib
 !third_party/ffmpeg/macos-arm64/lib/*.dylib
 
-# Allow yt-dlp prebuilt binaries
-!third_party/yt-dlp/yt-dlp_macos
-!third_party/yt-dlp/yt-dlp.exe
+# Allow bundled yt-dlp runtime binaries
+!/third_party/yt-dlp/macos/_internal/**/*.so
+!/third_party/yt-dlp/macos/_internal/**/*.dylib
+!/third_party/yt-dlp/windows-x64/yt-dlp.exe
+!/third_party/yt-dlp/windows-x64/_internal/**/*.dll
+!/third_party/yt-dlp/windows-x64/_internal/**/*.pyd
 
 # Allow WebView2 Loader (from Microsoft.Web.WebView2 NuGet redistributable)
 !third_party/webview2/runtimes/win-x64/WebView2Loader.dll

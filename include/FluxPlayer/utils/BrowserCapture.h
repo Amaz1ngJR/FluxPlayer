@@ -12,7 +12,7 @@ bool parseBrowserCapture(const std::string& message, ExtractedStream& stream);
 std::string browserCaptureCookies(const std::vector<NetscapeCookie>& cookies,
                                  const std::string& mediaUrl = "");
 bool sameBrowserCapture(const ExtractedStream& previous, const ExtractedStream& incoming);
-const char* browserCaptureScript();
+const char* browserCaptureScript(bool interactive = false);
 // Installed alongside a capture script. It never starts playback: it only
 // pauses existing media and rejects later play() calls (including dynamic
 // elements, child frames and pages that re-init their player). Seek positions
