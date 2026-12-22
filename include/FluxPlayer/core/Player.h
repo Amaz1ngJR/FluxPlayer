@@ -455,7 +455,7 @@ private:
      * 公开方法（seek/pause/...）投递命令，控制线程的命令 execute()
      * 调用这些 *Internal() 方法落地，不再反向调用公开入口。
      */
-    void seekInternal(double seconds, int64_t requestNs = 0);
+    void seekInternal(double seconds, int64_t requestNs = 0, bool retry = false);
     void pauseInternal();
     void resumeInternal();
     void stopInternal();

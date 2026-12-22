@@ -504,7 +504,7 @@ bool StreamExtractor::extract(const std::string& pageUrl,
                                const std::string& formatId,
                                ExtractedStream& out,
                                std::string& error,
-                               const std::atomic<bool>* cancelled) {
+                               const std::atomic<bool>* cancelled, bool preferProxy) {
     auto stopped = [&]() { return cancelled && cancelled->load(std::memory_order_acquire); };
     if (stopped()) { error = "流提取已取消"; return false; }
     // 已确认的直链不依赖 yt-dlp。Downloader 会在 FFmpeg 输入打开后补齐 duration、
@@ -560,16 +560,19 @@ bool StreamExtractor::extract(const std::string& pageUrl,
         return json::parse(output, nullptr, false).is_object();
     };
 
-    std::string jsonStr = request("");
+    const bool proxyFirst = proxyAvailable && preferProxy;
+    std::string jsonStr = request(proxyFirst ? cfg.httpProxy : "");
     if (stopped()) { error = "流提取已取消"; return false; }
     if (!isJsonObject(jsonStr) && proxyAvailable && isNetworkFailure(jsonStr)) {
-        const std::string directError = jsonStr.empty() ? "未返回结果" : jsonStr.substr(0, 200);
-        LOG_WARN("StreamExtractor: 直连失败，保留 Cookie 尝试配置代理: " + directError);
-        jsonStr = request(cfg.httpProxy);
+        const std::string firstError = jsonStr.empty() ? "未返回结果" : jsonStr.substr(0, 200);
+        LOG_WARN(std::string("StreamExtractor: ") + (proxyFirst ? "代理失败，保留 Cookie 尝试直连: " :
+                                                              "直连失败，保留 Cookie 尝试配置代理: ") + firstError);
+        jsonStr = request(proxyFirst ? "" : cfg.httpProxy);
         if (stopped()) { error = "流提取已取消"; return false; }
         if (!isJsonObject(jsonStr)) {
-            error = "直连失败: " + directError + "；代理失败: "
-                + (jsonStr.empty() ? "未返回结果" : jsonStr.substr(0, 200));
+            error = std::string(proxyFirst ? "代理失败: " : "直连失败: ") + firstError +
+                (proxyFirst ? "；直连失败: " : "；代理失败: ") +
+                (jsonStr.empty() ? "未返回结果" : jsonStr.substr(0, 200));
             return false;
         }
     }

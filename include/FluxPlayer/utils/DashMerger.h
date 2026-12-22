@@ -3,7 +3,7 @@
  * @brief DASH 分离流合并器
  *
  * 使用 FFmpeg API 在后台线程将视频流和音频流合并，
- * 通过 pipe() 管道输出 MKV 流，供 Demuxer 以 "pipe:N" 读取。
+ * 按时间戳交错投递到有界队列。
  *
  * 线程安全：start/stop 应在同一线程调用。
  */
@@ -11,20 +11,38 @@
 #pragma once
 
 #include <string>
+#include <functional>
+#include <utility>
 #include <thread>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <memory>
+#include <condition_variable>
+#include <mutex>
+
+struct AVStream;
+struct AVPacket;
+struct AVFormatContext;
 
 namespace FluxPlayer {
+class DashPacketSource;
 
 class DashMerger {
 public:
+    // 仅在 start 前配置，回调在候选准备期借用已验证并换算时基的视频包。
+    void setVideoPreroll(std::function<bool(const AVPacket&)> submit) { submitVideo_ = std::move(submit); }
     DashMerger() = default;
     ~DashMerger();
 
     DashMerger(const DashMerger&) = delete;
     DashMerger& operator=(const DashMerger&) = delete;
+
+    // 在 start 前调用；同一媒体会话共享压缩块和连接池，不共享 AVIO 游标、回调或解封装状态。
+    void prepareSeekCache(const DashMerger* previous);
+    bool preparePacketSeek(const AVStream* video, const AVStream* audio);
+    std::shared_ptr<DashPacketSource> packets() const { return packets_; }
+    bool copyTracks(AVFormatContext* target) const;
 
     /**
      * @brief 启动合并线程
@@ -56,35 +74,44 @@ public:
         cancelOnGeneration_.store(false, std::memory_order_release);
     }
 
-    /**
-     * @brief 返回 Demuxer 可传给 avformat_open_input 的 URL
-     * Windows 上返回命名管道路径，其他平台返回 "pipe:N"
-     */
-    std::string getPipeUrl();
+    /// 请求停止；可由拥有者调用，用 interrupt_callback 打断远程 I/O。
+    void requestStop() {
+        std::lock_guard<std::mutex> lock(readyMutex_);
+        running_.store(false, std::memory_order_release);
+        readyChanged_.notify_all();
+    }
 
-    /// 非阻塞请求停止；可由拥有者调用，用 interrupt_callback 打断远程 I/O。
-    void requestStop() { running_.store(false, std::memory_order_release); }
-
-    /// 停止合并线程并关闭管道，等待线程完全退出。
+    /// 停止合并线程，等待线程完全退出。
     void stop();
 
     bool isRunning() const { return running_.load(); }
-    /// 在关闭写端前发布；读端 EOF 只有在合并及尾部排空成功时才代表正常完成。
+    /// 在队列 EOF 前发布；读端 EOF 只有在合并及尾部排空成功时才代表正常完成。
     bool completedSuccessfully() const { return completedSuccessfully_.load(std::memory_order_acquire); }
 
     /**
-     * @brief 等待远程流和输出管道准备完成。
-     * @return true 表示可以打开 pipe；false 表示 merger 在准备阶段已失败或被取消
+     * @brief 等待远程流和首包准备完成。
+     * @return true 表示首包已验证；false 表示准备失败或被取消
      */
     bool waitReady() const {
-        while (!ready_.load(std::memory_order_acquire) &&
-               running_.load(std::memory_order_acquire)) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
-        }
+        std::unique_lock<std::mutex> lock(readyMutex_);
+        readyChanged_.wait(lock, [this] { return ready_.load() || !running_.load(); });
         return ready_.load(std::memory_order_acquire);
     }
 
 private:
+    struct Cache;
+    std::function<bool(const AVPacket&)> submitVideo_;
+    std::shared_ptr<Cache> cache_;
+    std::shared_ptr<DashPacketSource> packets_;
+    struct Tracks;
+    std::shared_ptr<Tracks> tracks_;
+    void publishReady() {
+        std::lock_guard<std::mutex> lock(readyMutex_);
+        ready_.store(true, std::memory_order_release);
+        readyChanged_.notify_all();
+    }
+    mutable std::mutex readyMutex_;
+    mutable std::condition_variable readyChanged_;
     /// 合并线程主函数
     void mergeLoop(const std::string& videoUrl,
                    const std::string& audioUrl,
@@ -101,14 +128,6 @@ private:
     std::atomic<bool> ready_{false};   ///< 合并线程已完成 FFmpeg 初始化，可以开始写数据
     std::atomic<bool> completedSuccessfully_{false};
     std::atomic<bool> cancelOnGeneration_{true}; ///< 候选准备期响应 seek generation，提交后关闭
-#ifdef _WIN32
-    std::string pipeName_;  ///< Windows 命名管道名称
-    void*       pipeHandle_ = nullptr;  ///< 服务端句柄（写端）
-    void*       stopEvent_  = nullptr;  ///< 用于中断 ConnectNamedPipe 等待
-#else
-    int readFd_  = -1;  ///< 管道读端，传给 Demuxer
-    int writeFd_ = -1;  ///< 管道写端，合并线程写入
-#endif
 };
 
 } // namespace FluxPlayer

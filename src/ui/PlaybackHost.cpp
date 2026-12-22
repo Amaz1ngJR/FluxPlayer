@@ -213,6 +213,8 @@ void PlaybackHost::drive() {
                 if (frameSeekStartNs) {
                     // 同一主线程在交换之后确认，不以解码入队或 draw 调用代替呈现。
                     if (player_.seekState_.markPresented(generation)) {
+                        const auto timing = player_.seekState_.finishTiming(generation, frameSeekStartNs, presentedNs, lastFrameTime);
+                        if (!timing.empty()) LOG_INFO(timing);
                         if (!player_.hasAudioStream_)
                             player_.session_.clockController_->avSync()->seekTo(lastFrameTime);
                         player_.checkSeekProgress();

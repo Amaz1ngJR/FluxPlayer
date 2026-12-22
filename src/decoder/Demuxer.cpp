@@ -6,9 +6,16 @@
  */
 
 #include "FluxPlayer/decoder/Demuxer.h"
+#include "FluxPlayer/utils/HlsStreamResolver.h"
+#include "FluxPlayer/core/HlsSeekDeadline.h"
 #include "Mp4RangeCache.h"
+#include "HlsFragmentSeek.h"
+#include "../core/DashPacketSource.h"
+#include "FluxPlayer/utils/DashMerger.h"
 extern "C" {
 #include <libavutil/avstring.h>
+#include <libavutil/opt.h>
+#include <libavutil/base64.h>
 }
 #include "FluxPlayer/utils/FrameRateUtils.h"
 #include "FluxPlayer/utils/StreamUtils.h"
@@ -17,6 +24,7 @@ extern "C" {
 #include "FluxPlayer/utils/Config.h"
 #include "FluxPlayer/core/TimeUtils.h"
 #include <cerrno>
+#include <vector>
 #ifdef _WIN32
 #include <windows.h>
 #else
@@ -38,18 +46,120 @@ constexpr int64_t kSeekReadGraceNs = 80'000'000;
 constexpr int64_t kSeekReadGracePending = -1;
 constexpr int64_t kSeekReadInterrupted = -2;
 
+// Observe only the synchronous top-level playlist read. Keep the protocol
+// opaque pointer untouched: FFmpeg uses it for redirects, cookies and seeks.
+struct ManifestCapture {
+    static inline thread_local ManifestCapture* active = nullptr;
+    AVIOContext* io;
+    decltype(AVIOContext::read_packet) original;
+    ManifestCapture* previous;
+    std::string& bytes;
+    bool valid = true;
+    bool checkedMap = false;
+    double duration = 0;
+    decltype(AVFormatContext::io_open) defaultOpen = nullptr;
+
+    ManifestCapture(AVIOContext* input, std::string& output)
+        : io(input), original(input->read_packet), previous(active), bytes(output) {
+        active = this;
+        io->read_packet = capture;
+    }
+    ~ManifestCapture() {
+        io->read_packet = original;
+        active = previous;
+        if (!valid || io->error || io->pos != static_cast<int64_t>(bytes.size())) bytes.clear();
+    }
+    static int capture(void* opaque, uint8_t* buffer, int size) {
+        auto* self = active;
+        if (!self || self->io->opaque != opaque) return AVERROR(EIO);
+        const int n = self->original(opaque, buffer, size);
+        if (n > 0 && self->valid) {
+            if (self->bytes.size() + n > 1024 * 1024) self->valid = false;
+            else self->bytes.append(reinterpret_cast<const char*>(buffer), n);
+        }
+        return n;
+    }
+};
+
+// Present a shortened, self-contained fragment to the existing HLS demuxer.
+// The original HTTP AVIO remains responsible for the range and cancellation.
+struct FragmentInput {
+    AVIOContext* media = nullptr;
+    HlsFragmentSeek::Bytes header;
+    size_t pos = 0;
+    static int read(void* opaque, uint8_t* out, int n) {
+        auto& view = *static_cast<FragmentInput*>(opaque);
+        if (view.pos < view.header.size()) {
+            const int count = std::min(n, static_cast<int>(view.header.size() - view.pos));
+            std::memcpy(out, view.header.data() + view.pos, count);
+            view.pos += count;
+            return count;
+        }
+        return avio_read_partial(view.media, out, n);
+    }
+    static int close(AVFormatContext* ctx, AVIOContext* io) {
+        if (io->read_packet != read) return avio_closep(&io);
+        auto* view = static_cast<FragmentInput*>(io->opaque);
+        avio_closep(&view->media);
+        delete view;
+        av_freep(&io->buffer);
+        avio_context_free(&io);
+        if (ctx->priv_data) av_opt_set_int(ctx->priv_data, "http_persistent", 1, 0);
+        return 0;
+    }
+    static int prepare(AVFormatContext* ctx, AVIOContext** io, double target, int videoScale, int audioScale) {
+        AVIOContext* source = *io;
+        if (!(source->seekable & AVIO_SEEKABLE_NORMAL)) return 0;
+        const auto size = avio_size(source);
+        if (size < 2 * 1024 * 1024 || size > INT32_MAX) return 0;
+        auto fallback = [&]() {
+            if (avio_seek(source, 0, SEEK_SET) == 0) return 0;
+            avio_closep(io);
+            return AVERROR(EIO);
+        };
+        auto view = std::make_unique<FragmentInput>();
+        auto& head = view->header;
+        head.resize(8);
+        if (avio_read(source, head.data(), 8) != 8 || std::memcmp(head.data() + 4, "moof", 4)) return fallback();
+        const auto length = AV_RB32(head.data());
+        if (length < 24 || length > 128 * 1024 - 8) return fallback();
+        head.resize(length + 8);
+        if (avio_read(source, head.data() + 8, length) != int(length)) return fallback();
+        const uint32_t start = HlsFragmentSeek::trim(head, size, target, videoScale, audioScale);
+        if (start < head.size() + 1536 * 1024) return fallback();
+        const auto seekStart = steadyNowNs();
+        if (avio_seek(source, start, SEEK_SET) != start || avio_size(source) != size) {
+            LOG_WARN("HLS fragment range rejected; replaying full segment");
+            return fallback();
+        }
+        auto* buf = static_cast<uint8_t*>(av_malloc(32768));
+        if (!buf) return fallback();
+        auto* wrapped = avio_alloc_context(buf, 32768, 0, view.get(), read, nullptr, nullptr);
+        if (!wrapped || av_opt_set_int(ctx->priv_data, "http_persistent", 0, 0) < 0) {
+            av_free(buf);
+            avio_context_free(&wrapped);
+            return fallback();
+        }
+        view->media = source;
+        *io = wrapped;
+        ctx->io_close2 = close;
+        LOG_INFO("HLS keyframe seek: segmentBytes=" + std::to_string(size) +
+                 " skippedBytes=" + std::to_string(start - head.size()) +
+                 " rangeMs=" + std::to_string((steadyNowNs() - seekStart) / 1000000));
+        view.release();
+        return 0;
+    }
+};
+
 bool isPipeInput(const std::string& filename) {
     return filename.rfind("pipe:", 0) == 0 ||
            filename.rfind("\\\\.\\pipe\\", 0) == 0;
 }
 
 // 判断 avformat_open_input 后是否已无需 find_stream_info。
-// DASH pipe（DashMerger 输出的 Matroska）写头时已带完整 codecpar（含 extradata）+ 帧率，
-// 解析容器头即得全部流信息。此时 find_stream_info 只会从管道再读包/试解码一帧来"确认"，
-// 而读包速度受限于 merger 从远程下载 —— 这正是 seek 后探测段长达数秒的根源。
 // 仅当所有音视频流的 codecpar 关键字段就绪才跳过；否则回退到正常探测，保证健壮。
-bool streamInfoReadyForPipe(const std::string& filename, AVFormatContext* ctx) {
-    if (!isPipeInput(filename) || !ctx) {
+bool streamInfoReady(AVFormatContext* ctx) {
+    if (!ctx) {
         return false;
     }
     bool sawAV = false;
@@ -139,10 +249,11 @@ void Demuxer::prefetchIdle(const std::atomic<uint64_t>& generation, uint64_t exp
 }
 
 bool Demuxer::beginIo(int timeoutSeconds) {
-    deadlineNs_ = steadyNowNs() + static_cast<int64_t>(timeoutSeconds) * 1'000'000'000;
+    deadlineNs_ = HlsSeekDeadline::limit(steadyNowNs() + static_cast<int64_t>(timeoutSeconds) * 1'000'000'000);
     lastIoResult_ = isCancelled() ? IoResult::Cancelled :
         (isSuperseded() ? IoResult::Superseded :
          (isControlWake() ? IoResult::ControlWake : IoResult::Ok));
+    if (lastIoResult_ == IoResult::Ok && HlsSeekDeadline::expired()) lastIoResult_ = IoResult::TimedOut;
     return lastIoResult_ == IoResult::Ok;
 }
 
@@ -239,17 +350,105 @@ bool Demuxer::open(const std::string& filename) {
     return open(filename, "", 0.0);
 }
 
+int Demuxer::openIndexedHlsUrl(AVFormatContext* format, AVIOContext** io,
+                               const char* url, int flags, AVDictionary** options) {
+    auto* self = static_cast<Demuxer*>(format->opaque);
+    if (!FluxPlayer::isHttpUrl(url))
+        return avio_open2(io, url, flags, &format->interrupt_callback, options);
+    auto cache = self->indexedHlsInitCache_;
+    const bool cacheable = cache && cache->url == url && flags == AVIO_FLAG_READ;
+    if (cacheable && !cache->dataUrl.empty()) {
+        const int cached = avio_open2(io, cache->dataUrl.c_str(), flags, &format->interrupt_callback, nullptr);
+        if (cached >= 0) return cached;
+        cache->dataUrl.clear();
+    }
+    AVDictionary* local = nullptr;
+    AVDictionary** opts = options ? options : &local;
+    if (!self->indexedHlsHeaders_.empty())
+        av_dict_set(opts, "headers", self->indexedHlsHeaders_.c_str(), AV_DICT_DONT_OVERWRITE);
+    if (!self->indexedHlsCookies_.empty())
+        av_dict_set(opts, "cookies", self->indexedHlsCookies_.c_str(), AV_DICT_DONT_OVERWRITE);
+    av_dict_set(opts, "http_proxy", self->indexedHlsProxy_.c_str(), 0);
+    // Keep each media fragment on a single response. Matching bytes at
+    // one boundary cannot establish the identity of the remaining payload.
+    const int result = avio_open2(io, url, flags, &format->interrupt_callback, opts);
+    av_dict_free(&local);
+    if (!cacheable && self->fragmentTarget_ >= 0 && flags == AVIO_FLAG_READ) {
+        const double target = self->fragmentTarget_;
+        self->fragmentTarget_ = -1;
+        if (result >= 0) {
+            const auto prepared = FragmentInput::prepare(format, io, target,
+                self->fragmentVideoScale_, self->fragmentAudioScale_);
+            self->usedFragmentSeek_ = prepared >= 0 && *io && (*io)->read_packet == FragmentInput::read;
+            return prepared;
+        }
+    }
+    if (result < 0 || !cacheable) return result;
+
+    // A verified single-map VOD uses the same small, unencrypted init segment
+    // for every target. Cache only a complete response within the FFmpeg
+    // initialization section limit; normal media requests remain streaming.
+    constexpr int64_t maxInitBytes = 1024 * 1024;
+    const int64_t size = avio_size(*io);
+    if (size <= 0 || size > maxInitBytes) return result;
+    std::vector<uint8_t> bytes(static_cast<size_t>(size));
+    const int count = avio_read(*io, bytes.data(), static_cast<int>(size));
+    if (count != size) {
+        avio_closep(io);
+        return count < 0 ? count : AVERROR(EIO);
+    }
+    std::string encoded(AV_BASE64_SIZE(bytes.size()), '\0');
+    if (!av_base64_encode(encoded.data(), static_cast<int>(encoded.size()), bytes.data(), count)) {
+        avio_closep(io);
+        return AVERROR_INVALIDDATA;
+    }
+    encoded.resize(std::char_traits<char>::length(encoded.c_str()));
+    const std::string dataUrl = "data:video/mp4;base64," + encoded;
+    AVIOContext* cachedIo = nullptr;
+    const int cached = avio_open2(&cachedIo, dataUrl.c_str(), flags, &format->interrupt_callback, nullptr);
+    if (cached < 0) {
+        avio_closep(io);
+        return cached;
+    }
+    avio_closep(io);
+    *io = cachedIo;
+    cache->dataUrl = dataUrl;
+    LOG_INFO("HLS indexed init cached: bytes=" + std::to_string(size));
+    return 0;
+}
+
 bool Demuxer::openInternal(const std::string& filename,
                            const std::string& httpHeaders,
                            double knownDuration,
                            bool useConfiguredProxy,
                            const std::string& httpCookies,
-                           CctvProtectionMode cctvProtection) {
+                           CctvProtectionMode cctvProtection,
+                           bool fastHlsSeekProbe) {
     if (!prepareInput()) return false;
     if (!preparePipeInput(filename)) { close(); return false; }
+    const bool inlineHls = filename.rfind("data:application/vnd.apple.mpegurl;base64,", 0) == 0;
+    usedFragmentSeek_ = false;
+    const int64_t indexedDeadline = inlineHls && fastHlsSeekProbe ? HlsSeekDeadline::limit(steadyNowNs() + 8'000'000'000) : 0;
+    if (indexedDeadline) deadlineNs_.store(indexedDeadline, std::memory_order_release);
     AVDictionary* options = configureNetworkOptions(filename, useConfiguredProxy);
-    if (filename.rfind("data:application/vnd.apple.mpegurl;base64,",0)==0)
+    if (fastHlsSeekProbe) {
+        av_dict_set(&options, "probesize", "262144", 0);
+        av_dict_set(&options, "analyzeduration", "500000", 0);
+        // Avoid opening the following segment just to obtain stream parameters.
+        if (inlineHls) av_dict_set(&options, "http_multiple", "0", 0);
+    }
+    if (inlineHls)
         av_dict_set(&options,"protocol_whitelist","data,http,https,tcp,tls,crypto,httpproxy",0);
+    const AVInputFormat* inputFormat = nullptr;
+    if (inlineHls && fastHlsSeekProbe) {
+        inputFormat = av_find_input_format("hls");
+        indexedHlsHeaders_ = httpHeaders;
+        indexedHlsCookies_ = httpCookies;
+        const auto& cfg = Config::getInstance().get();
+        indexedHlsProxy_ = useConfiguredProxy && cfg.proxyEnabled ? cfg.httpProxy : "";
+        m_formatCtx->opaque = this;
+        m_formatCtx->io_open = openIndexedHlsUrl;
+    }
     if (!httpHeaders.empty()) av_dict_set(&options, "headers", httpHeaders.c_str(), 0);
     if (!httpCookies.empty()) av_dict_set(&options, "cookies", httpCookies.c_str(), 0);
 
@@ -264,22 +463,87 @@ bool Demuxer::openInternal(const std::string& filename,
             m_formatCtx->flags |= AVFMT_FLAG_CUSTOM_IO;
         }
     }
-    if (ret >= 0) ret = avformat_open_input(&m_formatCtx, filename.c_str(), nullptr, &options);
+    if (isHttpUrl(filename) && end >= 5 && av_strncasecmp(filename.c_str() + end - 5, ".m3u8", 5) == 0) {
+        // Read the playlist with a normal GET. An open-ended byte range
+        // can return only a prefix of a VOD manifest on some CDNs.
+        av_dict_set(&options, "seekable", "0", 0);
+        // Retain the first response across AVIO refills. A later GET may
+        // describe a different window, even for exactly the same URL.
+        ret = avio_open2(&httpSource_, filename.c_str(), AVIO_FLAG_READ,
+                         &m_formatCtx->interrupt_callback, &options);
+        if (ret >= 0) {
+            m_formatCtx->pb = httpSource_;
+            openingPlaylistUrl_ = HlsStreamResolver::effectiveUrl(httpSource_, filename);
+            m_formatCtx->flags |= AVFMT_FLAG_CUSTOM_IO;
+            ManifestCapture capture(httpSource_, openingPlaylist_);
+            capture.duration = knownDuration;
+            capture.defaultOpen = m_formatCtx->io_open;
+            auto* previousOpaque = m_formatCtx->opaque;
+            indexedHlsInitCache_.reset();
+            if (knownDuration > 0 && cctvProtection == CctvProtectionMode::None) {
+                const auto& cfg = Config::getInstance().get();
+                indexedHlsProxy_ = useConfiguredProxy && cfg.proxyEnabled ? cfg.httpProxy : "";
+                m_formatCtx->opaque = this;
+                // At the first child open the parent playlist has been read.
+                // Cache only its validated single init map; leave all other
+                // child requests, including redirects, on the native path.
+                m_formatCtx->io_open = [](AVFormatContext* ctx, AVIOContext** pb,
+                                         const char* url, int flags, AVDictionary** opts) {
+                    auto* current = ManifestCapture::active;
+                    if (!current) return avio_open2(pb, url, flags, &ctx->interrupt_callback, opts);
+                    auto* owner = static_cast<Demuxer*>(ctx->opaque);
+                    if (!current->checkedMap && current->valid && ctx->url && owner) {
+                        current->checkedMap = true;
+                        auto index = HlsSeekIndex::parse(current->bytes, ctx->url, current->duration,
+                                                         owner->openingPlaylistUrl_);
+                        owner->indexedHlsInitCache_ = std::move(index.initCache);
+                        if (owner->indexedHlsInitCache_ && owner->indexedHlsInitCache_->url == url)
+                            return openIndexedHlsUrl(ctx, pb, url, flags, opts);
+                    }
+                    return current->defaultOpen(ctx, pb, url, flags, opts);
+                };
+            }
+            ret = avformat_open_input(&m_formatCtx, filename.c_str(), inputFormat, &options);
+            if (m_formatCtx) {
+                m_formatCtx->io_open = capture.defaultOpen;
+                m_formatCtx->opaque = previousOpaque;
+            }
+        }
+    } else if (ret >= 0) {
+        ret = avformat_open_input(&m_formatCtx, filename.c_str(), inputFormat, &options);
+    }
     ret = finishIo(ret);
     av_dict_free(&options);
     if (ret < 0) {
         char errBuf[AV_ERROR_MAX_STRING_SIZE];
         av_strerror(ret, errBuf, sizeof(errBuf));
-        LOG_WARN("Failed to open " + filename + " - " + std::string(errBuf));
+        LOG_WARN("Failed to open " + (inlineHls ? "inline HLS playlist" : filename) + " - " + std::string(errBuf));
         close();
         return false;
     }
 
-    if (!streamInfoReadyForPipe(filename, m_formatCtx)) {
+    // For extensionless inputs, fall back to a complete in-buffer response.
+    // Never rewind a network stream or use a sliding buffer as a full playlist.
+    if (!inlineHls && isHttpUrl(filename) && m_formatCtx->iformat &&
+        std::string(m_formatCtx->iformat->name) == "hls") {
+        auto* pb = m_formatCtx->pb;
+        if (openingPlaylistUrl_.empty()) openingPlaylistUrl_ = HlsStreamResolver::effectiveUrl(pb, filename);
+        if (openingPlaylist_.empty() && pb && pb->buffer && !pb->error && pb->pos > 0 && pb->pos <= 1024 * 1024 &&
+            pb->pos == pb->buf_end - pb->buffer && pb->buf_ptr == pb->buf_end)
+            openingPlaylist_.assign(reinterpret_cast<const char*>(pb->buffer), pb->pos);
+        LOG_INFO("HLS open: manifestBytes=" + std::to_string(openingPlaylist_.size()) +
+                 " seekable=" + std::to_string(!(m_formatCtx->ctx_flags & AVFMTCTX_UNSEEKABLE)) +
+                 " detectedDurationUs=" + std::to_string(m_formatCtx->duration) +
+                 " expectedSeconds=" + std::to_string(knownDuration));
+    }
+    const bool indexedReady = inlineHls && fastHlsSeekProbe && streamInfoReady(m_formatCtx);
+    if (!indexedReady && !(isPipeInput(filename) && streamInfoReady(m_formatCtx))) {
         const int64_t probeStartNs = steadyNowNs();
         const int probeTimeout = FluxPlayer::isRtmpUrl(filename)
             ? kRtmpProbeTimeoutSeconds : kProbeTimeoutSeconds;
-        const int probeResult = beginIo(probeTimeout)
+        const bool canProbe = beginIo(probeTimeout);
+        if (indexedDeadline) deadlineNs_.store(indexedDeadline, std::memory_order_release);
+        const int probeResult = canProbe
             ? avformat_find_stream_info(m_formatCtx, nullptr) : AVERROR_EXIT;
         const bool probeDeadlineReached = deadlineNs_.load() != 0 &&
             steadyNowNs() >= deadlineNs_.load();
@@ -296,10 +560,15 @@ bool Demuxer::openInternal(const std::string& filename,
         if (ret < 0) {
             char errBuf[AV_ERROR_MAX_STRING_SIZE];
             av_strerror(ret, errBuf, sizeof(errBuf));
-            LOG_WARN("Failed to find stream information: " + filename + " - " + errBuf);
+            LOG_WARN("Failed to find stream information: " + (inlineHls ? "inline HLS playlist" : filename) + " - " + errBuf);
             close();
             return false;
         }
+    }
+    if (inlineHls && fastHlsSeekProbe && m_formatCtx->iformat &&
+        std::string(m_formatCtx->iformat->name) == "hls") {
+        hlsPreviousHttpMultiple_ = -1;
+        hlsPrefetchSuspended_ = true;
     }
     if (knownDuration > 0.0)
         m_formatCtx->duration = static_cast<int64_t>(knownDuration * AV_TIME_BASE);
@@ -341,7 +610,9 @@ bool Demuxer::openInternal(const std::string& filename,
                 static_cast<int>(i) != m_subtitleStreamIndex) m_formatCtx->streams[i]->discard = AVDISCARD_ALL;
         LOG_INFO("Demuxer: enabled native CCTV H.264 processing");
     }
-    logMediaInfo(filename);
+    const auto& routeConfig = Config::getInstance().get();
+    usedConfiguredProxy_ = useConfiguredProxy && routeConfig.proxyEnabled && !routeConfig.httpProxy.empty();
+    logMediaInfo(inlineHls ? "inline HLS playlist" : filename);
     return true;
 }
 
@@ -352,24 +623,19 @@ bool Demuxer::openInternal(const std::string& filename,
 AVDictionary* Demuxer::configureNetworkOptions(const std::string& filename,
                                                 bool useConfiguredProxy) const {
     const bool isPipe = isPipeInput(filename);
-    const bool isHttp = FluxPlayer::isHttpUrl(filename);
+    const bool inlineHls = filename.rfind("data:application/vnd.apple.mpegurl;base64,", 0) == 0;
+    const bool isHttp = FluxPlayer::isHttpUrl(filename) || inlineHls;
     const bool isRtsp = FluxPlayer::isRtspUrl(filename);
     const bool isRtmp = FluxPlayer::isRtmpUrl(filename);
     const bool isRtp  = FluxPlayer::isRtpUrl(filename);
-    const bool isNetwork = FluxPlayer::isNetworkUrl(filename);
+    const bool isNetwork = FluxPlayer::isNetworkUrl(filename) || inlineHls;
     if (!isNetwork && !isPipe) {
         return nullptr;
     }
 
     AVDictionary* options = nullptr;
 
-    // === DASH pipe 专用选项 ===
-    // DashMerger 把 h264+aac 实时混流为 Matroska/WebM 写入 pipe（getPipeUrl 返回 pipe:N）。
-    // DashMerger 写 MKV header 时已带全部编解码参数（含 extradata）与帧率，header 完全自描述，
-    // find_stream_info 读完 header 即可定下所有流信息，无需再从管道读大量包估算 fps。
-    // probesize 是探测期最多读取的字节数：调小让其读完 header 即返回。这是 DASH seek 提速关键 ——
-    // 之前 2MB 意味着要等 merger 从远程下完 2MB 4K 数据（受带宽限制达数秒）才返回。
-    // 256KB 足够覆盖 MKV header + 少量包，且远小于下载瓶颈。
+    // 外部管道输入不可寻址，限制探测量。
     if (isPipe) {
         // Windows 命名管道由 file 协议打开，必须显式禁止 seek，不能当作磁盘文件。
         av_dict_set(&options, "seekable", "0", 0);
@@ -518,14 +784,25 @@ void Demuxer::logMediaInfo(const std::string& filename) const {
  * 关闭解复用器，释放资源
  */
 void Demuxer::close() {
+    openingPlaylist_.clear();
+    openingPlaylistUrl_.clear();
+    hlsPrefetchSuspended_ = false;
+    for (auto* packet : primedPackets_) av_packet_free(&packet);
+    primedPackets_.clear();
     if (rangeCache_) rangeCache_->stopWorker();
     cctvDecoder_.reset();
     // demuxer 的 read_close 仍可能访问 pb；先关闭格式上下文，再释放自定义 AVIO。
     // 此函数只由 I/O 所有者或其 join 后的线程调用，不用于跨线程解除阻塞。
     if (m_formatCtx) {
         LOG_DEBUG("Closing demuxer and releasing resources");
-        avformat_close_input(&m_formatCtx);
+        if (dashPackets_) {
+            avformat_free_context(m_formatCtx);
+            m_formatCtx = nullptr;
+        } else {
+            avformat_close_input(&m_formatCtx);
+        }
     }
+    dashPackets_.reset();
 #ifdef FLUX_SEEK_PROBE
     if (rangeCache_) LOG_INFO("MP4 cache hitBytes=" + std::to_string(rangeCache_->hits) +
         " fetchedBytes=" + std::to_string(rangeCache_->fetched) +
@@ -537,14 +814,23 @@ void Demuxer::close() {
         av_freep(&pipeIo_->buffer);
         avio_context_free(&pipeIo_);
     }
+    closePipeReader();
+    m_videoStreamIndex = -1;
+    m_audioStreamIndex = -1;
+    m_subtitleStreamIndex = -1;
+}
+
+void Demuxer::setDashPackets(std::shared_ptr<DashPacketSource> source) {
+    dashPackets_ = std::move(source);
+    if (dashPackets_ && m_formatCtx && m_formatCtx->duration > 0) dashPackets_->enableHistory();
+}
+
+void Demuxer::closePipeReader() {
 #ifdef _WIN32
     if (pipeHandle_) { CloseHandle(static_cast<HANDLE>(pipeHandle_)); pipeHandle_ = nullptr; }
 #else
     if (pipeFd_ >= 0) { ::close(pipeFd_); pipeFd_ = -1; }
 #endif
-    m_videoStreamIndex = -1;
-    m_audioStreamIndex = -1;
-    m_subtitleStreamIndex = -1;
 }
 
 /**
@@ -556,7 +842,7 @@ void Demuxer::close() {
  */
 bool Demuxer::readPacket(AVPacket* packet, const std::atomic<uint64_t>* generation,
                          uint64_t expectedGeneration, const std::atomic<bool>* controlWake,
-                         bool allowSeekReadGrace) {
+                         bool allowSeekReadGrace, bool seekPreroll, int64_t readDeadlineNs) {
     m_lastReadError = AVERROR(EINVAL);
     if (!m_formatCtx) {
         lastIoResult_ = isCancelled() ? IoResult::Cancelled : IoResult::Error;
@@ -576,10 +862,33 @@ bool Demuxer::readPacket(AVPacket* packet, const std::atomic<uint64_t>* generati
     int ret = AVERROR_EXIT;
     bool discardedCompletePacket = false;
     if (beginIo(kReadTimeoutSeconds)) {
+        if (readDeadlineNs) deadlineNs_.store(std::min(deadlineNs_.load(), readDeadlineNs));
+        // TS segment reads are incremental. Do not postpone their first packet
+        // for speculative next-segment connection setup, and restore normal
+        // prefetch immediately after alignment. fMP4 keeps normal prefetch.
+        if (seekPreroll && !hlsPrefetchSuspended_ &&
+            m_formatCtx->iformat && std::string(m_formatCtx->iformat->name) == "hls" &&
+            av_opt_get_int(m_formatCtx->priv_data, "http_multiple", 0, &hlsPreviousHttpMultiple_) >= 0 &&
+            av_opt_set_int(m_formatCtx->priv_data, "http_multiple", 0, 0) >= 0) {
+            hlsPrefetchSuspended_ = true;
+        } else if (!seekPreroll && hlsPrefetchSuspended_) {
+            av_opt_set_int(m_formatCtx->priv_data, "http_multiple", hlsPreviousHttpMultiple_, 0);
+            hlsPrefetchSuspended_ = false;
+        }
         // MP4 分块读取也可能正在解包 TLS 记录，优先在包边界换代，最多等待 80ms。
         const bool graceAllowed = allowSeekReadGrace || rangeCache_ != nullptr;
         seekReadGraceNs_.store(graceAllowed ? kSeekReadGracePending : 0);
-        const int result = av_read_frame(m_formatCtx, packet);
+        int result = 0;
+        if (dashPackets_) {
+            result = dashPackets_->read(packet, [this] { return interruptCallback(this); });
+        } else if (!primedPackets_.empty()) {
+            auto* primed = primedPackets_.front();
+            primedPackets_.pop_front();
+            av_packet_move_ref(packet, primed);
+            av_packet_free(&primed);
+        } else {
+            result = av_read_frame(m_formatCtx, packet);
+        }
         const auto grace = seekReadGraceNs_.exchange(0);
         if (result >= 0 && graceAllowed && grace != kSeekReadInterrupted &&
             !isCancelled() && isSuperseded()) {
@@ -721,6 +1030,8 @@ int Demuxer::getBitrate() const {
  */
 bool Demuxer::seek(int64_t timestamp, const std::atomic<uint64_t>* generation,
                    uint64_t expectedGeneration) {
+    for (auto* packet : primedPackets_) av_packet_free(&packet);
+    primedPackets_.clear();
     if (!m_formatCtx) {
         LOG_ERROR("Cannot seek: format context is null");
         return false;
@@ -770,11 +1081,13 @@ bool Demuxer::seek(int64_t timestamp, const std::atomic<uint64_t>* generation,
         m_formatCtx->pb->error = 0;
         m_formatCtx->pb->eof_reached = 0;
     }
-    int ret = finishIo(avformat_seek_file(m_formatCtx, seekStreamIndex,
-                                  INT64_MIN,     // min_ts: 允许任意最小值
-                                  seekTarget,    // ts: 目标时间戳
-                                  seekTarget,    // max_ts: 目标时间戳
-                                  0));           // flags: 精确跳转
+    const bool hls = m_formatCtx->iformat &&
+        std::string(m_formatCtx->iformat->name) == "hls";
+    // HLS has its own segment seek; keep the real failure code and begin at
+    // a preceding keyframe for the existing precise decode-to-target path.
+    int ret = finishIo(hls
+        ? av_seek_frame(m_formatCtx, seekStreamIndex, seekTarget, AVSEEK_FLAG_BACKWARD)
+        : avformat_seek_file(m_formatCtx, seekStreamIndex, INT64_MIN, seekTarget, seekTarget, 0));
     seekGeneration_.store(nullptr, std::memory_order_release);
     if (lastIoResult_ == IoResult::Superseded) return false;
     if (ret < 0) {
@@ -789,35 +1102,54 @@ bool Demuxer::seek(int64_t timestamp, const std::atomic<uint64_t>* generation,
     return true;
 }
 
-bool Demuxer::openSelfDescribingPipe(const std::string& filename, double knownDuration) {
-    if (!isPipeInput(filename)) {
-        LOG_ERROR("openSelfDescribingPipe requires a pipe URL or Windows named pipe");
-        return false;
+bool Demuxer::primeHlsSeek(double target, double expectedStart,
+                            const std::atomic<uint64_t>* generation, uint64_t expectedGeneration) {
+    if (m_videoStreamIndex < 0 || !primedPackets_.empty() || cctvDecoder_) return false;
+    const auto* stream = getVideoStream();
+    const double timeBase = av_q2d(stream->time_base);
+    const auto primeStarted = steadyNowNs();
+    const auto stopAt = HlsSeekDeadline::limit(primeStarted + 3'000'000'000);
+    std::deque<AVPacket*> pending;
+    bool valid = false;
+    size_t bytes = 0;
+    while (pending.size() < 128 && bytes < 2 * 1024 * 1024 && steadyNowNs() < stopAt) {
+        AVPacket* packet = av_packet_alloc();
+        if (!packet) break;
+        if (!readPacket(packet, generation, expectedGeneration, nullptr, false, true, stopAt)) {
+            av_packet_free(&packet);
+            break;
+        }
+        pending.push_back(packet);
+        bytes += packet->size;
+        if (packet->stream_index != m_videoStreamIndex) continue;
+        const double pts = packet->pts == AV_NOPTS_VALUE ? -1e15 : packet->pts * timeBase;
+        // Confirm the actual first keyframe belongs to the expected segment
+        // and precedes the requested frame. Reject discontinuous/reset clocks.
+        valid = (packet->flags & AV_PKT_FLAG_KEY) &&
+            pts >= expectedStart - 0.25 && pts <= target + 0.05;
+        break;
     }
+    LOG_INFO("HLS prime: verified=" + std::to_string(valid) +
+             " packets=" + std::to_string(pending.size()) + " bytes=" + std::to_string(bytes) +
+             " error=" + std::to_string(m_lastReadError) +
+             " elapsedMs=" + std::to_string((steadyNowNs() - primeStarted) / 1000000));
+    if (valid) primedPackets_.swap(pending);
+    for (auto* packet : pending) av_packet_free(&packet);
+    return valid;
+}
+
+bool Demuxer::openDash(const DashMerger& merger, double knownDuration) {
     if (!prepareInput()) return false;
-    if (!preparePipeInput(filename)) { close(); return false; }
-    AVDictionary* options = configureNetworkOptions(filename);
-    const int ret = finishIo(avformat_open_input(&m_formatCtx, filename.c_str(), nullptr, &options));
-    av_dict_free(&options);
-    if (ret < 0) {
-        char errBuf[AV_ERROR_MAX_STRING_SIZE];
-        av_strerror(ret, errBuf, sizeof(errBuf));
-        LOG_ERROR("Failed to open self-describing pipe: " + std::string(errBuf));
+    // 只持有独立轨道快照，不打开协议，也不共享生产线程的 FFmpeg 上下文。
+    dashPackets_ = merger.packets();
+    const bool copied = dashPackets_ && merger.copyTracks(m_formatCtx);
+    if (finishIo(copied ? 0 : AVERROR_INVALIDDATA) < 0 || !findStreams() ||
+        m_videoStreamIndex < 0 || m_audioStreamIndex < 0) {
         close();
         return false;
     }
-    if (!streamInfoReadyForPipe(filename, m_formatCtx)) {
-        LOG_ERROR("Self-describing pipe is missing complete codec parameters");
-        close();
-        return false;
-    }
-    if (knownDuration > 0.0)
-        m_formatCtx->duration = static_cast<int64_t>(knownDuration * AV_TIME_BASE);
-    if (!findStreams()) {
-        close();
-        return false;
-    }
-    logMediaInfo(filename);
+    m_formatCtx->duration = knownDuration > 0 ? static_cast<int64_t>(knownDuration * AV_TIME_BASE) : 0;
+    if (m_formatCtx->duration > 0) dashPackets_->enableHistory();
     return true;
 }
 
@@ -827,7 +1159,8 @@ bool Demuxer::open(const std::string& filename,
                    const std::string& httpCookies,
                    CctvProtectionMode cctvProtection,
                    const std::atomic<uint64_t>* generation,
-                   uint64_t expectedGeneration) {
+                   uint64_t expectedGeneration,
+                   bool fastHlsSeekProbe, bool preferConfiguredProxy) {
     expectedSeekGeneration_.store(expectedGeneration, std::memory_order_release);
     seekGeneration_.store(generation, std::memory_order_release);
     struct GenerationScope {
@@ -835,14 +1168,15 @@ bool Demuxer::open(const std::string& filename,
         std::atomic<int64_t>& deadline;
         ~GenerationScope() { value.store(nullptr, std::memory_order_release); deadline.store(0); }
     } generationScope{seekGeneration_, deadlineNs_};
-    if (openInternal(filename, httpHeaders, knownDuration, /*useConfiguredProxy=*/true, httpCookies, cctvProtection)) return true;
+    if (openInternal(filename, httpHeaders, knownDuration, preferConfiguredProxy, httpCookies, cctvProtection, fastHlsSeekProbe)) return true;
 
     if (isCancelled() || isSuperseded()) return false; // 取消/过期目标不得触发代理回退。
     const auto& cfg = Config::getInstance().get();
     if (FluxPlayer::isHttpUrl(filename) && cfg.proxyEnabled && !cfg.httpProxy.empty()) {
-        LOG_WARN("HTTP open via proxy failed, retrying direct once");
+        LOG_WARN(preferConfiguredProxy ? "HTTP open via proxy failed, retrying direct once" :
+                                        "HTTP direct open failed, retrying proxy once");
         close();
-        return openInternal(filename, httpHeaders, knownDuration, /*useConfiguredProxy=*/false, httpCookies, cctvProtection);
+        return openInternal(filename, httpHeaders, knownDuration, !preferConfiguredProxy, httpCookies, cctvProtection, fastHlsSeekProbe);
     }
     return false;
 }

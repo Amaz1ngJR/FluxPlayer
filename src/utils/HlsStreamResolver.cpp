@@ -1,4 +1,5 @@
 #include "FluxPlayer/utils/HlsStreamResolver.h"
+#include "FluxPlayer/core/HlsSeekDeadline.h"
 #include "FluxPlayer/utils/PathUtils.h"
 #include "FluxPlayer/utils/Config.h"
 #include "FluxPlayer/utils/Logger.h"
@@ -6,10 +7,16 @@
 extern "C" {
 #include <libavformat/avio.h>
 #include <libavutil/error.h>
+#include <libavutil/base64.h>
+#include <libavutil/opt.h>
+#include <libavutil/mem.h>
 }
 #include <algorithm>
 #include <chrono>
 #include <cctype>
+#include <cmath>
+#include <iomanip>
+#include <locale>
 #include <map>
 #include <set>
 #include <sstream>
@@ -105,13 +112,17 @@ std::string idFor(const QualityOption& q) {
 struct Request {
     const std::atomic<bool>* cancelled;
     std::chrono::steady_clock::time_point deadline;
+    const std::atomic<uint64_t>* generation = nullptr;
+    uint64_t expected = 0;
     static int interrupt(void* opaque) {
         const auto& self = *static_cast<Request*>(opaque);
-        return (self.cancelled && self.cancelled->load(std::memory_order_acquire)) ||
+        return (self.generation && self.generation->load(std::memory_order_acquire) != self.expected) ||
+            (self.cancelled && self.cancelled->load(std::memory_order_acquire)) ||
             std::chrono::steady_clock::now() >= self.deadline;
     }
 };
-bool readPlaylist(const std::string& url, const ExtractedStream& stream, Request& request, std::string& text) {
+bool readPlaylist(const std::string& url, const ExtractedStream& stream, Request& request, std::string& text,
+                  std::string& effective, bool preferProxy = false, bool fullManifest = false) {
     if (!isHttpUrl(url) || Request::interrupt(&request)) return false;
     const auto& config = Config::getInstance().get();
     const bool proxy = config.proxyEnabled && !config.httpProxy.empty();
@@ -120,7 +131,10 @@ bool readPlaylist(const std::string& url, const ExtractedStream& stream, Request
         av_dict_set(&options, "headers", stream.headers.c_str(), 0);
         if (!stream.httpCookies.empty()) av_dict_set(&options, "cookies", stream.httpCookies.c_str(), 0);
         av_dict_set(&options, "rw_timeout", "3000000", 0);
-        av_dict_set(&options, "http_proxy", route == 0 ? "" : config.httpProxy.c_str(), 0);
+        // An index requires the entire small manifest, never a byte range.
+        if (fullManifest) av_dict_set(&options, "seekable", "0", 0);
+        const bool useProxy = proxy && (preferProxy ? route == 0 : route != 0);
+        av_dict_set(&options, "http_proxy", useProxy ? config.httpProxy.c_str() : "", 0);
         // A playlist cannot introduce local/file/pipe protocols via redirects.
         av_dict_set(&options, "protocol_whitelist", "http,https,tcp,tls,httpproxy", 0);
         AVIOContext* io = nullptr;
@@ -128,6 +142,7 @@ bool readPlaylist(const std::string& url, const ExtractedStream& stream, Request
         const int opened = avio_open2(&io, url.c_str(), AVIO_FLAG_READ, &interrupt, &options);
         av_dict_free(&options);
         if (opened < 0) { if (io) avio_closep(&io); continue; }
+        effective = HlsStreamResolver::effectiveUrl(io, url);
         text.clear();
         char buffer[4096];
         constexpr size_t limit = 1024 * 1024;
@@ -156,6 +171,145 @@ void useQuality(ExtractedStream& stream, const QualityOption& q) {
     stream.height = q.height;
     stream.selectedFormatId = q.formatId;
 }
+}
+
+std::string HlsStreamResolver::effectiveUrl(AVIOContext* io, const std::string& original) {
+    uint8_t* location = nullptr;
+    if (!io || av_opt_get(io, "location", AV_OPT_SEARCH_CHILDREN, &location) < 0 || !location)
+        return original;
+    std::string result(reinterpret_cast<const char*>(location));
+    av_free(location);
+    return isHttpUrl(result) ? result : original;
+}
+
+HlsSeekIndex HlsSeekIndex::parse(const std::string& playlist, const std::string& url, double expectedDuration,
+                                 const std::string& effectiveUrl) {
+    const auto& base = effectiveUrl.empty() ? url : effectiveUrl;
+    HlsSeekIndex index;
+    bool finished = false, gotTargetDuration = false;
+    auto summary = [&] {
+        return " segments=" + std::to_string(index.segments.size()) +
+            " sequence=" + std::to_string(index.mediaSequence) +
+            " duration=" + std::to_string(index.duration) +
+            " expected=" + std::to_string(expectedDuration) +
+            " endList=" + std::to_string(finished);
+    };
+    auto reject = [&](const std::string& reason) {
+        HlsSeekIndex failed;
+        failed.diagnostic = reason + summary();
+        return failed;
+    };
+    if (!isHttpUrl(url) || playlist.size() > 1024 * 1024 || playlist.compare(0, 7, "#EXTM3U") != 0 ||
+        !std::isfinite(expectedDuration) || !(expectedDuration > 0.0)) return reject("invalid-input");
+    index.sourceUrl = url;
+    index.header = "#EXTM3U\n#EXT-X-PLAYLIST-TYPE:VOD\n";
+    double pendingDuration = 0.0;
+    std::istringstream lines(playlist);
+    std::string line;
+    while (std::getline(lines, line)) {
+        line = trim(line);
+        if (line.empty() || line == "#EXTM3U") continue;
+        if (finished) return reject("after-endlist");
+        if (line == "#EXT-X-ENDLIST") { finished = true; continue; }
+        if (line.rfind("#EXT-X-TARGETDURATION:", 0) == 0) {
+            if (gotTargetDuration || number(line.substr(22)) <= 0) return reject("target-duration");
+            gotTargetDuration = true;
+            index.header += line + "\n";
+        } else if (line.rfind("#EXT-X-VERSION:", 0) == 0 || line == "#EXT-X-INDEPENDENT-SEGMENTS") {
+            index.header += line + "\n";
+        } else if (line.rfind("#EXT-X-MEDIA-SEQUENCE:", 0) == 0) {
+            const auto sequence = line.substr(22);
+            if (!index.segments.empty() || sequence.empty() || sequence.size() > 15 ||
+                !std::all_of(sequence.begin(), sequence.end(), [](unsigned char c) { return std::isdigit(c); })) return reject("media-sequence");
+            index.mediaSequence = number(sequence);
+        } else if (line == "#EXT-X-PLAYLIST-TYPE:VOD" || line.rfind("#EXT-X-ALLOW-CACHE:", 0) == 0 ||
+                   line.rfind("#EXT-X-START:", 0) == 0) {
+            continue;
+        } else if (line.rfind("#EXT-X-MAP:", 0) == 0) {
+            auto attrs = attributes(line);
+            if (attrs.size() != 1 || !attrs.count("URI")) return reject("map-attributes");
+            const auto mapUrl = resolve(base, attrs["URI"]);
+            if (!isHttpUrl(mapUrl) || mapUrl.find_first_of("\"\r\n") != std::string::npos) return reject("map-url");
+            if ((!index.segments.empty() || !index.initMap.empty()) && index.initMap != mapUrl) return reject("map-changed");
+            index.initMap = mapUrl;
+        } else if (line.rfind("#EXTINF:", 0) == 0) {
+            if (pendingDuration > 0.0) return reject("missing-uri");
+            const auto value = line.substr(8, line.find(',') - 8);
+            std::istringstream decimal(value);
+            decimal.imbue(std::locale::classic());
+            if (!(decimal >> pendingDuration) || !decimal.eof() || !std::isfinite(pendingDuration) ||
+                pendingDuration <= 0.0) return reject("invalid-extinf");
+        } else if (line.front() == '#') {
+            // Reject encrypted, discontinuous, ranged, live and multi-track
+            // playlists. Their timeline/key/map semantics need native HLS.
+            if (line.rfind("#EXT", 0) == 0) return reject("unsupported-tag");
+        } else {
+            const auto segmentUrl = resolve(base, line);
+            if (!isHttpUrl(segmentUrl) || pendingDuration <= 0.0 || index.segments.size() >= 10000) return reject("segment-uri-or-limit");
+            index.segments.push_back({index.duration, pendingDuration, segmentUrl});
+            index.duration += pendingDuration;
+            pendingDuration = 0.0;
+        }
+    }
+    if (!gotTargetDuration || pendingDuration > 0.0 || index.segments.empty()) return reject("incomplete");
+    if (!finished) {
+        auto failed = reject("missing-endlist");
+        failed.sourceUrl = url;
+        failed.missingEndList = true;
+        return failed;
+    }
+    if (std::abs(index.duration - expectedDuration) > std::max(1.0, expectedDuration * 0.002))
+        return reject("duration-mismatch");
+    index.diagnostic = "ready" + summary();
+    if (!index.initMap.empty()) {
+        index.initCache = std::make_shared<HlsInitCache>();
+        index.initCache->url = index.initMap;
+    }
+    return index;
+}
+
+std::string HlsSeekIndex::playlistAt(double relativeTarget, double& segmentStart) const {
+    if (segments.empty() || !std::isfinite(relativeTarget) || relativeTarget < 0.0 || relativeTarget >= duration) return {};
+    auto it = std::upper_bound(segments.begin(), segments.end(), relativeTarget,
+        [](double target, const Segment& segment) { return target < segment.start; });
+    if (it != segments.begin()) --it;
+    segmentStart = it->start;
+    std::ostringstream manifest;
+    manifest.imbue(std::locale::classic());
+    manifest << header << "#EXT-X-MEDIA-SEQUENCE:" << mediaSequence + (it - segments.begin()) << '\n';
+    if (!initMap.empty()) manifest << "#EXT-X-MAP:URI=\"" << initMap << "\"\n";
+    manifest << std::fixed << std::setprecision(9);
+    // Relative paths expand to absolute URLs. Bound the expanded suffix independently.
+    constexpr size_t maxExpandedBytes = 4 * 1024 * 1024;
+    constexpr char endList[] = "#EXT-X-ENDLIST\n";
+    for (; it != segments.end(); ++it) {
+        manifest << "#EXTINF:" << it->duration << ",\n" << it->url << '\n';
+        const auto bytes = static_cast<std::streamoff>(manifest.tellp());
+        if (bytes < 0 || bytes > std::streamoff(maxExpandedBytes - (sizeof(endList) - 1))) {
+            LOG_WARN("HLS expanded playlist rejected: bytesBeforeEndList=" + std::to_string(bytes));
+            return {};
+        }
+    }
+    manifest << endList;
+    const auto text = manifest.str();
+    std::string encoded(AV_BASE64_SIZE(text.size()), '\0');
+    if (!av_base64_encode(encoded.data(), static_cast<int>(encoded.size()),
+                          reinterpret_cast<const uint8_t*>(text.data()), static_cast<int>(text.size()))) return {};
+    encoded.resize(std::char_traits<char>::length(encoded.c_str()));
+    return "data:application/vnd.apple.mpegurl;base64," + encoded;
+}
+
+HlsSeekIndex HlsStreamResolver::loadSeekIndex(const ExtractedStream& stream, const std::atomic<bool>* cancelled, bool preferProxy,
+                                              const std::atomic<uint64_t>* generation, uint64_t expected) {
+    Request request{cancelled, HlsSeekDeadline::limit(std::chrono::steady_clock::now() + std::chrono::seconds(4)),
+                    generation, expected};
+    std::string playlist, effective;
+    if (!readPlaylist(stream.videoUrl, stream, request, playlist, effective, preferProxy, true)) {
+        HlsSeekIndex failed;
+        failed.diagnostic = Request::interrupt(&request) ? "cancelled-or-timeout" : "manifest-read-failed";
+        return failed;
+    }
+    return HlsSeekIndex::parse(playlist, stream.videoUrl, stream.duration, effective);
 }
 
 std::vector<QualityOption> HlsStreamResolver::parseMaster(const std::string& playlist, const std::string& masterUrl) {
@@ -224,9 +378,9 @@ bool HlsStreamResolver::populate(ExtractedStream& stream, std::string& error, co
     for (const auto& url : stream.hlsManifestCandidates)
         if (std::find(candidates.begin(), candidates.end(), url) == candidates.end() && candidates.size() < 8) candidates.push_back(url);
     for (const auto& url : candidates) {
-        std::string text;
-        if (!readPlaylist(url, stream, request, text)) continue;
-        auto options = parseMaster(text, url);
+        std::string text, effective;
+        if (!readPlaylist(url, stream, request, text, effective)) continue;
+        auto options = parseMaster(text, effective);
         options.erase(std::remove_if(options.begin(), options.end(), [&](auto& q) { return !compatible(q, stream); }), options.end());
         if (options.empty()) continue;
         auto selected = std::find_if(options.begin(), options.end(), [&](const auto& q) {

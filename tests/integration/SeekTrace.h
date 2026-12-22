@@ -31,6 +31,8 @@ inline std::atomic<bool> firstAudio{false};
 inline bool failFlush = false;
 inline bool headless = false;
 inline bool stallInput = false;
+inline std::atomic<bool> hlsRollback{false};
+inline std::atomic<bool> refreshHlsOnce{false};
 inline std::atomic<bool> stalled{false};
 inline bool flushRejected = false;
 inline std::atomic<double> lastTarget{-1};

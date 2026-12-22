@@ -27,7 +27,7 @@ public:
                         const std::string& formatId,
                         ExtractedStream& out,
                         std::string& error,
-                        const std::atomic<bool>* cancelled = nullptr);
+                        const std::atomic<bool>* cancelled = nullptr, bool preferProxy = false);
 
     /// 检测 yt-dlp 是否已安装
     static bool isAvailable();

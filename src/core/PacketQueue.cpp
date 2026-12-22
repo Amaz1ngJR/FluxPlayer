@@ -164,12 +164,31 @@ void PacketQueue::flushLocked() {
     durationTs_ = 0;
 }
 
+void PacketQueue::beginDashPreroll() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    provisional_.store(serial_);
+}
+
+void PacketQueue::commitDashPreroll() {
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        provisional_.store(-1);
+    }
+    cond_.notify_all();
+}
+
+void PacketQueue::waitDashCommit(int serial) {
+    std::unique_lock<std::mutex> lock(mutex_);
+    cond_.wait(lock, [&] { return abort_.load() || !dashPreroll(serial); });
+}
+
 void PacketQueue::flush() {
     {
         std::lock_guard<std::mutex> lock(mutex_);
         flushLocked();
         // serial 自增：标记 flush 边界，消费者据此 flush 自身解码器/帧队列
         ++serial_;
+        provisional_.store(-1);
     }
     // 唤醒可能阻塞的消费者，使其重新检查状态（serial 变化）
     cond_.notify_all();
@@ -189,6 +208,7 @@ void PacketQueue::start() {
         abort_.store(false);
         // serial 自增：重新启用队列等同一次 flush 边界
         ++serial_;
+        provisional_.store(-1);
     }
     cond_.notify_all();
 }
@@ -204,7 +224,7 @@ int64_t PacketQueue::byteSize() const {
 }
 
 // 只复用时间连续、无重排、且目标仍在队列内的短距离前向窗口。
-bool PacketQueue::coversForward(double current, double target) const {
+bool PacketQueue::coversForward(double current, double target, bool reorderedVideo) const {
     std::lock_guard<std::mutex> lock(mutex_);
     if (abort_ || !first_ || timeBase_.num <= 0 || timeBase_.den <= 0 ||
         !(target > current && target - current <= 2.0)) return false;
@@ -213,15 +233,17 @@ bool PacketQueue::coversForward(double current, double target) const {
     int seen = 0;
     for (auto* node = first_; node && seen < 512; node = node->next, ++seen) {
         const auto* p = node->pkt;
-        if (node->serial != serial_ || !p || !p->data || p->pts < 0 || p->pts != p->dts ||
+        if (node->serial != serial_ || !p || !p->data || p->pts < 0 ||
+            (reorderedVideo ? (p->dts < 0 || p->pts < p->dts || p->side_data_elems) : p->pts != p->dts) ||
             p->duration <= 0 || (p->flags & (AV_PKT_FLAG_CORRUPT | AV_PKT_FLAG_DISCARD))) return false;
-        const double pts = p->pts * scale;
+        // 重排视频用连续的解码时间确认覆盖；不能看到一个未来 P 帧就判定目标已缓存。
+        const double timestamp = p->dts * scale;
         if (!seen) {
             // 留出在途解码和音频转换余量。
-            if (pts < current - 0.1 || pts > target - 0.15) return false;
-        } else if (std::abs(pts - expected) > 0.002) return false;
-        if (pts >= target) return seen >= 3 && pts - target < 0.1;
-        expected = pts + p->duration * scale;
+            if (timestamp < current - 0.1 || p->pts * scale > target - 0.15) return false;
+        } else if (std::abs(timestamp - expected) > 0.002) return false;
+        if (timestamp >= target) return seen >= 3 && timestamp - target < 0.1;
+        expected = timestamp + p->duration * scale;
     }
     return false;
 }

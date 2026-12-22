@@ -148,8 +148,8 @@ bool MediaInfo::extractFromContext(AVFormatContext* formatCtx) {
 
     // 基本信息
     filePath_ = formatCtx->url ? formatCtx->url : "";
-    formatName_ = formatCtx->iformat->name ? formatCtx->iformat->name : "";
-    formatLongName_ = formatCtx->iformat->long_name ? formatCtx->iformat->long_name : "";
+    formatName_ = formatCtx->iformat && formatCtx->iformat->name ? formatCtx->iformat->name : "DASH";
+    formatLongName_ = formatCtx->iformat && formatCtx->iformat->long_name ? formatCtx->iformat->long_name : "DASH";
     duration_ = formatCtx->duration / static_cast<double>(AV_TIME_BASE);
     bitrate_ = formatCtx->bit_rate;
 

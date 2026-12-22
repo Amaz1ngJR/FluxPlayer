@@ -3,7 +3,86 @@
 先按 [媒体样本说明](../media/README.md) 生成 `/tmp/fp-p0-media`。需要图形会话与真实音频设备。
 `FLUX_SEEK_PROBE` 只由 `FluxPlayerProbe` 定义，不会给正式播放器增加事件记录或故障开关。
 
+## Windows / macOS 网络 Seek 回归
+
+使用媒体样本生成器中的 hls/index.m3u8、video.mp4 和 audio.m4a，通过支持 HTTP Range 的测试服务器提供文件。两端执行相同的探针命令（Windows 使用 FluxPlayerProbe.exe）：
+
+```sh
+build/bin/FluxPlayerProbe http://127.0.0.1:8000/hls/index.m3u8 --web-hls --paused 7.8 3
+build/bin/FluxPlayerProbe http://127.0.0.1:8000/video.mp4 --dash-audio=http://127.0.0.1:8000/audio.m4a --source-duration=12 --paused 7.8 3
+```
+
+网页 HLS 模式注入浏览器来源的媒体地址，DASH 模式注入已解析的独立音视频地址。两种模式均进入正式播放器的打开与定位流程。验收时确认每次 TRACE 的 target/queued/presented 一致，最终 PROBE result=ok，并记录 t4-t0、HLS reopen 和 DASH 首包 耗时。两端均需在各自原生图形/音频环境运行。
+
 ## Seek 呈现与声音恢复
+
+`--sync --seek-pixels` 对照测试：每个版本单独保存日志，同一组使用相同素材、后端和目标序列。
+`SEEK_PROFILE` 按视频包 serial 关联 `TRACE`；`packetWaitMs` 从首包之后累计，`hardwareMs` 是
+`HardwarePreroll::process` 的墙钟时间，不包含普通 FFmpeg 路径的 `sendMs`/`receiveMs`。
+这些指标与 `decodeAlignMs` 有重叠，不能相加。统计脚本输出均值、P50、P95 和目标帧哈希；
+`INCONSISTENT` 表示同一目标的呈现时间或像素不一致，需要复查。
+
+```sh
+build/bin/FluxPlayerProbe https://www.bilibili.com/video/BV1114y1k7MC --muted --app-config --sync --seek-pixels 165 15 115 45 190 5 165 15 115 45 190 5 > build/bili.log 2>&1
+build/bin/FluxPlayerProbe https://v.geilicdn.com/video/live-00b7000001933d2768ce0a2315ef_1920_1080.mp4 --muted --app-config --sync --seek-pixels 32 5 23 9 36 2 32 5 23 9 36 2 > build/mp4.log 2>&1
+python3 tests/integration/seek_profile.py build/bili.log
+python3 tests/integration/seek_profile.py build/mp4.log
+```
+
+**DASH 直送对照**：macOS、Windows 均使用原始 yt-dlp 网页 URL，不要用 `--dash-audio` 替代。
+用相同解码设置运行 `FluxPlayerProbe <网页URL> --muted --app-config --sync 165 15 115 45 190 5`，记录 `Seek timing` 的 `path`，比较 `totalMs`、
+`demuxMs`、`firstPacketMs` 和 `decodeAlignMs`。另加 `--seek-pixels` 对照目标帧哈希；用 `0` 验证零秒定位仍直送，
+用 `--burst`、`--paused`、靠近片尾的 `--eof` 分别检查抢占、暂停和正常排空。
+
+**DASH 冷定位**：每轮重启探针，不重复目标。使用 `--muted --app-config --sync --seek-pixels`
+和 `165 15 115 45 190 5 135 75 180 30 95 55` 测试分片边界；另用 `162.6 11.4 117.2 43.6 193.2 7.5`
+检查片内定位。只统计 `path=dash-direct` 的请求，不能把 `dash-history` 或前跳命中混入冷定位。
+`DASH_INDEX matched=1` 表示候选首包通过 AVC/HEVC IDR 或 AV1 显示关键帧与 PTS 校验，未匹配时按原目标定位。
+支持平坦的 v0/v1 sidx。`DASH_TRACK` 分轨统计定位到首包耗时；`DASH_AHEAD` 是等待音频时沿当前连接
+补入目标分片的 32 KiB 压缩块数（最多 16 块）。每轨共用原有 32 MiB 缓存，优先保留最近四个定位区间，
+每个至多 4 MiB，未驻留部分仍按需读取。用 `165 15 115 45 162.6 11.4 117.2 43.6 162.6 11.4 117.2 43.6`
+区分边界、片内与跨区回跳，勿把整组平均值当作冷定位耗时。
+`DASH_PREROLL submitted` 是音频定位期间提前送交原视频解码器的连续包数；`DASH_FRAME holdMs`
+表示目标帧已经解码完成、在等待双轨提交的时间，并非端到端节省量。音频先到或无法验证独立
+访问点时走普通交织路径。对比时同时检查 `PIXELS`、`--sync`、连续抢占和失败后的旧代次隔离。
+`DASH_RANGE` 只记录新连接、重定位和慢块，不是累计下载字节数。对照 `keyPTS`、`packetWaitMs`、
+`demuxMs` 和 `totalMs`，并逐项比对 `PIXELS`。此优化不改变音轨定位时间。
+
+**跨区间回跳**：使用上述 12 项混合序列，最后四项可再重复若干轮。每轮重启探针；
+`python3 tests/integration/seek_profile.py --gop --warmup 8 run1.log run2.log` 只汇总回跳。
+`DASH_GOP` 以首个关键包（音频为首包）所在块到首次 DTS 覆盖目标的包末尾为范围，`cached/blocks`
+按候选打开时的 32 KiB 块快照统计，`full=1` 表示全覆盖。`revisit` 仅指关键包位置仍在四个保护窗口内，
+`windowEvicted` 表示置换窗口元数据而非实际删除块。`evictions` 是同期该轨共享缓存的块淘汰数。
+`duplicateBytes` 为重复提交已驻留块的字节，`reloadBytes` 为重新下载最近 4096 次淘汰中出现过的块，
+两者仅计完整提交块，不含取消的残片；`fetched` 包含已交付的预读。`DASH_CACHE` 是整条会话的累计值，
+包括后台续读，不受 `--warmup` 影响。不要把整条会话的流量或 `readIoMs` 当作解码线程等待时间。
+检查 `packetWaitMs` 与 `hardwareMs`，区分压缩包等待及硬件预滚；`hotGopHits` 是另一层解码帧缓存。
+
+**DASH HTTP 分阶段计时**：用 `python3 tests/integration/seek_profile.py --http run1.log run2.log` 汇总。
+macOS/Windows 的 yt-dlp 直连 HTTPS DASH 点播（`.mp4`/`.m4s`）从首次打开起共用会话内的音视频独立连接池。
+两轨并行请求文件头，首个 128 KiB Range 同时探测总长、填充压缩缓存和预热连接，不另发 HEAD。
+首次探测须完整接收 206；其后先验证 206 和 Content-Range 的偏移、长度及文件总长，再按 32 KiB
+完整块发布，末块（含 EOF 短块）等待传输成功。中断不会发布半块，已完成的前缀仍可复用。
+代理、未支持的请求头及失败回退仍走 FFmpeg。`DASH_STREAM window` 为请求字节数，`delivered` 为首次
+读取返回的可用前缀，`early=1` 表示首次返回不足整窗。缓存命中不单独产生交付日志。
+同会话 Seek 准备期间，旧播放暂缓发起新的池化请求，并在接收回调让路（`yielded=1`），不阻塞新候选。
+旧流取消或 Seek 失败后退出等待。让路时间计入旧请求的下载耗时，不代表网络吞吐变化。
+`phase=open` 是首次探测，`prepare` 是提交前读取，`play` 是提交后的连续播放。文件头及 Seek 优先使用槽 0，
+视频续读优先使用槽 1，槽忙时尝试另一槽。检查首跳时应从首次 `restartDashMerger: seekTime=` 开始统计，
+排除仍在执行的 `phase=play` 续读；按轨核对首个 `phase=prepare` 的 `connects`、`tcpMs` 和 `tlsMs`。
+`DASH_HTTP` 按实际请求记录，不含纯缓存命中，包含播放续读；`valid=1 connects=0` 表示此请求没有
+新建连接，`endpointHit` 只代表复用已验证的 CDN 地址。`rc=42` 为中断（包括超时或新 Seek 抢占）。
+`dnsMs/tcpMs/tlsMs` 是 libcurl 的解析、连接、握手阶段差值，`ttfbMs` 是发起到首字节的累计时间，
+`waitMs` 为预传输完成到首字节，`downloadMs` 为首字节到传输结束。重定向时 libcurl 累计各次传输的
+计时，`redirectMs` 是其中重定向用时；不要将上述所有字段直接求和。HTTP 汇总不受 `--warmup` 影响。
+
+**H.264 / B 帧与 DASH 会话回放**：使用上面的 B 站 URL 和 `--muted --app-config --sync --settle --seek-pixels`。
+长跳序列用 `165 15 115 45 190 5 165 15 115 45 190 5 6.8 8.6 10.4`，局部往返用
+`100 101.8 103.6 105.4 107.2 109 106 107.8 109.6 106 107.8 109.6`。分别记录硬解、
+显式 `--software-video` 参考运行的 `PIXELS`、`TRACE`，并核对各自的 `PROBE hardware`。
+`DECODE skipped-gop=1` 表示已验证整段早于目标且下一个 IDR 可独立解码；用 `--fail-native-seek 6.8`
+检查失败重放。`packet-cache` 保留解码器和 serial，`dash-history` 从当前会话的已读包恢复，
+`dash-direct` 创建独立候选。命中取决于当时两轨的实际覆盖，不应仅凭 URL 或请求距离推断。
 
 `--muted` 隐藏测试窗口并静音，但仍使用实际图形上下文和音频设备。`--sync` 用于目标位置仍有双轨的素材，等待每次画面交换及实际 PCM 提交后再跳转。`--paused` 和 `--burst` 仅要求最后的有效请求恢复出声。
 
@@ -127,3 +206,15 @@ python3 tests/integration/seek_baseline.py "$p" "$m/av.mp4" /tmp/flux-seek-run.l
 屏障用例在旧接口上复现 A 将 C 的目标 3.0 改为 1.04；修复后 A/B 均被拒绝。
 无包测试原先在 t2 后退出却仍为 PLAYING，修复后为 ERRORED。直接 HTTP MPD 测试不等同于
 分离音视频的 DashMerger、直播重连或快速切换画质验收；这些仍需单列。未验证 Windows、Linux。
+
+### HLS 网络定位复测
+
+在现有构建目录运行以下命令，将 URL 参数替换为可用的网页入口。测试使用播放器当前配置，静音并隐藏窗口，逐次检查目标首帧和音频提交。
+
+```text
+build/bin/FluxPlayerProbe <URL> --app-config --muted --sync --settle 517.187808 210.198710 232.338864
+```
+
+添加 `--refresh-hls-once` 可在首次 HLS 点播跳转时强制重新解析网页。直接测试已提取的 M3U8 时，可使用 `--web-hls --page-url=<URL> --source-duration=864` 提供原网页及实际时长。分享日志前请移除签名地址和请求头。
+
+对比时记录清单分片数量及 `path`。同一网页每次可能返回不同封装。`hls-keyframe` 表示分片内按关键帧定位，`hls-index` 表示按分片定位。`Seek source refresh` 单独报告网页解析耗时，该时间已计入 `demuxMs`。

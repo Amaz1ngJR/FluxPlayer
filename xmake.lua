@@ -5,7 +5,7 @@
 add_rules("mode.debug", "mode.release")
 
 -- ===== 版本号（需与 CMakeLists.txt 的 project VERSION 保持同步） =====
-local version = "0.10.6"
+local version = "0.10.7"
 
 -- 项目基本信息
 set_project("FluxPlayer")
@@ -201,8 +201,17 @@ rule("flux.ort.asset")
     set_extensions(".dylib")
     on_build_file(function (target, sourcefile) end)
 
+if is_plat("windows", "mingw") then
+    add_requires("libcurl", {configs = {shared = false}})
+end
+
 local function player_target(name, entry, probe_define)
 target(name)
+    if is_plat("windows", "mingw") then
+        add_packages("libcurl")
+    elseif is_plat("macosx") then
+        add_syslinks("curl")
+    end
     set_kind("binary")  -- 编译为可执行文件
     if entry then
         set_default(false)
@@ -546,7 +555,7 @@ target("FluxPlayerCoreTests")
     set_rundir("build/bin")
     add_deps("FluxPlayerCore")
     add_deps("FluxPlayer", {inherit = false})
-    add_files("tests/core/*.cpp", "src/utils/H264NalTransformer.cpp")
+    add_files("tests/core/*.cpp", "src/utils/H264NalTransformer.cpp", "src/utils/HlsStreamResolver.cpp")
     add_includedirs("third_party")
     add_links("avformat")
     add_cxxflags("/utf-8", {tools = {"cl", "clang_cl"}})

@@ -7,6 +7,7 @@
 // 用法：FluxPlayerProbe <video> [seek-target ...] [--paused] [--burst] [--eof] [--hold=<seconds>]
 // 输出：每行以 PROBE 开头，便于脚本比对。
 #include "FluxPlayer/core/Player.h"
+#include "FluxPlayer/utils/Config.h"
 #include "FluxPlayer/core/MediaInfo.h"
 #include "FluxPlayer/utils/VideoFramePreviewer.h"
 #include "../../src/decoder/Mp4RangeCache.h"
@@ -147,13 +148,19 @@ int main(int argc, char** argv) {
     std::vector<double> targets;
     int holdMs = 800;
     bool settle = false;
+    bool expectRollback = false;
     bool paused = false, burst = false, waitEof = false;
     bool audioOnly = false;
+    bool webHls = false, appConfig = false;
+    std::string pageUrl;
+    std::string dashAudio;
+    double sourceDuration = 0.0;
     bool muted = false, verifySync = false;
     double speed = 1.0;
     for (int i = 2; !cycles && i < argc; ++i) {
         const std::string arg = argv[i];
-        if (arg == "--paused") paused = true;
+        if (arg == "--expect-hls-rollback") expectRollback = true;
+        else if (arg == "--paused") paused = true;
         else if (arg == "--muted") muted = true;
         else if (arg == "--sync") verifySync = true;
         else if (arg == "--settle") settle = true;
@@ -166,6 +173,12 @@ int main(int argc, char** argv) {
         else if (arg == "--2x") speed = 2.0;
         else if (arg == "--4x") speed = 4.0;
         else if (arg == "--audio-only") audioOnly = true;
+        else if (arg == "--web-hls") webHls = true;
+        else if (arg == "--app-config") appConfig = true;
+        else if (arg == "--refresh-hls-once") FluxPlayer::Probe::refreshHlsOnce = true;
+        else if (arg.rfind("--page-url=", 0) == 0) pageUrl = arg.substr(11);
+        else if (arg.rfind("--dash-audio=", 0) == 0) dashAudio = arg.substr(13);
+        else if (arg.rfind("--source-duration=", 0) == 0) sourceDuration = std::atof(arg.c_str() + 18);
         else if (arg == "--fail-flush") FluxPlayer::Probe::failFlush = true;
         else if (arg == "--stall-input") FluxPlayer::Probe::stallInput = true;
         else if (arg == "--burst") burst = true;
@@ -183,6 +196,8 @@ int main(int argc, char** argv) {
     if ((audioOnly && (paused || burst)) ||
         ((FluxPlayer::Probe::failFlush || FluxPlayer::Probe::stallInput) && targets.size() != 1) ||
         (FluxPlayer::Probe::failFlush && FluxPlayer::Probe::stallInput)) return 64;
+    if (appConfig && !FluxPlayer::Config::getInstance().load()) return 3;
+    if (muted && glfwInit()) glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
     Window window(960, 540, "FluxPlayerProbe");
     if (!window.init()) {
         std::printf("PROBE result=fail reason=window-init\n");
@@ -210,6 +225,27 @@ int main(int argc, char** argv) {
             std::fflush(stdout);
         }
         return 0;
+    }
+    if (!dashAudio.empty() && !(sourceDuration > 0.0)) {
+        std::printf("PROBE result=fail reason=dash-source-duration-required\n");
+        return 64;
+    }
+    if (webHls || !dashAudio.empty()) {
+        FluxPlayer::ExtractedStream info;
+        info.originalUrl = media;
+        info.videoUrl = media;
+        info.audioUrl = dashAudio;
+        info.isDash = !dashAudio.empty();
+        info.duration = sourceDuration;
+        info.resolver = webHls ? FluxPlayer::StreamResolverKind::Browser : FluxPlayer::StreamResolverKind::Direct;
+        if (webHls && !pageUrl.empty()) {
+            if (pageUrl.find_first_of("\r\n") != std::string::npos) return 64;
+            info.originalUrl = pageUrl;
+            info.headers = "Referer: " + pageUrl + "\r\n";
+            info.resolver = FluxPlayer::StreamResolverKind::YtDlp;
+        }
+        info.title = "Network seek fixture";
+        player.setPreExtractedInfo(media, info);
     }
     const auto t0 = Clock::now();
     if (!player.open(media, &window)) {
@@ -259,7 +295,16 @@ int main(int argc, char** argv) {
             if (!wait([&] { return player.getState() == PlayerState::PAUSED; }, 3, "pause")) return;
         }
         for (size_t i = 0; i < targets.size(); ++i) {
+            const double beforeSeek = player.getCurrentTime();
             if (!player.seek(targets[i])) { failure = "seek-rejected"; player.quit(); return; }
+            if (expectRollback) {
+                if (!wait([] { return trace::hlsRollback.load(); }, 6, "rollback-timeout")) return;
+                const auto delta = player.getCurrentTime() - beforeSeek;
+                if (!paused || targets.size() != 1 || trace::presentedCount.load() || delta > 0.25 || delta < -0.25) {
+                    failure = "rollback-position"; player.quit(); return;
+                }
+                continue;
+            }
             if (trace::failFlush || trace::stallInput) {
                 wait([&] { return player.getState() == PlayerState::ERRORED; }, 12, "missing-error");
                 return;
@@ -271,7 +316,7 @@ int main(int argc, char** argv) {
             if (burst && i + 1 < targets.size()) continue;
             if (!wait([&] { return trace::presentedCount.load() >= (burst ? 1 : i + 1) &&
                                    trace::lastTarget.load() == targets[i]; },
-                      10, "seek-present")) return;
+                      appConfig ? 45 : 10, "seek-present")) return;
             if (verifySync && !paused &&
                 !wait([&] { return trace::audioCount.load() >= (burst ? 1 : i + 1); }, 5, "audio-after-present")) return;
             if (settle && !burst && i + 1 < targets.size())
@@ -281,8 +326,11 @@ int main(int argc, char** argv) {
         if (paused) {
             if (trace::audioCount.load()) { failure = "audio-while-paused"; player.quit(); return; }
             if (player.getState() != PlayerState::PAUSED) { failure = "lost-pause"; player.quit(); return; }
+            const auto resumeFrom = player.getCurrentTime();
             player.resume();
             if (!wait([&] { return player.getState() == PlayerState::PLAYING; }, 3, "resume")) return;
+            if (expectRollback && !wait([&] { return player.getCurrentTime() > resumeFrom + 0.15; },
+                                        4, "rollback-resume")) return;
             if (verifySync && !wait([&] { return trace::audioCount.load() > 0; }, 5, "audio-resume")) return;
             std::this_thread::sleep_for(std::chrono::milliseconds(400));
         }
@@ -335,7 +383,7 @@ int main(int argc, char** argv) {
                     ok ? "ok" : "fail", int(trace::flushRejected));
         return ok ? 0 : 1;
     }
-    if (!failure && !targets.empty()) {
+    if (!failure && !expectRollback && !targets.empty()) {
         if (!trace::used || trace::used > 512 || (!burst && trace::used != targets.size()))
             failure = "request-count";
         else if (const auto& last = trace::samples[trace::used - 1];

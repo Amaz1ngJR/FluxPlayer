@@ -4,6 +4,10 @@
 #include <cmath>
 #include <limits>
 #include <mutex>
+#include <atomic>
+#include <algorithm>
+#include <string>
+#include "FluxPlayer/core/TimeUtils.h"
 
 /**
  * SeekCoordinator —— 一次 seek 的完成判定规则
@@ -99,14 +103,24 @@ public:
     };
 
     /// 发布新请求：重置就绪标志，推进代际，返回新代际供调用方传递给 Worker。
-    uint64_t begin(double target, bool hasVideo, bool hasAudio) {
+    uint64_t begin(double target, bool hasVideo, bool hasAudio, int64_t requestNs = 0, int64_t commandNs = 0, bool retry = false) {
         std::lock_guard<std::mutex> lock(mutex_);
+        hlsRetry_ = retry ? Retry::Used : Retry::Off;
         uiTarget_ = target;
         demuxReady_ = false;
         videoAligned_ = !hasVideo;
         videoPresented_ = !hasVideo;
         audioPrerolled_ = false;
         audioAligned_ = !hasAudio;
+        const int64_t originalCommand = retry ? timing_.command : commandNs;
+        timing_ = {};
+        timing_.originalCommand = originalCommand;
+        timing_.request = requestNs;
+        timing_.command = commandNs;
+        timing_.published = FluxPlayer::steadyNowNs();
+        timing_.target = target;
+        timing_.hasVideo = hasVideo;
+        timingActive_.store(requestNs != 0, std::memory_order_release);
         return ++generation_;
     }
 
@@ -114,22 +128,115 @@ public:
     void cancelAll() {
         std::lock_guard<std::mutex> lock(mutex_);
         ++generation_;
+        hlsRetry_ = Retry::Off;
         demuxReady_ = videoAligned_ = audioAligned_ = true;
         videoPresented_ = true;
         audioPrerolled_ = false;
+        timingActive_.store(false, std::memory_order_release);
+        timing_ = {};
     }
 
-    bool markDemuxReady(uint64_t id) {
+    bool timingActive() const { return timingActive_.load(std::memory_order_acquire); }
+
+    void markDemuxStarted(uint64_t id) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (id == generation_ && timing_.request && !timing_.demuxStart)
+            timing_.demuxStart = FluxPlayer::steadyNowNs();
+    }
+
+    void setTimingPath(uint64_t id, const char* path) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (id == generation_ && timing_.request) timing_.path = path;
+    }
+
+    void recordPacketRead(uint64_t id, int64_t started, int64_t ended, bool primaryPacket) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (id != generation_ || !timing_.request || !timing_.demuxReady ||
+            timing_.frameReady || started < timing_.demuxReady) return;
+        timing_.readIo += ended - started;
+        if (primaryPacket && !timing_.firstPacket) timing_.firstPacket = ended;
+    }
+
+    // The seven consecutive stages sum to totalMs. readIoMs overlaps the
+    // packet/decode stages and only measures completed demux reads.
+    std::string finishTiming(uint64_t id, int64_t requestNs, int64_t completedNs, double actualPTS) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (id != generation_ || !timing_.request || !timing_.demuxReady ||
+            timing_.hasVideo != (requestNs != 0) ||
+            (timing_.hasVideo ? !videoPresented_ : !audioAligned_) ||
+            (requestNs && timing_.request != requestNs)) return {};
+        const auto elapsed = [&](int64_t at) {
+            return (std::clamp(at, timing_.request, completedNs) - timing_.request) / 1'000'000;
+        };
+        const auto total = elapsed(completedNs);
+        const auto command = elapsed(timing_.command);
+        const auto queued = std::min(command, elapsed(timing_.originalCommand));
+        const auto published = std::max(command, elapsed(timing_.published));
+        const auto demuxStart = std::max(published, elapsed(timing_.demuxStart ? timing_.demuxStart : timing_.published));
+        const auto demuxReady = std::max(demuxStart, elapsed(timing_.demuxReady));
+        const auto frameReady = std::max(demuxReady, elapsed(timing_.frameReady ? timing_.frameReady : completedNs));
+        const auto firstPacket = timing_.firstPacket
+            ? std::clamp(elapsed(timing_.firstPacket), demuxReady, frameReady) : demuxReady;
+        std::string line = "Seek timing: id=" + std::to_string(id) +
+            " path=" + timing_.path + " target=" + std::to_string(timing_.target) +
+            " pts=" + std::to_string(actualPTS) + " totalMs=" + std::to_string(total) +
+            " commandQueueMs=" + std::to_string(queued) +
+            (hlsRetry_ == Retry::Used ? " priorAttemptMs=" + std::to_string(command - queued) : "") +
+            " prepareMs=" + std::to_string(published - command) +
+            " demuxWaitMs=" + std::to_string(demuxStart - published) +
+            " demuxMs=" + std::to_string(demuxReady - demuxStart) +
+            " firstPacketMs=" + std::to_string(firstPacket - demuxReady) +
+            " decodeAlignMs=" + std::to_string(frameReady - firstPacket) +
+            " presentMs=" + std::to_string(total - frameReady) +
+            " readIoMs=" + std::to_string(timing_.readIo / 1'000'000);
+        timingActive_.store(false, std::memory_order_release);
+        timing_ = {};
+        return line;
+    }
+
+    // A retry is owned by the same logical seek, but must pass through
+    // the control thread to flush both codecs, packet serials and audio.
+    enum class Corruption { NotSeeking, Retry, Exhausted };
+    Corruption reportHlsCorruption(uint64_t id) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (id != generation_ || videoAligned_ || hlsRetry_ == Retry::Off)
+            return Corruption::NotSeeking;
+        if (hlsRetry_ == Retry::Used)
+            return demuxReady_ ? Corruption::Exhausted : Corruption::NotSeeking;
+        if (hlsRetry_ == Retry::Armed) {
+            hlsRetry_ = Retry::Requested;
+            demuxReady_ = false;
+        }
+        return Corruption::Retry;
+    }
+    bool takeHlsRetry(double& target, int64_t& started) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (hlsRetry_ != Retry::Requested) return false;
+        hlsRetry_ = Retry::Restarting;
+        target = timing_.target;
+        started = timing_.request;
+        return true;
+    }
+    bool isHlsRetry() const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return hlsRetry_ == Retry::Used;
+    }
+    bool markDemuxReady(uint64_t id, bool hls = false) {
         std::lock_guard<std::mutex> lock(mutex_);
         if (id != generation_) return false;
+        if (hls && hlsRetry_ == Retry::Off) hlsRetry_ = Retry::Armed;
         demuxReady_ = true;
+        if (timing_.request && !timing_.demuxReady) timing_.demuxReady = FluxPlayer::steadyNowNs();
         return true;
     }
     // 请求校验、落点更新和就绪发布共用一次锁，不能先 retarget 再判代。
     bool markVideoAligned(uint64_t id, double pts = std::numeric_limits<double>::quiet_NaN()) {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (id != generation_) return false;
-        if (std::isfinite(pts)) uiTarget_ = pts;
+        if (id != generation_ || hlsRetry_ == Retry::Requested || hlsRetry_ == Retry::Restarting) return false;
+        if (std::isfinite(pts)) {
+            uiTarget_ = pts;
+            if (timing_.request && !timing_.frameReady) timing_.frameReady = FluxPlayer::steadyNowNs();
+        }
         videoAligned_ = true;
         return true;
     }
@@ -137,6 +244,8 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         if (id != generation_ || !demuxReady_ || audioAligned_ || audioPrerolled_) return false;
         audioPrerolled_ = true;
+        if (timing_.request && !timing_.hasVideo && !timing_.frameReady)
+            timing_.frameReady = FluxPlayer::steadyNowNs();
         return true;
     }
     bool markPresented(uint64_t id) {
@@ -193,6 +302,17 @@ public:
     }
 
 private:
+    enum class Retry { Off, Armed, Requested, Restarting, Used };
+    Retry hlsRetry_ = Retry::Off;
+    struct Timing {
+        int64_t request = 0, command = 0, originalCommand = 0, published = 0;
+        int64_t demuxStart = 0, demuxReady = 0, firstPacket = 0, frameReady = 0, readIo = 0;
+        double target = 0.0;
+        bool hasVideo = false;
+        const char* path = "demux";
+    };
+    Timing timing_;
+    std::atomic<bool> timingActive_{false};
     mutable std::mutex mutex_;
     double uiTarget_ = 0.0;
     uint64_t generation_ = 0;

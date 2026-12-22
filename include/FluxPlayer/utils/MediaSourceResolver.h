@@ -7,6 +7,6 @@ namespace FluxPlayer {
 class MediaSourceResolver {
 public:
     static bool refresh(ExtractedStream& stream, std::string& error,
-                        const std::atomic<bool>* cancelled = nullptr);
+                        const std::atomic<bool>* cancelled = nullptr, bool preferProxy = false);
 };
 }

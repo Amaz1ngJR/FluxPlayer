@@ -25,7 +25,6 @@
 #include "FluxPlayer/decoder/Demuxer.h"
 #include "../decoder/Mp4RangeCache.h"
 #include "FluxPlayer/decoder/VideoDecoder.h"
-#include "FluxPlayer/decoder/SeekPreroll.h"
 #include "FluxPlayer/decoder/AudioDecoder.h"
 #include "FluxPlayer/decoder/Frame.h"
 #include "FluxPlayer/core/FrameQueue.h"
@@ -304,11 +303,12 @@ bool Player::prepareOpenInput(const std::string& path, std::string& error) {
             std::string url = extracted ? info.videoUrl : path;
             if (extracted && info.isDash) {
                 merger = std::make_unique<DashMerger>();
+                if (info.resolver == StreamResolverKind::YtDlp && !info.isLive && info.duration > 0)
+                    merger->prepareSeekCache(nullptr);
                 if (!merger->start(info.videoUrl, info.audioUrl, info.headers, 0.0,
                         nullptr, 0, &shouldQuit_, true, info.httpCookies) || !merger->waitReady()) return false;
-                url = merger->getPipeUrl();
             }
-            return merger ? input->openSelfDescribingPipe(url, info.duration)
+            return merger ? input->openDash(*merger, info.duration)
                 : input->open(url, extracted ? info.headers : "", extracted ? info.duration : 0.0,
                     extracted ? info.httpCookies : "", extracted ? info.cctvProtection : CctvProtectionMode::None);
         };
@@ -463,8 +463,10 @@ bool Player::open(const std::string& filePath) {
             lastExtractedInfo_ = info;
             publishMediaSession(info);
         } else if (info.isDash) {
-            // DASH 分离流：启动合并器，Demuxer 读取管道
+            // DASH 分离流：启动双轨读取，Demuxer 消费包队列。
             session_.dashMerger_ = std::make_unique<DashMerger>();
+            if (info.resolver == StreamResolverKind::YtDlp && !info.isLive && info.duration > 0)
+                session_.dashMerger_->prepareSeekCache(nullptr);
             const uint64_t dashGeneration = dashSeekGeneration_.load(std::memory_order_acquire);
             if (!session_.dashMerger_->start(info.videoUrl, info.audioUrl, info.headers, 0.0,
                                     &dashSeekGeneration_, dashGeneration,
@@ -473,7 +475,7 @@ bool Player::open(const std::string& filePath) {
                 setState(PlayerState::ERRORED);
                 return false;
             }
-            // 等待合并线程真正准备好；准备阶段网络失败时禁止继续打开空 pipe。
+            // 等待合并线程真正准备好；准备阶段网络失败时禁止继续安装空队列。
             if (!session_.dashMerger_->waitReady()) {
                 session_.dashMerger_->stop();
                 session_.dashMerger_.reset();
@@ -482,8 +484,7 @@ bool Player::open(const std::string& filePath) {
                 return false;
             }
             session_.dashMerger_->commitPreparedStream();
-            actualPath = session_.dashMerger_->getPipeUrl();
-            LOG_INFO("Player::open: waitReady 返回, actualPath=" + actualPath);
+            actualPath.clear();
             // 保存提取信息，用于 seek 时通过 -ss 参数重启 merger（见 restartDashMerger）
             lastExtractedInfo_ = info;
             publishMediaSession(info);
@@ -517,7 +518,9 @@ bool Player::open(const std::string& filePath) {
         opened = true;
     } else {
         session_.demuxer_ = std::make_unique<Demuxer>(&shouldQuit_);
-        opened = session_.demuxer_->open(actualPath, httpHeaders, knownDuration, httpCookies, cctvProtection);
+        opened = session_.dashMerger_
+            ? session_.demuxer_->openDash(*session_.dashMerger_, knownDuration)
+            : session_.demuxer_->open(actualPath, httpHeaders, knownDuration, httpCookies, cctvProtection);
     }
 
     if (!opened) {
@@ -839,6 +842,14 @@ bool Player::tick() {
     pumpCommands();
     // 命令可能在新管线安装失败后释放渲染器，不再进入本帧渲染。
     if (shouldQuit_.load()) return false;
+    double retryTarget;
+    int64_t originalStart;
+    if (!pausedForQualityInstall_ && !qualitySwitch_.pending &&
+        seekState_.takeHlsRetry(retryTarget, originalStart)) {
+        LOG_WARN("HLS seek retry: reopening damaged input once, target=" + std::to_string(retryTarget));
+        seekInternal(retryTarget, originalStart, true);
+        if (shouldQuit_.load()) return false;
+    }
     // 安装期间设备归事务所有；Worker 不再直接 resume 平台设备。
     if (!pausedForQualityInstall_ && isPlaying() && session_.audioOutput_ &&
         !audioPausedForSeek_.load(std::memory_order_acquire)) {
@@ -1498,19 +1509,7 @@ bool Player::initDecoders() {
         AVCodecParameters* videoParams = session_.demuxer_->getVideoCodecParams();
         AVStream* videoStream = session_.demuxer_->getVideoStream();
         const double fps = session_.demuxer_->getFrameRate();
-        bool preferSoftware = false;
-#if defined(__APPLE__) || defined(_WIN32)
-        const auto* input = session_.demuxer_->getFormatContext();
-        preferSoftware = Config::getInstance().read(&Config::Settings::hwaccel) &&
-            !isLiveStream_ && input && input->iformat && input->iformat->name &&
-            std::strcmp(input->iformat->name, "hls") == 0 &&
-            SeekPreroll::preferSoftwareHls(videoParams, fps, std::thread::hardware_concurrency());
-        if (preferSoftware)
-            LOG_INFO("HLS VOD: preferring software HEVC decoding for low-latency seek");
-#endif
-
-        if (!session_.videoDecoder_->init(videoParams, videoStream->time_base, preferSoftware) &&
-            !(preferSoftware && session_.videoDecoder_->init(videoParams, videoStream->time_base))) {
+        if (!session_.videoDecoder_->init(videoParams, videoStream->time_base)) {
             LOG_ERROR("Failed to initialize video decoder");
             return false;
         }
@@ -1893,7 +1892,12 @@ void Player::checkSeekProgress() {
         switch (result.decision) {
         case SeekCoordinator::Decision::Idle:
         case SeekCoordinator::Decision::Waiting:
+            return;
         case SeekCoordinator::Decision::Completed:
+            if (!hasVideoStream_) {
+                const auto line = seekState_.finishTiming(state.generation, 0, steadyNowNs(), sync->getAudioClock());
+                if (!line.empty()) LOG_INFO(line);
+            }
             return;
         case SeekCoordinator::Decision::AudioDrained:
             // 不把 EOF 伪装成音频对齐。视频落点来自本代实际入队帧；普通尾部续播
@@ -1954,10 +1958,8 @@ bool Player::releaseAudioSeekGateLocked() {
     return true;
 }
 
-void Player::seekInternal(double seconds, int64_t requestNs) {
-#ifdef FLUX_SEEK_PROBE
+void Player::seekInternal(double seconds, int64_t requestNs, bool retry) {
     const auto commandNs = steadyNowNs();
-#endif
     if (stateManager_->current() == PlayerState::IDLE || stateManager_->current() == PlayerState::ERRORED) {
         LOG_WARN("Cannot seek: invalid state");
         return;
@@ -1987,7 +1989,7 @@ void Player::seekInternal(double seconds, int64_t requestNs) {
     // Slider release can repeat the last dispatched target. While alignment is
     // pending, that duplicate must not flush the new queues or interrupt HLS I/O.
     // 落在时长端点的目标除外：上一条被钳制到末尾时，拖回中间的中间值会与端点重合。
-    if (!superseded && seekState_.shouldIgnoreDuplicate(seconds, duration_)) {
+    if (!retry && !superseded && seekState_.shouldIgnoreDuplicate(seconds, duration_)) {
         LOG_DEBUG("Ignoring duplicate pending seek: " + std::to_string(seconds));
         return;
     }
@@ -1998,13 +2000,13 @@ void Player::seekInternal(double seconds, int64_t requestNs) {
         LOG_INFO("Seek retargets pending quality: " + qualitySwitch_.formatId);
     }
     LOG_INFO("Player::seekInternal() - seconds=" + std::to_string(seconds));
-    const auto seekStarted = requestNs ? requestNs : steadyNowNs();
+    const auto seekStarted = requestNs ? requestNs : commandNs;
     LOG_INFO("  lastRenderedPTS before=" + std::to_string(lastRenderedPTS_.load()));
 
     // 只复用已确认的连续前向窗口，包队列总时长不能证明两路均有可用落点。
     bool forwardDecode = false;
     const double current = getCurrentTime();
-    bool reuse = !superseded && session_.demuxWorker_ && hasVideoStream_ && !isImageMode_ &&
+    bool reuse = !retry && !superseded && session_.demuxWorker_ && hasVideoStream_ && !isImageMode_ &&
         (isPlaying() || isPaused()) && !qualitySwitch_.pending && !pausedForQualityInstall_ &&
         !prebuffering_.load() && !shouldQuit_.load() && !seekState_.pending() &&
         !seekFirstFrameStartNs_.load() && !session_.clockController_->isDecodingToTarget() &&
@@ -2068,21 +2070,22 @@ void Player::seekInternal(double seconds, int64_t requestNs) {
         lastRenderedPTS_.store(seconds);
         seekFirstFrameStartNs_.store(hasVideoStream_ ? seekStarted : 0);
         // 发布目标与分支就绪状态，并拿到本次请求的代际；Worker 的完成通知需对它核对。
-        audioSeekId_ = seekState_.begin(seconds, hasVideoStream_, hasAudioStream_);
-        if (canAdvance && !reuse && (!currentSourceIsNetwork_ || cachedInput())) {
+        audioSeekId_ = seekState_.begin(seconds, hasVideoStream_, hasAudioStream_, seekStarted, commandNs, retry);
+        if (canAdvance && !reuse && (!currentSourceIsNetwork_ || lastExtractedInfo_.isDash || cachedInput())) {
             auto* v = session_.queueManager_->videoPacketQueue();
             auto* a = session_.queueManager_->audioPacketQueue();
-            forwardDecode = v->coversForward(current, seconds) &&
+            forwardDecode = v->coversForward(current, seconds, lastExtractedInfo_.isDash) &&
                 (!hasAudioStream_ || (a && a->coversForward(current, seconds)));
         }
 #ifdef FLUX_SEEK_PROBE
-        Probe::begin(seekStarted, commandNs, seconds);
+        if (!retry) Probe::begin(seekStarted, commandNs, seconds);
 #endif
         currentAudioFramePTS_.store(seconds);
         samplesPlayedInFrame_.store(0);
         session_.clockController_->avSync()->setClockType(
             hasAudioStream_ ? ClockType::AUDIO_CLOCK : ClockType::EXTERNAL_CLOCK);
         if (reuse) {
+            seekState_.setTimingPath(audioSeekId_, "frame-cache");
             // 不进入 decodingToTarget，避免在途解码帧误认自己是本次定位首帧。
             session_.clockController_->avSync()->seekTo(seconds);
             session_.clockController_->resetSeekTimer();
@@ -2099,6 +2102,7 @@ void Player::seekInternal(double seconds, int64_t requestNs) {
             }
 #endif
         } else if (forwardDecode) {
+            seekState_.setTimingPath(audioSeekId_, "packet-cache");
             // 目标包尚未出队。只作废解码输出，保留包序号、解码参考链和源游标。
             session_.clockController_->avSync()->seekTo(seconds);
             session_.clockController_->startSeekToTarget(seconds);
@@ -2289,10 +2293,9 @@ void Player::switchQualityInternal(const std::string& formatId, double seekTime,
                             task->error = "DASH 候选准备失败";
                             return false;
                         }
-                        url = task->merger->getPipeUrl();
                     }
                     const bool opened = task->info.isDash
-                        ? task->input->openSelfDescribingPipe(url, task->info.duration)
+                        ? task->input->openDash(*task->merger, task->info.duration)
                         : task->input->open(url, task->info.headers, task->info.duration, task->info.httpCookies, task->info.cctvProtection);
                     if (!opened || task->cancel.load()) { task->error = "候选输入打开失败"; return false; }
                     if (task->input->getVideoStreamIndex() < 0 && task->input->getAudioStreamIndex() < 0) {
@@ -2391,7 +2394,7 @@ bool Player::installQualityStream(const ExtractedStream& info, double seekTime, 
             merger = std::make_unique<DashMerger>();
             input = std::make_unique<Demuxer>();
             positioned = merger->start(info.videoUrl, info.audioUrl, info.headers, seekTime, nullptr, 0, nullptr, true, info.httpCookies) &&
-                merger->waitReady() && input->openSelfDescribingPipe(merger->getPipeUrl(), info.duration);
+                merger->waitReady() && input->openDash(*merger, info.duration);
             if (positioned) merger->commitPreparedStream();
         } else {
             positioned = input->seek(static_cast<int64_t>(seekTime * AV_TIME_BASE));
@@ -2466,7 +2469,6 @@ bool Player::installQualityStream(const ExtractedStream& info, double seekTime, 
 }
 
 void Player::resetQualityPlayback(const ExtractedStream& info, double seekTime) {
-    // DASH 管道 URL 已在准备阶段转交给 Demuxer，不得再次 getPipeUrl() 取走 fd。
     liveReopenPath_ = info.isDash ? "" : info.videoUrl;
     liveReopenHeaders_ = info.isDash ? "" : info.headers;
     liveReopenCookies_ = info.isDash ? "" : info.httpCookies;

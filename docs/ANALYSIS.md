@@ -57,7 +57,7 @@ flowchart TB
 | `recorder/` | `Recorder` | 转封装录制（AAC/.m4a、视频 remux、PCM/.mka） | 每个录制输出独立写线程 |
 | `utils/` | `Config`、`Logger`、`HistoryStore`、`AtomicFile`、`PathUtils`、`Timer`、`FrameRateUtils` | 配置热重载、日志、历史、原子文件写入、路径与时间工具 | 任意（内部加锁） |
 | `utils/` | `MediaSource`、`BrowserCapture`、`StreamExtractor`、`WebPlaybackDataParser`、`HlsStreamResolver`、`MediaSourceResolver`、`CookieStore`、`WebLogin`、`BrowserRefresh` | 来源判定；网页捕获与登录；yt-dlp 提取；HLS 主清单解析；过期地址刷新 | Opening 准备线程 / 浏览器线程 |
-| `utils/` | `DashMerger` | DASH 音视频双流→MKV `pipe:N` | 合并线程 |
+| `utils/` | `DashMerger` | DASH 分轨交错投递 AVPacket | 合并线程 |
 | `utils/` | `Downloader`、`VideoMerger`、`VideoFramePreviewer` | 下载/实时保存；多文件合并；拖动预览解码 | 各自工作线程 |
 | `utils/` | `VideoSuperResolutionExporter`、`RealESRGAN`、`SR*` | 离线超分：ONNX Runtime 推理、解码/色彩/音频/原子提交流水线 | 导出工作线程 |
 
@@ -231,11 +231,13 @@ flowchart TD
 
     ES --> HLS["HlsStreamResolver<br/>主清单 → 画质列表"]
     ES --> Refresh["MediaSourceResolver<br/>签名过期 → 同画质刷新"]
-    ES --> Dash["DashMerger<br/>双路 HTTP → MKV pipe"]
+    ES --> Dash["DashMerger<br/>双路并行打开 → 轨道快照"]
     ES --> DemuxOpen
 
     HLS --> DemuxOpen
     Dash --> DemuxOpen
+    Dash --> DirectSeek["打开 / 切换画质 / Seek<br/>双轨验证 → 有界 AVPacket 队列"]
+    DirectSeek -->|复用轨道描述，按原时间基送包| PacketRead["Demuxer::readPacket"]
 
     DemuxOpen --> Install["Player::open 安装事务<br/>拓扑确定 → 建组件 → 快照 MediaInfo"]
     Install --> Topo{"播放拓扑"}

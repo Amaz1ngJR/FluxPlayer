@@ -92,6 +92,8 @@
 
 仓库已包含这两个平台的 FFmpeg 预编译库及 Lua 源码，无需另外安装。Windows 可在 PowerShell 中运行 `.\setup_env.ps1` 初始化 MinGW 和 Xmake 环境。
 
+DASH HTTPS Range 连接池使用 libcurl。macOS 使用系统库；Windows 的 Xmake 构建自动获取静态 libcurl，首次配置需要联网。Windows CMake 构建需先安装与工具链匹配、启用 TLS 的 libcurl 开发包（7.61+，推荐静态 Schannel 版本），必要时用 `-DCURL_ROOT=...` 指定路径。使用动态库时需自行部署对应的 DLL 及依赖。
+
 ### 方式一：Xmake
 
 macOS 和 Windows 使用相同的命令：

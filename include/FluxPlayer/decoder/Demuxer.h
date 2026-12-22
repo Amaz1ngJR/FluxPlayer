@@ -9,6 +9,7 @@
 #include <memory>
 #include <atomic>
 #include <cstdint>
+#include <deque>
 #include "FluxPlayer/utils/H264NalTransformer.h"
 
 extern "C" {
@@ -17,6 +18,9 @@ extern "C" {
 }
 
 namespace FluxPlayer {
+struct HlsInitCache;
+class DashPacketSource;
+class DashMerger;
 
 /**
  * @brief 媒体解复用器，基于 FFmpeg libavformat
@@ -66,15 +70,10 @@ public:
               const std::string& httpCookies = "",
               CctvProtectionMode cctvProtection = CctvProtectionMode::None,
               const std::atomic<uint64_t>* generation = nullptr,
-              uint64_t expectedGeneration = 0);
+              uint64_t expectedGeneration = 0,
+              bool fastHlsSeekProbe = false, bool preferConfiguredProxy = true);
 
-    /**
-     * @brief 打开输入但不调用 avformat_find_stream_info。
-     *
-     * 仅用于 DashMerger 生成的自描述 Matroska pipe：Tracks 已含完整 codecpar，跳过探测可
-     * 避免等待远端媒体包。若头信息不完整会显式失败，不影响通用 open() 的兼容路径。
-     */
-    bool openSelfDescribingPipe(const std::string& filename, double knownDuration = 0.0);
+    bool openDash(const DashMerger& merger, double knownDuration);
 
     /** @brief 关闭文件并释放所有资源 */
     void close();
@@ -87,7 +86,12 @@ public:
     // 可选 generation 须在本次调用结束前有效；缺省仍响应 externalStop_。
     bool readPacket(AVPacket* packet, const std::atomic<uint64_t>* generation = nullptr,
                     uint64_t expectedGeneration = 0, const std::atomic<bool>* controlWake = nullptr,
-                    bool allowSeekReadGrace = false);
+                    bool allowSeekReadGrace = false, bool seekPreroll = false,
+                    int64_t readDeadlineNs = 0);
+    bool primeHlsSeek(double target, double expectedStart,
+                      const std::atomic<uint64_t>* generation, uint64_t expectedGeneration);
+    // 仅 DemuxWorker 在代际提交时安装，保留已验证的轨道描述和时间基。
+    void setDashPackets(std::shared_ptr<DashPacketSource> source);
 
     /// 最近一次 readPacket 的 FFmpeg 返回值，用于区分 EAGAIN、EOF 和永久错误。
     int getLastReadError() const { return m_lastReadError; }
@@ -197,6 +201,19 @@ public:
      * @return AVFormatContext 指针
      */
     AVFormatContext* getFormatContext() { return m_formatCtx; }
+    bool usedConfiguredProxy() const { return usedConfiguredProxy_; }
+    const std::string& openingPlaylist() const { return openingPlaylist_; }
+    const std::string& openingPlaylistUrl() const { return openingPlaylistUrl_; }
+    std::shared_ptr<HlsInitCache> openingInitCache() const { return indexedHlsInitCache_; }
+    bool usedFragmentSeek() const { return usedFragmentSeek_; }
+    void setHlsFragmentTarget(double target, int videoScale, int audioScale) {
+        fragmentTarget_ = target;
+        fragmentVideoScale_ = videoScale;
+        fragmentAudioScale_ = audioScale;
+    }
+    void setIndexedHlsInitCache(std::shared_ptr<HlsInitCache> cache) {
+        indexedHlsInitCache_ = std::move(cache);
+    }
     bool fullyCached() const; ///< 仅 I/O 线程访问，按实际驻留的文件字节判断。
     void prefetchIdle(const std::atomic<uint64_t>& generation, uint64_t expected, bool sequential = false);
     std::shared_ptr<const class Mp4CacheData> cachedInput() const;
@@ -204,11 +221,22 @@ public:
 private:
     // opaque 指向不可移动的 Demuxer；回调不分配、不记录日志、不获取业务锁。
     static int interruptCallback(void* opaque);
+    void closePipeReader();
     bool prepareInput();
     bool preparePipeInput(const std::string& filename);
     static int readPipe(void* opaque, uint8_t* buffer, int size);
+    static int openIndexedHlsUrl(AVFormatContext* format, AVIOContext** io,
+                                 const char* url, int flags, AVDictionary** options);
+    bool usedFragmentSeek_ = false;
+    double fragmentTarget_ = -1;
+    int fragmentVideoScale_ = 0, fragmentAudioScale_ = 0;
+    std::string openingPlaylist_;
+    std::string openingPlaylistUrl_;
+    std::shared_ptr<DashPacketSource> dashPackets_;
+    std::string indexedHlsHeaders_, indexedHlsCookies_, indexedHlsProxy_;
+    std::shared_ptr<HlsInitCache> indexedHlsInitCache_;
     void* pipeHandle_ = nullptr; ///< Windows HANDLE，仅 I/O 所属线程创建/关闭。
-    int pipeFd_ = -1; ///< POSIX 读端所有权由 DashMerger 转入。
+    int pipeFd_ = -1; ///< 外部 POSIX 管道读端。
     AVIOContext* pipeIo_ = nullptr; ///< 自定义可取消 AVIO，close_input 后由所有者回收。
     AVIOContext* httpSource_ = nullptr;
     std::unique_ptr<class Mp4RangeCache> rangeCache_;
@@ -224,6 +252,10 @@ private:
     std::atomic<const std::atomic<uint64_t>*> seekGeneration_{nullptr};
     std::atomic<uint64_t> expectedSeekGeneration_{0};
     IoResult lastIoResult_ = IoResult::Ok;
+    std::deque<AVPacket*> primedPackets_;
+    bool usedConfiguredProxy_ = false;
+    bool hlsPrefetchSuspended_ = false;
+    int64_t hlsPreviousHttpMultiple_ = -1;
 
     /**
      * @brief 为指定路由打开输入并探测流。
@@ -237,7 +269,8 @@ private:
                       double knownDuration,
                       bool useConfiguredProxy,
                       const std::string& httpCookies,
-                      CctvProtectionMode cctvProtection);
+                      CctvProtectionMode cctvProtection,
+                      bool fastHlsSeekProbe);
 
     /**
      * @brief 为网络流 URL 配置 FFmpeg 打开选项

@@ -334,8 +334,7 @@ int main(int argc, char* argv[]) {
     // 必须早于 Config::load()：配置加载本身会记录日志，晚附着会丢失启动阶段输出。
     attachParentConsoleForLogging();
 #else
-    // 屏蔽 SIGPIPE：DashMerger 在 stop 时 close pipe 写端后，mergeLoop 内的
-    // write 可能发 SIGPIPE 默认杀进程；忽略后由 FFmpeg / curl 自行按 EPIPE 处理。
+    // 网络连接关闭时由 FFmpeg / curl 按 EPIPE 处理，避免 SIGPIPE 终止进程。
     signal(SIGPIPE, SIG_IGN);
 #endif
     Config::getInstance().load();

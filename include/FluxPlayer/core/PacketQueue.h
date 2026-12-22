@@ -60,6 +60,12 @@ public:
      */
     bool put(AVPacket* pkt);
 
+    // 候选视频包可以送解码器，但目标帧必须等待双轨提交或代次失效。
+    void beginDashPreroll();
+    void commitDashPreroll();
+    bool dashPreroll(int serial) const { return provisional_.load() == serial && serial >= 0; }
+    void waitDashCommit(int serial);
+
     /**
      * @brief 入队一个 EOF 标记包（data=NULL, size=0）
      *
@@ -123,7 +129,7 @@ public:
      * 字节数对高码率视频/低码率音频区分度差，时长是更稳定的背压维度。
      */
     double duration() const;
-    bool coversForward(double current, double target) const;
+    bool coversForward(double current, double target, bool reorderedVideo = false) const;
     // 首包已出队，校验余下的 GOP 及下一随机访问点；校验失败不消费任何包。
     bool consumeMatchingGop(const AVPacket& first, AVPacket* const* packets, int count, int serial);
 
@@ -156,6 +162,7 @@ private:
     mutable std::mutex mutex_;
     std::condition_variable cond_;    ///< 消费者等待：有包入队或 abort 时唤醒
     std::atomic<bool> abort_{false};  ///< 终止标志
+    std::atomic<int> provisional_{-1};
 };
 
 } // namespace FluxPlayer

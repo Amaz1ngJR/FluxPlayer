@@ -3,16 +3,18 @@
  * @brief DASH 分离流合并器实现
  *
  * 后台线程用 FFmpeg API 读取视频/音频两路流，
- * 合并为 MKV 格式写入管道，Demuxer 从读端消费。
- *
- * Windows: 使用 Win32 命名管道（CreateNamedPipe），完全绕开 CRT fd 兼容性问题。
- * 其他平台: 使用 pipe() + 自定义 AVIOContext。
+ * 通过有界 AVPacket 队列交给 Demuxer。
  */
 
 #include "FluxPlayer/utils/DashMerger.h"
+#include "../decoder/Mp4RangeCache.h"
+#include "../decoder/DashSeekIndex.h"
+#include "../decoder/DashHttpPool.h"
+#include "../core/DashPacketSource.h"
 #include "FluxPlayer/utils/Logger.h"
 #include "FluxPlayer/utils/Config.h"
 #include <cerrno>
+#include <array>
 #include <chrono>
 #include <thread>
 #include <atomic>
@@ -23,106 +25,7 @@ extern "C" {
 #include <libavutil/error.h>
 }
 
-#ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
-#else
-#include <unistd.h>
-#include <fcntl.h>
-#include <poll.h>
-#endif
-
 namespace FluxPlayer {
-
-// ─────────────────────────────────────────────
-// 自定义 AVIO 写回调
-// FFmpeg >= 61 (7.x) write_packet 参数带 const，旧版不带
-// ─────────────────────────────────────────────
-#if LIBAVFORMAT_VERSION_MAJOR >= 61
-#define AVIO_WRITE_BUF_TYPE const uint8_t*
-#else
-#define AVIO_WRITE_BUF_TYPE uint8_t*
-#endif
-
-// 管道等待与远端 I/O 使用相同取消身份，不依赖跨线程 close 解除阻塞。
-struct PipeCancellation {
-    std::atomic<bool>* running;
-    const std::atomic<uint64_t>* generation;
-    uint64_t expected;
-    const std::atomic<bool>* useGeneration;
-    const std::atomic<bool>* stop;
-    bool cancelled() const {
-        return !running->load(std::memory_order_acquire) ||
-            (stop && stop->load(std::memory_order_acquire)) ||
-            (useGeneration->load(std::memory_order_acquire) && generation &&
-             generation->load(std::memory_order_acquire) != expected);
-    }
-};
-
-#ifdef _WIN32
-struct PipeWriteCtx {
-    HANDLE handle;
-    HANDLE event;
-    PipeCancellation cancel;
-};
-
-static int pipeWritePacket(void* opaque, AVIO_WRITE_BUF_TYPE buf, int buf_size) {
-    auto* ctx = static_cast<PipeWriteCtx*>(opaque);
-    int total = 0;
-    while (total < buf_size) {
-        if (ctx->cancel.cancelled()) return AVERROR_EXIT;
-        DWORD written = 0;
-        OVERLAPPED ov = {};
-        ov.hEvent = ctx->event;
-        ResetEvent(ov.hEvent);
-        if (!WriteFile(ctx->handle, buf + total, static_cast<DWORD>(buf_size - total), &written, &ov)) {
-            if (GetLastError() != ERROR_IO_PENDING) return AVERROR(EIO);
-            while (WaitForSingleObject(ov.hEvent, 50) == WAIT_TIMEOUT) {
-                if (ctx->cancel.cancelled()) {
-                    CancelIoEx(ctx->handle, &ov);
-                    break;
-                }
-            }
-            // 即使取消，也必须等 I/O 完成后才能释放栈上的 OVERLAPPED 和缓冲区。
-            if (!GetOverlappedResult(ctx->handle, &ov, &written, TRUE))
-                return ctx->cancel.cancelled() ? AVERROR_EXIT : AVERROR(EIO);
-        }
-        if (written == 0) return AVERROR(EIO);
-        total += static_cast<int>(written);
-    }
-    return total;
-}
-
-static DWORD WINAPI flushPipe(void* handle) {
-    return FlushFileBuffers(static_cast<HANDLE>(handle)) ? ERROR_SUCCESS : GetLastError();
-}
-#else
-struct PipeWriteCtx { int fd; PipeCancellation cancel; };
-
-static int pipeWritePacket(void* opaque, AVIO_WRITE_BUF_TYPE buf, int buf_size) {
-    auto* ctx = static_cast<PipeWriteCtx*>(opaque);
-    int total = 0;
-    while (total < buf_size) {
-        if (ctx->cancel.cancelled()) return AVERROR_EXIT;
-        const auto written = write(ctx->fd, buf + total, buf_size - total);
-        if (written < 0) {
-            if (errno == EINTR) continue;
-            if (errno == EAGAIN || errno == EWOULDBLOCK) {
-                pollfd descriptor{ctx->fd, POLLOUT, 0};
-                const int result = poll(&descriptor, 1, 50);
-                if (result < 0 && errno != EINTR) return AVERROR(errno);
-                if (result > 0 && (descriptor.revents & (POLLERR | POLLHUP | POLLNVAL)))
-                    return AVERROR(EPIPE);
-                continue;
-            }
-            return AVERROR(errno);
-        }
-        if (written == 0) return AVERROR(EIO);
-        total += static_cast<int>(written);
-    }
-    return total;
-}
-#endif
 
 constexpr int kInitialOpenTimeoutSecs = 15; // 首次播放允许较宽松的网络建立时间
 constexpr int kSeekOpenTimeoutSecs    = 4;  // 候选失败快速切换代理/直连，避免单路等待过久
@@ -150,6 +53,87 @@ static int dashInterruptCb(void* opaque) {
     return std::chrono::steady_clock::now() > ctx->deadline ? 1 : 0;
 }
 
+struct DashMerger::Cache {
+    DashRangePriority priority;
+#if defined(__APPLE__) || defined(_WIN32)
+    DashHttpPool videoPool, audioPool;
+#endif
+    std::string video, audio, headers, cookies;
+    std::shared_ptr<Mp4CacheData> videoBlocks = std::make_shared<Mp4CacheData>();
+    std::shared_ptr<Mp4CacheData> audioBlocks = std::make_shared<Mp4CacheData>();
+};
+
+void DashMerger::prepareSeekCache(const DashMerger* previous) {
+    cache_ = previous && previous->cache_ ? previous->cache_ : std::make_shared<Cache>();
+}
+
+namespace {
+struct DashInput {
+    AVIOContext* source = nullptr;
+    AVDictionary* options = nullptr;
+    std::unique_ptr<Mp4RangeCache> reader;
+
+    ~DashInput() {
+        reader.reset();
+        if (source) avio_closep(&source);
+        av_dict_free(&options);
+    }
+
+    bool prepare(const std::string& url, AVDictionary* opts, AVIOInterruptCB interrupt,
+                      const std::shared_ptr<Mp4CacheData>& blocks) {
+        if (av_dict_copy(&options, opts, 0) < 0) return false;
+        reader = std::make_unique<Mp4RangeCache>(blocks, interrupt, [this, url, interrupt](int64_t offset) -> AVIOContext* {
+            if (source) return nullptr;
+            // 首次缺块直接发目标 Range，避免先下载文件头再重连。
+            if (offset && av_dict_set_int(&options, "offset", offset, 0) < 0) return nullptr;
+            if (avio_open2(&source, url.c_str(), AVIO_FLAG_READ, &interrupt, &options) < 0) return nullptr;
+            if (offset) {
+                // HTTP 协议游标可能已在 offset，而 AVIO 仍从 0 计数。
+                // 禁止短跳通过读包前进，交给协议确认绝对位置。
+                const int direct = source->direct;
+                source->direct = 1;
+                const auto at = avio_seek(source, offset, SEEK_SET);
+                source->direct = direct;
+                if (at != offset) return nullptr;
+            }
+            return source;
+        });
+        return true;
+    }
+};
+} // namespace
+
+struct DashMerger::Tracks {
+    AVFormatContext* format = avformat_alloc_context();
+    ~Tracks() { avformat_free_context(format); }
+    static bool add(AVFormatContext* format, const AVStream* from) {
+        if (!from || from->time_base.num <= 0 || from->time_base.den <= 0) return false;
+        auto* stream = format ? avformat_new_stream(format, nullptr) : nullptr;
+        if (!stream || avcodec_parameters_copy(stream->codecpar, from->codecpar) < 0) return false;
+        stream->time_base = from->time_base;
+        stream->avg_frame_rate = from->avg_frame_rate;
+        stream->r_frame_rate = from->r_frame_rate;
+        stream->sample_aspect_ratio = from->sample_aspect_ratio;
+        stream->duration = from->duration;
+        stream->start_time = from->start_time;
+        stream->disposition = from->disposition;
+        return av_dict_copy(&stream->metadata, from->metadata, 0) >= 0;
+    }
+};
+
+bool DashMerger::preparePacketSeek(const AVStream* video, const AVStream* audio) {
+    auto tracks = std::make_shared<Tracks>();
+    if (!Tracks::add(tracks->format, video) || !Tracks::add(tracks->format, audio)) return false;
+    tracks_ = std::move(tracks);
+    return true;
+}
+
+bool DashMerger::copyTracks(AVFormatContext* target) const {
+    if (!ready_.load(std::memory_order_acquire) || !tracks_) return false;
+    return Tracks::add(target, tracks_->format->streams[0]) &&
+           Tracks::add(target, tracks_->format->streams[1]);
+}
+
 DashMerger::~DashMerger() {
     stop();
 }
@@ -167,73 +151,37 @@ bool DashMerger::start(const std::string& videoUrl,
         LOG_WARN("DashMerger: 已启动，请先 stop 再重新启动");
         return false;
     }
+    if (cache_) {
+        auto media = [](const std::string& url) {
+            const auto path = url.substr(0, url.find_first_of("?#"));
+            return path.rfind("https://", 0) == 0 && path.size() >= 4 &&
+                (path.compare(path.size() - 4, 4, ".m4s") == 0 || path.compare(path.size() - 4, 4, ".mp4") == 0);
+        };
+        if (!media(videoUrl) || !media(audioUrl)) cache_.reset();
+        else if (cache_->video != videoUrl || cache_->audio != audioUrl ||
+                 cache_->headers != headers || cache_->cookies != httpCookies) {
+            if (!cache_->video.empty()) cache_ = std::make_shared<Cache>();
+            cache_->video = videoUrl;
+            cache_->audio = audioUrl;
+            cache_->headers = headers;
+            cache_->cookies = httpCookies;
+        }
+    }
 
-#ifdef _WIN32
-    // Windows: 创建命名管道（OVERLAPPED 模式，允许异步等待连接）
-    static std::atomic<int> pipeSeq{0};
-    pipeName_ = "\\\\.\\pipe\\FluxPlayer_DashMerger_"
-              + std::to_string(GetCurrentProcessId()) + "_"
-              + std::to_string(pipeSeq.fetch_add(1));
-
-    pipeHandle_ = CreateNamedPipeA(
-        pipeName_.c_str(),
-        PIPE_ACCESS_OUTBOUND | FILE_FLAG_OVERLAPPED,
-        PIPE_TYPE_BYTE | PIPE_WAIT,
-        1,       // max instances
-        65536,   // out buffer
-        65536,   // in buffer
-        0,       // default timeout
-        nullptr  // security
-    );
-    if (pipeHandle_ == INVALID_HANDLE_VALUE) {
-        LOG_ERROR("DashMerger: CreateNamedPipe 失败, err=" + std::to_string(GetLastError()));
-        pipeHandle_ = nullptr;
-        return false;
-    }
-    stopEvent_ = CreateEvent(nullptr, TRUE, FALSE, nullptr);
-    if (!stopEvent_) {
-        LOG_ERROR("DashMerger: 创建停止事件失败");
-        CloseHandle(pipeHandle_);
-        pipeHandle_ = nullptr;
-        return false;
-    }
-#else
-    // POSIX: 创建匿名管道
-    int pipefd[2];
-    if (pipe(pipefd) != 0) {
-        LOG_ERROR("DashMerger: pipe() 失败");
-        return false;
-    }
-    const int flags = fcntl(pipefd[1], F_GETFL);
-    if (flags < 0 || fcntl(pipefd[1], F_SETFL, flags | O_NONBLOCK) < 0) {
-        close(pipefd[0]);
-        close(pipefd[1]);
-        LOG_ERROR("DashMerger: 无法设置可取消管道写端");
-        return false;
-    }
-    readFd_  = pipefd[0];
-    writeFd_ = pipefd[1];
-#endif
-
+    packets_ = std::make_shared<DashPacketSource>();
     running_.store(true);
     ready_.store(false);
     completedSuccessfully_.store(false, std::memory_order_release);
     cancelOnGeneration_.store(cancelGeneration != nullptr, std::memory_order_release);
-
     try {
-        thread_ = std::thread(&DashMerger::mergeLoop, this,
-                              videoUrl, audioUrl, headers, startSeconds,
-                              cancelGeneration, expectedGeneration, externalStop,
-                              useConfiguredProxy, httpCookies);
+        thread_ = std::thread([=] {
+            mergeLoop(videoUrl, audioUrl, headers, startSeconds, cancelGeneration, expectedGeneration,
+                      externalStop, useConfiguredProxy, httpCookies);
+            // 统一唤醒各个准备失败出口，不能让 waitReady 等待一个已经退出的线程。
+            requestStop();
+        });
     } catch (const std::exception& error) {
         running_.store(false);
-#ifdef _WIN32
-        CloseHandle(pipeHandle_); pipeHandle_ = nullptr;
-        CloseHandle(stopEvent_); stopEvent_ = nullptr;
-#else
-        close(readFd_); readFd_ = -1;
-        close(writeFd_); writeFd_ = -1;
-#endif
         LOG_ERROR("DashMerger: 无法启动线程: " + std::string(error.what()));
         return false;
     }
@@ -241,53 +189,11 @@ bool DashMerger::start(const std::string& videoUrl,
     return true;
 }
 
-std::string DashMerger::getPipeUrl() {
-#ifdef _WIN32
-    return pipeName_;
-#else
-    if (readFd_ < 0) return "";
-    // FFmpeg 的 pipe protocol 默认会在 avformat_close_input 时关闭传入 fd。把所有权
-    // 转给候选 Demuxer 后立即清空成员，候选失败析构时 DashMerger::stop 不会再把已关闭
-    // 且可能被系统复用的 fd 暴露给下一次尝试。
-    const int fd = readFd_;
-    readFd_ = -1;
-    return "pipe:" + std::to_string(fd);
-#endif
-}
-
 void DashMerger::stop() {
-    const bool hadResources = running_.exchange(false) || thread_.joinable()
-#ifdef _WIN32
-        || pipeHandle_ || stopEvent_
-#else
-        || readFd_ >= 0 || writeFd_ >= 0
-#endif
-        ;
-    if (!hadResources) return;
-#ifdef _WIN32
-    // 触发事件，中断 ConnectNamedPipe 等待
-    if (stopEvent_) SetEvent(stopEvent_);
-    // 管道由合并线程关闭。写入/连接等待会检查 running_ 并取消自己的 I/O，
-    // 避免此处 CloseHandle 与 OVERLAPPED 完成回调、cleanup 并发访问同一句柄。
-#endif
-    // POSIX 写端 nonblocking + poll 检查取消，由 mergeLoop 独占关闭。
+    requestStop();
     if (thread_.joinable()) thread_.join();
-#ifdef _WIN32
-    if (stopEvent_) {
-        CloseHandle(stopEvent_);
-        stopEvent_ = nullptr;
-    }
-#else
-    // getPipeUrl() 转交所有权时已把 readFd_ 置 -1；准备失败、尚未转交时仍需回收。
-    if (readFd_ >= 0) close(readFd_);
-    readFd_ = -1;
-#endif
-    LOG_INFO("DashMerger: 已停止");
+    tracks_.reset();
 }
-
-// ─────────────────────────────────────────────
-// 合并线程：读取两路流，写入管道
-// ─────────────────────────────────────────────
 
 void DashMerger::mergeLoop(const std::string& videoUrl,
                             const std::string& audioUrl,
@@ -304,46 +210,14 @@ void DashMerger::mergeLoop(const std::string& videoUrl,
 
     AVFormatContext* videoCtx = nullptr;
     AVFormatContext* audioCtx = nullptr;
-    AVFormatContext* outCtx   = nullptr;
     AVPacket* videoPkt = nullptr;
     AVPacket* audioPkt = nullptr;
-    PipeWriteCtx* wctx = nullptr;
 
     auto cleanup = [&]() {
         av_packet_free(&videoPkt);
         av_packet_free(&audioPkt);
         if (videoCtx) avformat_close_input(&videoCtx);
         if (audioCtx) avformat_close_input(&audioCtx);
-        if (outCtx) {
-            if (outCtx->flags & AVFMT_FLAG_CUSTOM_IO) {
-                if (outCtx->pb) {
-                    av_freep(&outCtx->pb->buffer);
-                    avio_context_free(&outCtx->pb);
-                }
-            } else if (outCtx->oformat && !(outCtx->oformat->flags & AVFMT_NOFILE)) {
-                avio_closep(&outCtx->pb);
-            }
-            avformat_free_context(outCtx);
-            outCtx = nullptr;
-        }
-#ifdef _WIN32
-        if (wctx && wctx->event) CloseHandle(wctx->event);
-#endif
-        delete wctx;
-        wctx = nullptr;
-#ifdef _WIN32
-        if (pipeHandle_) {
-            // 不复用实例，无需强制断开客户端；正常完成已在下方等待尾部排空。
-            // 只关闭写端，让读端观察管道结束；失败/取消也由本线程关闭句柄。
-            CloseHandle(pipeHandle_);
-            pipeHandle_ = nullptr;
-        }
-#else
-        if (writeFd_ >= 0) {
-            close(writeFd_);
-            writeFd_ = -1;
-        }
-#endif
     };
 
     // ── 第一阶段：并行打开视频/音频两路远程流，准备输出上下文 ──
@@ -364,6 +238,11 @@ void DashMerger::mergeLoop(const std::string& videoUrl,
     InterruptCtx audioIntCtx{std::chrono::steady_clock::now() + std::chrono::seconds(openTimeoutSecs),
                               &running_, cancelGeneration, expectedGeneration,
                               &cancelOnGeneration_, externalStop};
+    // 关闭协议时中断回调仍须有效；先销毁读者再销毁两个 InterruptCtx。
+    DashInput videoInput, audioInput;
+    // 保持调度器存活，即便缓存打开失败后 cache_ 被清空。
+    const auto session = cache_;
+    DashRangePriority::Seek priority(session && startSeconds > 0 ? &session->priority : nullptr);
 
     auto cancelled = [&]() {
         return !running_.load(std::memory_order_acquire) ||
@@ -415,7 +294,35 @@ void DashMerger::mergeLoop(const std::string& videoUrl,
         ctx->interrupt_callback = {dashInterruptCb, ic};
 
         const auto openStart = std::chrono::steady_clock::now();
-        int ret = avformat_open_input(&ctx, url.c_str(), nullptr, &opts);
+        int ret = 0;
+        if (cache_ && !useProxy) {
+            const bool video = ctxOut == &videoCtx;
+            auto& input = video ? videoInput : audioInput;
+            const bool prepared = input.prepare(url, opts, ctx->interrupt_callback,
+                                                video ? cache_->videoBlocks : cache_->audioBlocks);
+#if defined(__APPLE__) || defined(_WIN32)
+            if (prepared) {
+                input.reader->setRangeRead([this, cache = cache_, cb = ctx->interrupt_callback, video]
+                    (int64_t start, int64_t& size, uint8_t* dst, int bytes) {
+                    auto& pool = video ? cache->videoPool : cache->audioPool;
+                    return pool.read(video ? cache->video : cache->audio, cache->headers, cache->cookies,
+                                     cb, video, ready_.load(std::memory_order_acquire), start, size, dst, bytes);
+                }, video ? 16 : 4, true);
+                input.reader->setRangeStream([this, cache = cache_, video](int64_t start, int64_t size,
+                        uint8_t* dst, int bytes, AVIOInterruptCB cb, const DashRangeStream::Publish& publish) {
+                    auto& pool = video ? cache->videoPool : cache->audioPool;
+                    const bool playing = ready_.load();
+                    return pool.read(video ? cache->video : cache->audio, cache->headers, cache->cookies,
+                                     cb, video, playing, start, size, dst, bytes, &publish,
+                                     playing ? &cache->priority : nullptr);
+                });
+            }
+#endif
+            if (prepared) ctx->pb = input.reader->open();
+            if (ctx->pb) ctx->flags |= AVFMT_FLAG_CUSTOM_IO;
+            else ret = AVERROR(EIO);
+        }
+        if (ret >= 0) ret = avformat_open_input(&ctx, url.c_str(), nullptr, &opts);
         av_dict_free(&opts);
         if (ret < 0) {
             retryable = canRetryRoute(ret);
@@ -498,11 +405,18 @@ void DashMerger::mergeLoop(const std::string& videoUrl,
     LOG_INFO("DashMerger: 并行打开视频/音频流，首选直连");
     const auto openBothStart = std::chrono::steady_clock::now();
     openBoth(false);
+    if (cache_ && !cancelled() && (!videoOk.load() || !audioOk.load())) {
+        if (videoCtx) avformat_close_input(&videoCtx);
+        if (audioCtx) avformat_close_input(&audioCtx);
+        cache_.reset();
+        LOG_WARN("DashMerger: 缓存输入不可用，回退原生双路打开");
+        openBoth(false);
+    }
     if (!cancelled() && proxyAvailable && (!videoOk.load() || !audioOk.load()) &&
         (videoOk.load() || videoRetryable.load()) &&
         (audioOk.load() || audioRetryable.load())) {
         LOG_WARN("DashMerger: 直连打开失败，释放输入流后改用配置代理重试");
-        // 保留输出管道和停止状态，仅释放输入上下文；两路一起切换，避免混用路由。
+        // 保留队列和停止状态，仅释放输入上下文；两路一起切换，避免混用路由。
         if (videoCtx) avformat_close_input(&videoCtx);
         if (audioCtx) avformat_close_input(&audioCtx);
         if (!cancelled()) openBoth(true);
@@ -524,7 +438,7 @@ void DashMerger::mergeLoop(const std::string& videoUrl,
     }
 
     // 单轨 DASH URL 在 open_input 后应已暴露目标流；seek 快路径依赖该不变量，失败则
-    // 回退为本轮重启失败，由上层重试而不是在未知流上继续写管道。
+    // 回退为本轮重启失败，由上层重试而不是在未知流上继续投递。
     const int videoStreamIn = av_find_best_stream(videoCtx, AVMEDIA_TYPE_VIDEO, -1, -1, nullptr, 0);
     const int audioStreamIn = av_find_best_stream(audioCtx, AVMEDIA_TYPE_AUDIO, -1, -1, nullptr, 0);
     if (videoStreamIn < 0 || audioStreamIn < 0) {
@@ -536,8 +450,29 @@ void DashMerger::mergeLoop(const std::string& videoUrl,
     // 音频，日志中两路 open 在 10:03:29 完成、直到 10:03:33 才开始合并，额外约 4 秒
     // 正是两个远端 seek 延迟叠加。并行后墙钟耗时收敛为较慢一路，并且 generation
     // 变化可通过各自 interrupt_callback 同时抢占。
+    videoPkt = av_packet_alloc();
+    audioPkt = av_packet_alloc();
+    if (!videoPkt || !audioPkt) {
+        LOG_ERROR("DashMerger: packet 分配失败");
+        cleanup(); running_.store(false); return;
+    }
+    DashSeekIndex indexHint;
+    // 已送解码器的包仍按原顺序经过交织、历史和录制，只有解码入队去重。
+    struct VideoPrefix {
+        std::array<AVPacket, 31> packets{};
+        size_t count = 0, cursor = 0;
+        ~VideoPrefix() { for (auto& p : packets) av_packet_unref(&p); }
+    } prefix;
+    DashSeekIndex::Fragment fragment;
+    const int64_t seekTs = static_cast<int64_t>(startSeconds * AV_TIME_BASE);
     if (startSeconds > 0.0) {
-        const int64_t seekTs = static_cast<int64_t>(startSeconds * AV_TIME_BASE);
+        if (cache_ && videoInput.reader && videoCtx->nb_streams == 1) {
+            uint8_t header[8192];
+            if (videoInput.reader->cachedHeader(header, sizeof(header)))
+                indexHint = DashSeekIndex::locate(header, sizeof(header), avio_size(videoCtx->pb),
+                                                  *videoCtx->streams[videoStreamIn], seekTs, &fragment);
+            if (!indexHint.hintUs) videoInput.reader->setPrerollRange(fragment.begin, fragment.end);
+        }
         const auto seekStart = std::chrono::steady_clock::now();
         const auto seekDeadline = std::chrono::steady_clock::now() +
                                   std::chrono::seconds(kSeekRangeTimeoutSecs);
@@ -545,12 +480,91 @@ void DashMerger::mergeLoop(const std::string& videoUrl,
         audioIntCtx.deadline = seekDeadline;
         std::atomic<int> videoSeekRet{AVERROR_UNKNOWN};
         std::atomic<int> audioSeekRet{AVERROR_UNKNOWN};
+        std::atomic<bool> audioPending{true};
+        // MOV 可延迟到 read_frame 才发起 Range。每轨独占上下文到首包，
+        // 首包仍交给下方统一完成校验、时基转换和交织，不做第二次预读。
+        auto prime = [&](AVFormatContext* ctx, AVPacket* packet, InterruptCtx& interrupt, int result) {
+            if (result < 0) return result;
+            interrupt.deadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+            result = av_read_frame(ctx, packet);
+#ifdef FLUX_SEEK_PROBE
+            std::printf("DASH_TRACK track=%s elapsedMs=%.2f result=%d\n", ctx == videoCtx ? "video" : "audio",
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - seekStart).count(), result);
+#endif
+            return result == AVERROR(EAGAIN) ? 0 : result;
+        };
         try {
             std::thread videoSeeker([&]() {
-                videoSeekRet.store(av_seek_frame(videoCtx, -1, seekTs, AVSEEK_FLAG_BACKWARD));
+                const auto ts = indexHint.hintUs ? indexHint.hintUs : seekTs;
+                int result = av_seek_frame(videoCtx, -1, ts, AVSEEK_FLAG_BACKWARD);
+                result = prime(videoCtx, videoPkt, videoIntCtx, result);
+                if (result < 0 && indexHint.hintUs && !dashInterruptCb(&videoIntCtx)) {
+                    indexHint = {};
+                    av_packet_unref(videoPkt);
+                    result = prime(videoCtx, videoPkt, videoIntCtx,
+                                   av_seek_frame(videoCtx, -1, seekTs, AVSEEK_FLAG_BACKWARD));
+                }
+                const auto* stream = videoCtx->streams[videoStreamIn];
+                const bool inside = !indexHint.hintUs && videoPkt->pos >= fragment.begin &&
+                    videoPkt->pos < fragment.end && videoPkt->pts >= 0 &&
+                    videoPkt->pts * av_q2d(stream->time_base) <= startSeconds;
+                if (!result && submitVideo_ && tracks_ && audioPending.load() && videoPkt->buf &&
+                    videoCtx->nb_streams == 1 && videoPkt->stream_index == videoStreamIn &&
+                    (inside || (indexHint.hintUs && videoPkt->pts == indexHint.keyPts)) &&
+                    DashSeekIndex::independent(*videoPkt, *stream->codecpar) &&
+                    DashPacketSource::compatible(tracks_->format->streams[0], stream)) {
+                    const auto tb = tracks_->format->streams[0]->time_base;
+                    auto* current = videoPkt;
+                    int submitted = 0;
+                    int budget = 512 * 1024;
+                    while (audioPending.load() && !dashInterruptCb(&videoIntCtx) && current->buf &&
+                           current->size > 0 && current->size <= budget) {
+                        AVPacket view = *current;
+                        view.pos = -1;
+                        view.stream_index = 0;
+                        av_packet_rescale_ts(&view, stream->time_base, tb);
+                        if (!submitVideo_(view)) break;
+                        ++submitted;
+                        budget -= current->size;
+                        if (prefix.count == prefix.packets.size() || !budget || !audioPending.load() ||
+                            (!inside && submitted >= 8) || (current->dts >= 0 &&
+                            current->dts * av_q2d(stream->time_base) > startSeconds + 0.1)) break;
+                        current = &prefix.packets[prefix.count];
+                        result = av_read_frame(videoCtx, current);
+                        if (result < 0) {
+                            if (result == AVERROR_EOF || result == AVERROR(EAGAIN)) result = 0;
+                            break;
+                        }
+                        if (!current->buf || current->stream_index != videoStreamIn ||
+                            (current->flags & AV_PKT_FLAG_CORRUPT)) {
+                            result = AVERROR_INVALIDDATA;
+                            break;
+                        }
+                        ++prefix.count;
+                    }
+#ifdef FLUX_SEEK_PROBE
+                    std::printf("DASH_PREROLL target=%.6f submitted=%d\n", startSeconds, submitted);
+#endif
+                }
+                videoSeekRet.store(result);
+                // 非边界定位还要从关键帧读到目标。只在等待音频时顺读同一分片。
+                if (result == 0 && !prefix.count && !indexHint.hintUs && videoInput.reader &&
+                    videoPkt->pos >= fragment.begin && videoPkt->pos < fragment.end &&
+                    videoPkt->pts >= 0 && videoPkt->pts * av_q2d(videoCtx->streams[videoStreamIn]->time_base)
+                        < startSeconds - 0.25) {
+                    [[maybe_unused]] int blocks = 0;
+                    while (audioPending.load() && !dashInterruptCb(&videoIntCtx) &&
+                           videoInput.reader->fillDashBlock(fragment.begin, fragment.end)) ++blocks;
+#ifdef FLUX_SEEK_PROBE
+                    std::printf("DASH_AHEAD target=%.6f blocks=%d\n", startSeconds, blocks);
+#endif
+                }
             });
-            audioSeekRet.store(av_seek_frame(audioCtx, -1, seekTs, AVSEEK_FLAG_BACKWARD));
+            audioSeekRet.store(prime(audioCtx, audioPkt, audioIntCtx,
+                                     av_seek_frame(audioCtx, -1, seekTs, AVSEEK_FLAG_BACKWARD)));
+            audioPending.store(false);
             videoSeeker.join();
+            submitVideo_ = {};
         } catch (const std::exception& error) {
             LOG_ERROR("DashMerger: 定位任务失败: " + std::string(error.what()));
             cleanup(); running_.store(false); return;
@@ -572,133 +586,39 @@ void DashMerger::mergeLoop(const std::string& videoUrl,
         }
     }
 
-    // 首包由既有合并循环读取。不要在 av_seek_frame 后额外并发预读 fMP4：FFmpeg 4.4
-    // 经代理的 fragmented MP4 会出现 partial file/Packet corrupt，且收益仅约 0.5 秒。
-    videoPkt = av_packet_alloc();
-    audioPkt = av_packet_alloc();
-    if (!videoPkt || !audioPkt) {
-        LOG_ERROR("DashMerger: packet 分配失败");
-        cleanup(); running_.store(false); return;
-    }
     bool videoReady = false;
     bool audioReady = false;
     bool videoEof = false;
     bool audioEof = false;
 
-    // 创建输出上下文
-    if (avformat_alloc_output_context2(&outCtx, nullptr, "matroska", nullptr) < 0) {
-        LOG_ERROR("DashMerger: 创建输出上下文失败");
-        cleanup(); running_.store(false); return;
+
+    const auto* video = videoCtx->streams[videoStreamIn];
+    const auto* audio = audioCtx->streams[audioStreamIn];
+    // 新输入保留原始时基。seek 复用解码器，必须按已提交的轨道时基投递。
+    if (!tracks_) {
+        if (!preparePacketSeek(video, audio)) { cleanup(); return; }
+    } else if (!DashPacketSource::compatible(tracks_->format->streams[0], video) ||
+               !DashPacketSource::compatible(tracks_->format->streams[1], audio)) {
+        LOG_WARN("DASH: incompatible tracks after seek");
+        cleanup();
+        return;
     }
-
-#ifdef _WIN32
-    wctx = new PipeWriteCtx{pipeHandle_, CreateEvent(nullptr, TRUE, FALSE, nullptr),
-        {&running_, cancelGeneration, expectedGeneration, &cancelOnGeneration_, externalStop}};
-    if (!wctx->event) {
-        LOG_ERROR("DashMerger: 创建写入事件失败");
-        cleanup(); running_.store(false); return;
-    }
-#else
-    wctx = new PipeWriteCtx{writeFd_,
-        {&running_, cancelGeneration, expectedGeneration, &cancelOnGeneration_, externalStop}};
-#endif
-    const int ioBufSize = 32768;
-    auto* ioBuf = (uint8_t*)av_malloc(ioBufSize);
-    AVIOContext* avioCtx = avio_alloc_context(
-        ioBuf, ioBufSize, 1, wctx, nullptr, pipeWritePacket, nullptr);
-    if (!avioCtx) {
-        LOG_ERROR("DashMerger: avio_alloc_context 失败");
-        av_free(ioBuf);
-        cleanup(); running_.store(false); return;
-    }
-    outCtx->pb = avioCtx;
-    // Matroska 通过显式 avio_flush 尽快发布 header；保持 muxer 默认 Cluster 策略，
-    // 避免激进逐包 flush 在 pipe 关闭/seek 抢占时放大并发写入风险。
-    outCtx->flags |= AVFMT_FLAG_CUSTOM_IO;
-
-    // 添加流
-    AVStream* outVideo = avformat_new_stream(outCtx, nullptr);
-    AVStream* outAudio = avformat_new_stream(outCtx, nullptr);
-    avcodec_parameters_copy(outVideo->codecpar, videoCtx->streams[videoStreamIn]->codecpar);
-    avcodec_parameters_copy(outAudio->codecpar, audioCtx->streams[audioStreamIn]->codecpar);
-    outVideo->codecpar->codec_tag = 0;
-    outAudio->codecpar->codec_tag = 0;
-    outVideo->time_base = videoCtx->streams[videoStreamIn]->time_base;
-    outAudio->time_base = audioCtx->streams[audioStreamIn]->time_base;
-    // 把帧率写进输出流（进而进 MKV header）。否则下游 pipe demuxer 的 find_stream_info
-    // 无法从 header 得到 fps，只能从管道读大量包来估算 —— 而读包受限于本端从远程下载的速度，
-    // 配合较大的 probesize 会让 seek 后探测期长达数秒。带上 fps 后 demuxer 可即时完成探测。
-    outVideo->avg_frame_rate = videoCtx->streams[videoStreamIn]->avg_frame_rate;
-    outVideo->r_frame_rate   = videoCtx->streams[videoStreamIn]->r_frame_rate;
-
-    // ── 第二阶段：Windows 等待管道连接，然后写 header ──
-#ifdef _WIN32
-    // 远程流已就绪，通知主线程可以让 Demuxer 连接管道
-    ready_.store(true);
-    LOG_INFO("DashMerger: streams ready, waiting pipe client...");
-    {
-        OVERLAPPED ov = {};
-        ov.hEvent = CreateEvent(nullptr, TRUE, FALSE, nullptr);
-        if (!ov.hEvent) {
-            LOG_ERROR("DashMerger: 创建连接事件失败");
-            cleanup(); running_.store(false); return;
-        }
-        bool connected = false;
-
-        if (ConnectNamedPipe(pipeHandle_, &ov)) {
-            connected = true;
-        } else {
-            DWORD err = GetLastError();
-            if (err == ERROR_PIPE_CONNECTED) {
-                connected = true;
-            } else if (err == ERROR_IO_PENDING) {
-                HANDLE handles[2] = { ov.hEvent, stopEvent_ };
-                DWORD waitRet;
-                do {
-                    waitRet = WaitForMultipleObjects(2, handles, FALSE, 50);
-                } while (waitRet == WAIT_TIMEOUT && !cancelled());
-                if (waitRet != WAIT_OBJECT_0) CancelIoEx(pipeHandle_, &ov);
-                DWORD transferred = 0;
-                connected = GetOverlappedResult(pipeHandle_, &ov, &transferred, TRUE) != FALSE;
-                connected = connected && !cancelled();
-            } else {
-                LOG_ERROR("DashMerger: ConnectNamedPipe 失败, err=" + std::to_string(err));
-            }
-        }
-        CloseHandle(ov.hEvent);
-
-        if (!connected) {
-            LOG_WARN("DashMerger: 管道连接被中断");
-            cleanup(); running_.store(false); return;
-        }
-    }
-    LOG_INFO("DashMerger: 客户端已连接命名管道");
-#endif
-
-    const int headerRet = avformat_write_header(outCtx, nullptr);
-    if (headerRet < 0) {
-        LOG_ERROR("DashMerger: avformat_write_header 失败");
-        cleanup(); running_.store(false); return;
-    }
-
-    // 立即把 header 刷进管道：header 仅几 KB，默认会滞留在 32KB AVIO 缓冲里，要等后续帧
-    // 数据攒满才推进管道。而 seek 后首个关键帧经冷连接下载可能耗时数秒（尤其首次远跳），
-    // 期间下游 demuxer 的 avformat_open_input 会一直读不到 header 而阻塞。主动 flush 让
-    // demuxer 立刻读到 header 并打开成功，把"打开"与"等首帧下载"解耦。
-    avio_flush(outCtx->pb);
-
+    auto* outVideo = tracks_->format->streams[0];
+    auto* outAudio = tracks_->format->streams[1];
     LOG_INFO("DashMerger: 开始合并");
-#ifndef _WIN32
-    ready_.store(true);
-#endif
 
     auto logError = [](const char* operation, int error) {
         char errbuf[AV_ERROR_MAX_STRING_SIZE] = {};
         av_strerror(error, errbuf, sizeof(errbuf));
         LOG_ERROR(std::string("DashMerger: ") + operation + ": " + errbuf);
     };
-    bool failed = outCtx->pb->error < 0;
-    if (failed) logError("写入 header 失败", outCtx->pb->error);
+    const auto firstReadStarted = std::chrono::steady_clock::now();
+    bool firstVideoRead = true;
+    bool firstAudioRead = true;
+#ifdef FLUX_SEEK_PROBE
+    bool gopReported[2]{};
+#endif
+    bool failed = false;
 
     // 每一路在实际读取前更新 deadline；不能让视频读取耗尽音频的超时预算。
     auto readNext = [&](AVFormatContext* input, AVPacket* packet, int index,
@@ -706,7 +626,11 @@ void DashMerger::mergeLoop(const std::string& videoUrl,
                         bool& ready, bool& eof, const char* tag) {
         while (!ready && !eof && !cancelled()) {
             interrupt.deadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
-            const int ret = av_read_frame(input, packet);
+            if (!packet->buf && input == videoCtx && prefix.cursor < prefix.count)
+                av_packet_move_ref(packet, &prefix.packets[prefix.cursor++]);
+            const int ret = packet->buf ? 0 : av_read_frame(input, packet);
+            // 中断 Range 读取时 FFmpeg 可能返回截断包，已取消的输入不再投递或报损坏。
+            if (cancelled()) return;
             if (ret == AVERROR_EOF) {
                 eof = true;
             } else if (ret == AVERROR(EAGAIN)) {
@@ -724,6 +648,13 @@ void DashMerger::mergeLoop(const std::string& videoUrl,
                 packet->stream_index = output->index;
                 av_packet_rescale_ts(packet, input->streams[index]->time_base, output->time_base);
                 ready = true;
+                bool& firstRead = input == videoCtx ? firstVideoRead : firstAudioRead;
+                if (firstRead) {
+                    firstRead = false;
+                    LOG_INFO(std::string("DashMerger: first ") + (input == videoCtx ? "video" : "audio") +
+                        " packet elapsedMs=" + std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(
+                            std::chrono::steady_clock::now() - firstReadStarted).count()));
+                }
             } else {
                 av_packet_unref(packet);
             }
@@ -733,59 +664,80 @@ void DashMerger::mergeLoop(const std::string& videoUrl,
     while (!cancelled() && !failed && !(videoEof && audioEof)) {
         readNext(videoCtx, videoPkt, videoStreamIn, outVideo, videoIntCtx,
                  videoReady, videoEof, "读取视频失败");
+        if (indexHint.hintUs && !cancelled()) {
+            const auto* stream = videoCtx->streams[videoStreamIn];
+            const bool match = videoReady && (videoPkt->flags & AV_PKT_FLAG_KEY) &&
+                videoPkt->pts == av_rescale_q(indexHint.keyPts, stream->time_base, outVideo->time_base) &&
+                DashSeekIndex::independent(*videoPkt, *stream->codecpar);
+#ifdef FLUX_SEEK_PROBE
+            std::printf("DASH_INDEX matched=%d target=%.6f\n", match, startSeconds);
+#endif
+            indexHint = {};
+            if (!match) {
+                av_packet_unref(videoPkt);
+                videoReady = videoEof = false;
+                failed = dashInterruptCb(&videoIntCtx) ||
+                         av_seek_frame(videoCtx, -1, seekTs, AVSEEK_FLAG_BACKWARD) < 0;
+                continue;
+            }
+        }
         if (failed || cancelled()) break;
         readNext(audioCtx, audioPkt, audioStreamIn, outAudio, audioIntCtx,
                  audioReady, audioEof, "读取音频失败");
         if (failed || cancelled()) break;
 
+        if (!ready_.load(std::memory_order_acquire)) {
+            // 直播可能从 GOP 中间加入，分轨也可能有非零起点。仅定位时要求可解码的起点。
+            if (!videoReady || !audioReady || (startSeconds > 0 &&
+                (!(videoPkt->flags & AV_PKT_FLAG_KEY) ||
+                 (videoPkt->pts == AV_NOPTS_VALUE && videoPkt->dts == AV_NOPTS_VALUE)))) {
+                LOG_WARN("DASH: invalid first packets");
+                failed = true;
+                break;
+            }
+            if (videoInput.reader && audioInput.reader) {
+                videoInput.reader->finishRangeSeek();
+                audioInput.reader->finishRangeSeek();
+            }
+            if (startSeconds > 0 && videoInput.reader && audioInput.reader) {
+                videoInput.reader->rememberDashGop(videoPkt->pos, fragment.begin, fragment.end);
+                audioInput.reader->rememberDashGop(audioPkt->pos, -1, -1);
+            }
+            priority.release();
+            publishReady();
+        }
+
+        auto timestamp = [](const AVPacket* pkt) {
+            return pkt->dts != AV_NOPTS_VALUE ? pkt->dts : pkt->pts;
+        };
         const bool writeVideo = videoReady && (!audioReady ||
-            av_compare_ts(videoPkt->dts, outVideo->time_base,
-                          audioPkt->dts, outAudio->time_base) <= 0);
+            av_compare_ts(timestamp(videoPkt), outVideo->time_base,
+                          timestamp(audioPkt), outAudio->time_base) <= 0);
         AVPacket* packet = writeVideo ? videoPkt : (audioReady ? audioPkt : nullptr);
         if (packet) {
-            const int ret = av_interleaved_write_frame(outCtx, packet);
-            av_packet_unref(packet);
-            if (writeVideo) videoReady = false;
-            else audioReady = false;
-            if (ret < 0 || outCtx->pb->error < 0) {
-                if (!cancelled()) logError("写入媒体包失败", ret < 0 ? ret : outCtx->pb->error);
+#ifdef FLUX_SEEK_PROBE
+            // 用原文件位置和 DTS 截止统计，不能把后续连续播放下载误算成预滚缺块。
+            auto& reader = writeVideo ? videoInput.reader : audioInput.reader;
+            const int track = writeVideo ? 0 : 1;
+            if (reader && startSeconds > 0 && !gopReported[track] && packet->pos >= 0 &&
+                packet->size > 0 && packet->pos <= INT64_MAX - packet->size &&
+                timestamp(packet) * av_q2d(writeVideo ? outVideo->time_base : outAudio->time_base) >= startSeconds) {
+                reader->reportGop(startSeconds, writeVideo ? "video" : "audio", packet->pos + packet->size);
+                gopReported[track] = true;
+            }
+#endif
+            packet->pos = -1;
+            if (!packets_->push(packet, cancelled)) {
+                if (!cancelled()) LOG_ERROR("DashMerger: packet queue rejected packet");
                 failed = true;
             }
+            if (writeVideo) videoReady = false;
+            else audioReady = false;
         }
     }
 
-    // 停止/取消不再写 trailer。输入失败也不能伪装成成功合并并继续只播放另一路。
-    if (!cancelled() && !failed) {
-        const int ret = av_write_trailer(outCtx);
-        avio_flush(outCtx->pb);
-        if (ret < 0 || outCtx->pb->error < 0) {
-            logError("写入 trailer 失败", ret < 0 ? ret : outCtx->pb->error);
-            failed = true;
-        }
-    }
-#ifdef _WIN32
-    if (!cancelled() && !failed) {
-        // DisconnectNamedPipe 会丢弃尚未消费的数据。正常 EOF 先等待客户端读完；
-        // FlushFileBuffers 是同步阻塞调用，放到专用线程以便 stop/seek 取消等待。
-        HANDLE flushThread = CreateThread(nullptr, 0, flushPipe, pipeHandle_, 0, nullptr);
-        if (flushThread) {
-            while (WaitForSingleObject(flushThread, 50) == WAIT_TIMEOUT) {
-                if (cancelled()) CancelSynchronousIo(flushThread);
-            }
-            DWORD result = ERROR_SUCCESS;
-            if (!GetExitCodeThread(flushThread, &result) || result != ERROR_SUCCESS) {
-                if (!cancelled()) LOG_WARN("DashMerger: 等待读端消费尾部数据失败");
-                failed = true;
-            }
-            CloseHandle(flushThread);
-        } else {
-            LOG_ERROR("DashMerger: 创建管道排空线程失败");
-            failed = true;
-        }
-    }
-#endif
-    // 必须先发布结果再关闭写端；读端看到 EOF 时即可区分正常完成与合并失败。
     completedSuccessfully_.store(!cancelled() && !failed, std::memory_order_release);
+    packets_->finish(completedSuccessfully_.load());
     if (cancelled()) LOG_INFO("DashMerger: 合并已取消");
     else if (failed) LOG_ERROR("DashMerger: 合并失败");
     else LOG_INFO("DashMerger: 合并完成");

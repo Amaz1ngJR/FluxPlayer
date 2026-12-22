@@ -4,11 +4,11 @@
 #include "FluxPlayer/utils/StreamExtractor.h"
 
 namespace FluxPlayer {
-bool MediaSourceResolver::refresh(ExtractedStream& stream, std::string& error, const std::atomic<bool>* cancelled) {
+bool MediaSourceResolver::refresh(ExtractedStream& stream, std::string& error, const std::atomic<bool>* cancelled, bool preferProxy) {
     if (cancelled && cancelled->load()) { error = "媒体地址刷新已取消"; return false; }
     auto updated = stream;
     if (stream.resolver == StreamResolverKind::YtDlp) {
-        if (!StreamExtractor::extract(stream.originalUrl, stream.selectedFormatId, updated, error, cancelled)) return false;
+        if (!StreamExtractor::extract(stream.originalUrl, stream.selectedFormatId, updated, error, cancelled, preferProxy)) return false;
         if (!stream.mediaIdentity.empty() && stream.mediaIdentity != updated.mediaIdentity) {
             error = "重新提取返回了其他视频，拒绝替换当前会话";
             return false;

@@ -4,6 +4,7 @@
 // 「状态机」本身：首次失败进入等关键帧、非关键帧被丢弃、关键帧恢复、flush 复位。
 #include "FluxPlayer/decoder/VideoDecoder.h"
 #include "FluxPlayer/decoder/SeekPreroll.h"
+#include "../../src/core/HardwarePreroll.h"
 #include "TestHarness.h"
 
 extern "C" {
@@ -21,39 +22,104 @@ AVPacket* makePacket(bool keyframe) {
 
 }  // namespace
 
-TEST(SeekDecodeBudget_ExcludesWaitAndRetriesHardware) {
-    FluxPlayer::SeekDecodeBudget budget;
-    CHECK(!budget.begin(true));
-    budget.account(410'000'000);
-    budget.finish();
-    budget.account(900'000'000);
-    CHECK(!budget.begin(true));
-    budget.account(450'000'000);
-    budget.account(410'000'000);
-    CHECK(!budget.tracking());
-    CHECK(!budget.begin(false));
-    CHECK(budget.begin(true));
-    CHECK(budget.begin(true));
-    CHECK(!budget.begin(true) && budget.tracking());
-    budget.account(200'000'000);
-    CHECK(!budget.slowStart(1.0, 2.0));
-    CHECK(!budget.slowStart(5.0, 7.0));
-    CHECK(budget.slowStart(1.0, 7.0));
-    CHECK(!budget.slowStart(1.0, 7.0));
+TEST(SeekPreroll_OnlyPureNonReferenceAvcSamplesAreDisposable) {
+    uint8_t data[]{0,0,0,2,1,128, 0,0,0,2,1,0};
+    AVPacket p{};
+    p.data = data;
+    p.size = sizeof(data);
+    bool skip = false;
+    auto check = [&] { return FluxPlayer::SeekPreroll::avcSample(p, false, nullptr, &skip); };
+    CHECK(check() && skip);
+    data[4] = 9;
+    data[11] = 128;
+    CHECK(check() && skip);
+    data[4] = 1;
+    data[11] = 0;
+    data[10] = 0x41;
+    CHECK(check() && !skip);
+    data[10] = 6;
+    CHECK(check() && !skip);
+    data[10] = 1;
+    --p.size;
+    CHECK(!check() && !skip);
 }
 
-TEST(SeekPreroll_HlsPolicyIsDeviceBounded) {
+TEST(SeekPreroll_AvcReorderingRequiresClosedIdrAndStableParameters) {
     using FluxPlayer::SeekPreroll;
+    uint8_t cfg[] = {1,100,0,40,255,225,0,4,103,100,0,40,1,0,2,104,233};
     AVCodecParameters codec{};
-    codec.codec_id = AV_CODEC_ID_HEVC;
+    codec.codec_id = AV_CODEC_ID_H264;
+    codec.codec_tag = MKTAG('a','v','c','1');
     codec.format = AV_PIX_FMT_YUV420P;
-    codec.width = 1920;
-    codec.height = 1080;
-    CHECK(SeekPreroll::preferSoftwareHls(&codec, 30, 8));
-    CHECK(!SeekPreroll::preferSoftwareHls(&codec, 30, 4));
-    CHECK(!SeekPreroll::preferSoftwareHls(&codec, 60, 16));
-    codec.format = AV_PIX_FMT_YUV420P10LE;
-    CHECK(!SeekPreroll::preferSoftwareHls(&codec, 30, 16));
+    codec.field_order = AV_FIELD_PROGRESSIVE;
+    codec.extradata = cfg;
+    codec.extradata_size = sizeof(cfg);
+    uint8_t data[] = {0,0,0,4,103,100,0,40,0,0,0,2,104,233,0,0,0,2,101,128};
+    AVPacket p{};
+    p.flags = AV_PKT_FLAG_KEY;
+    p.data = data;
+    p.size = sizeof(data);
+    p.pts = 0;
+    p.dts = -80;
+    auto eligible = [&] { return SeekPreroll::avcEligible(&codec, {1,1000}, p, 5); };
+    CHECK(eligible());
+    p.pts = 5023;
+    p.duration = 33;
+    CHECK(eligible());
+    p.pts = 5034;
+    CHECK(!eligible());
+    p.pts = 0;
+    data[7] = 41;
+    CHECK(!eligible());
+    data[7] = 40;
+    data[18] = 65;
+    CHECK(!eligible());
+    data[18] = 101;
+    p.size--;
+    CHECK(!eligible());
+    p.size++;
+    p.dts = 1;
+    CHECK(!eligible());
+    p.dts = -80;
+    codec.field_order = AV_FIELD_TT;
+    CHECK(!eligible());
+}
+
+TEST(AvcSeekWindow_SkipsOnlyFullyObsoleteGopAndPreservesDecodeOrder) {
+    FluxPlayer::AvcSeekWindow window;
+    auto feed = [&](int dts, int pts, bool key, bool& start) {
+        AVPacket* p = makePacket(key);
+        p->dts = dts;
+        p->pts = pts;
+        p->data[0] = p->data[1] = p->data[2] = 0;
+        p->data[3] = 28;
+        p->data[4] = key ? 101 : 65;
+        p->data[5] = 128;
+        bool held = window.hold(p, start, nullptr, {1, 10}, 2.0);
+        const auto result = held ? -1 : p->pts;
+        av_packet_free(&p);
+        return result;
+    };
+    bool start = true;
+    CHECK(feed(0, 0, true, start) == -1);
+    start = false;
+    CHECK(feed(1, 4, false, start) == -1);
+    CHECK(feed(2, 2, false, start) == -1);
+    CHECK(feed(19, 20, true, start) == 20 && start);
+    AVPacket* out = av_packet_alloc();
+    CHECK(!window.pop(out));
+    window.reset();
+    CHECK(feed(0, 0, true, start) == -1);
+    start = false;
+    CHECK(feed(1, 7, false, start) == -1);
+    CHECK(feed(2, 3, false, start) == -1);
+    CHECK(feed(3, 21, false, start) == 0 && start);
+    for (int pts : {7, 3, 21}) {
+        CHECK(window.pop(out) && out->pts == pts);
+        av_packet_unref(out);
+    }
+    CHECK(!window.pop(out));
+    av_packet_free(&out);
 }
 
 TEST(SeekPreroll_SharedBackendEligibility) {

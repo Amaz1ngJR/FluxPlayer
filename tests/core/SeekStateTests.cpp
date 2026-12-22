@@ -129,3 +129,70 @@ TEST(SeekState_ConcurrentMarksAreSafe) {
     auto snap = st.snapshot([](SeekState::Snapshot&) {});
     CHECK(snap.demuxReady && snap.videoReady && snap.audioReady);
 }
+
+TEST(SeekState_TimingIsGenerationScopedAndEmittedOnce) {
+    SeekState st;
+    const auto oldStart = FluxPlayer::steadyNowNs();
+    const auto old = st.begin(1, true, false, oldStart, oldStart);
+    const auto start = FluxPlayer::steadyNowNs();
+    const auto id = st.begin(2, true, false, start, start);
+    st.markDemuxStarted(old);
+    st.setTimingPath(old, "stale");
+    st.markDemuxStarted(id);
+    st.setTimingPath(id, "hls-reuse");
+    CHECK(st.markDemuxReady(id));
+    const auto readBegin = FluxPlayer::steadyNowNs();
+    st.recordPacketRead(id, readBegin, FluxPlayer::steadyNowNs(), true);
+    CHECK(st.markVideoAligned(id, 2.02));
+    CHECK(st.finishTiming(id, start, FluxPlayer::steadyNowNs(), 2.02).empty());
+    CHECK(st.markPresented(id));
+    CHECK(st.finishTiming(old, oldStart, FluxPlayer::steadyNowNs(), 1).empty());
+    const auto line = st.finishTiming(id, start, FluxPlayer::steadyNowNs(), 2.02);
+    CHECK(line.find("path=hls-reuse") != std::string::npos);
+    CHECK(line.find("target=2.000000") != std::string::npos);
+    CHECK(line.find("readIoMs=") != std::string::npos);
+    CHECK(!st.timingActive());
+    CHECK(st.finishTiming(id, start, FluxPlayer::steadyNowNs(), 2.02).empty());
+}
+
+TEST(SeekState_HlsCorruptionRetriesOnceAndNeverOverridesNewSeek) {
+    SeekState st;
+    using Action = SeekState::Corruption;
+    const auto id = st.begin(12, true, true, 123, 124);
+    st.markDemuxReady(id, true);
+    CHECK(st.reportHlsCorruption(id) == Action::Retry);
+    CHECK(st.reportHlsCorruption(id) == Action::Retry);
+    double target = 0;
+    int64_t started = 0;
+    CHECK(!st.markVideoAligned(id, 12.1));
+    CHECK(st.takeHlsRetry(target, started));
+    CHECK(target == 12 && started == 123);
+    CHECK(!st.takeHlsRetry(target, started));
+    auto retry = st.begin(target, true, true, started, 145, true);
+    st.markDemuxReady(retry, true);
+    CHECK(st.reportHlsCorruption(retry) == Action::Exhausted);
+    auto next = st.begin(30, true, true);
+    st.markDemuxReady(next, true);
+    CHECK(st.reportHlsCorruption(id) == Action::NotSeeking);
+    CHECK(st.reportHlsCorruption(next) == Action::Retry);
+    auto newer = st.begin(40, true, true);
+    st.markDemuxReady(newer);
+    CHECK(!st.takeHlsRetry(target, started));
+    CHECK(st.reportHlsCorruption(newer) == Action::NotSeeking);
+}
+
+TEST(SeekState_HlsRetryDoesNotReviveCancelledOrAlignedTargets) {
+    SeekState st;
+    using Action = SeekState::Corruption;
+    auto id = st.begin(1, true, true);
+    st.markDemuxReady(id, true);
+    CHECK(st.reportHlsCorruption(id) == Action::Retry);
+    st.cancelAll();
+    double target;
+    int64_t start;
+    CHECK(!st.takeHlsRetry(target, start));
+    id = st.begin(2, true, true);
+    st.markDemuxReady(id, true);
+    CHECK(st.markVideoAligned(id, 2.01));
+    CHECK(st.reportHlsCorruption(id) == Action::NotSeeking);
+}

@@ -1,4 +1,6 @@
 #pragma once
+#include <future>
+#include "FluxPlayer/utils/HlsStreamResolver.h"
 #include "FluxPlayer/core/WorkerPorts.h"
 
 #include <memory>
@@ -74,6 +76,12 @@ private:
     void run();
     bool forceSourceRefresh_ = false;
     ExtractedStream sourceSession_; // Worker-owned refreshed URLs; no mutation of UI metadata.
+    std::future<HlsSeekIndex> hlsIndexFuture_;
+    HlsSeekIndex hlsIndex_;
+    double hlsTimelineStart_ = 0.0;
+    bool hlsIndexedInput_ = false;
+    std::atomic<bool> hlsWindowInput_{false};
+    bool deferredSeekFlush_ = false; // guarded by seekMutex_
 
     /**
      * 处理 seek 请求
@@ -111,6 +119,7 @@ private:
     };
     SeekRequest seekRequest_;
     std::atomic<uint64_t> seekGeneration_{0}; ///< 每次 postSeek 递增，用于抢占正在重启的旧目标
+    int dashSubmitted_ = 0; ///< 已提交给视频解码器的前缀，仍须经过历史缓存和录制。
     uint64_t requestId_ = 0; ///< 与 seekGeneration_ 在 seekMutex_ 内成对发布、核对。
     std::mutex seekMutex_;
     std::atomic<bool> paused_{false};
