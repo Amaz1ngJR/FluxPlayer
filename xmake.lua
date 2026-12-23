@@ -313,6 +313,8 @@ target(name)
     -- WebView2 头依赖大量 Windows COM 宏，与其他 .cpp 合并会触发宏冲突
     if is_plat("windows") then
         add_files("src/utils/WebLogin_win.cpp", {unity_ignored = true})
+        -- 单独编译，确保 winsock2.h 先于其他源文件引入的 windows.h。
+        add_files("src/utils/BrowserPreviewService.cpp", {unity_ignored = true})
         -- 资源脚本：把 source/pic.ico 嵌入 exe，让资源管理器/任务栏/快捷方式都显示图标
         -- （缺此步快捷方式图标为空白）。windres 默认在 .rc 所在目录搜索 pic.ico。
         if not entry then add_files("source/app.rc") end
@@ -348,7 +350,7 @@ target(name)
         -- shell32 对应 Config 中的 SHGetFolderPath；uuid 提供 IID_IUnknown 等 COM IID。
         -- 两个库均在 CMake 主目标中显式链接，避免依赖第三方 target 的传递链接顺序。
         add_syslinks("opengl32", "gdi32", "winmm", "ole32", "comdlg32",
-                     "d3d11", "d3dcompiler", "dxgi", "shell32", "uuid", "advapi32")
+                     "d3d11", "d3dcompiler", "dxgi", "shell32", "uuid", "advapi32", "ws2_32")
 
         -- CMake 在 Windows 使用 add_executable(... WIN32)，MinGW 会传入 -mwindows。
         -- xmake 也显式使用 GUI 子系统，避免双击 xmake 产物时额外弹出控制台窗口。
@@ -553,6 +555,7 @@ target("FluxPlayerCoreTests")
     add_deps("FluxPlayerCore")
     add_deps("FluxPlayer", {inherit = false})
     add_files("tests/core/*.cpp", "src/utils/H264NalTransformer.cpp", "src/utils/HlsStreamResolver.cpp")
+    add_files("src/utils/BrowserCapture.cpp", "src/utils/WebPlaybackDataParser.cpp", "src/utils/BrowserPreviewDecode.cpp")
     add_includedirs("third_party")
     add_links("avformat")
     add_cxxflags("/utf-8", {tools = {"cl", "clang_cl"}})

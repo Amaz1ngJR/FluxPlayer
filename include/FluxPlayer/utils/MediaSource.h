@@ -63,6 +63,12 @@ struct ExtractedStream {
     std::string platform;              ///< 平台名称（BiliBili/YouTube 等）
     int64_t viewCount = -1;            ///< 播放量（-1 表示未知）
     std::string uploadDate;            ///< 上传日期（YYYY-MM-DD 格式）
+
+    bool canCacheDashSeek() const {
+        // DashMerger 还会检查两轨 URL 和会话凭据，避免跨来源复用缓存。
+        return isDash && !isLive && duration > 0 && webMedia == WebMediaState::Native &&
+               (resolver == StreamResolverKind::YtDlp || resolver == StreamResolverKind::Browser);
+    }
 };
 
 // URL routing only; webpage media is supplied by the embedded browser.

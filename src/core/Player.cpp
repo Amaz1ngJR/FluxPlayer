@@ -303,7 +303,7 @@ bool Player::prepareOpenInput(const std::string& path, std::string& error) {
             std::string url = extracted ? info.videoUrl : path;
             if (extracted && info.isDash) {
                 merger = std::make_unique<DashMerger>();
-                if (info.resolver == StreamResolverKind::YtDlp && !info.isLive && info.duration > 0)
+                if (info.canCacheDashSeek())
                     merger->prepareSeekCache(nullptr);
                 if (!merger->start(info.videoUrl, info.audioUrl, info.headers, 0.0,
                         nullptr, 0, &shouldQuit_, true, info.httpCookies) || !merger->waitReady()) return false;
@@ -465,7 +465,7 @@ bool Player::open(const std::string& filePath) {
         } else if (info.isDash) {
             // DASH 分离流：启动双轨读取，Demuxer 消费包队列。
             session_.dashMerger_ = std::make_unique<DashMerger>();
-            if (info.resolver == StreamResolverKind::YtDlp && !info.isLive && info.duration > 0)
+            if (info.canCacheDashSeek())
                 session_.dashMerger_->prepareSeekCache(nullptr);
             const uint64_t dashGeneration = dashSeekGeneration_.load(std::memory_order_acquire);
             if (!session_.dashMerger_->start(info.videoUrl, info.audioUrl, info.headers, 0.0,
@@ -842,6 +842,10 @@ bool Player::tick() {
     pumpCommands();
     // 命令可能在新管线安装失败后释放渲染器，不再进入本帧渲染。
     if (shouldQuit_.load()) return false;
+    if (session_.demuxWorker_ && session_.demuxWorker_->needsDashRecovery()) {
+        seekInternal(getCurrentTime());
+        if (shouldQuit_.load()) return false;
+    }
     double retryTarget;
     int64_t originalStart;
     if (!pausedForQualityInstall_ && !qualitySwitch_.pending &&
@@ -1989,7 +1993,8 @@ void Player::seekInternal(double seconds, int64_t requestNs, bool retry) {
     // Slider release can repeat the last dispatched target. While alignment is
     // pending, that duplicate must not flush the new queues or interrupt HLS I/O.
     // 落在时长端点的目标除外：上一条被钳制到末尾时，拖回中间的中间值会与端点重合。
-    if (!retry && !superseded && seekState_.shouldIgnoreDuplicate(seconds, duration_)) {
+    const bool recoverDash = session_.demuxWorker_ && session_.demuxWorker_->needsDashRecovery();
+    if (!recoverDash && !retry && !superseded && seekState_.shouldIgnoreDuplicate(seconds, duration_)) {
         LOG_DEBUG("Ignoring duplicate pending seek: " + std::to_string(seconds));
         return;
     }
@@ -2006,7 +2011,7 @@ void Player::seekInternal(double seconds, int64_t requestNs, bool retry) {
     // 只复用已确认的连续前向窗口，包队列总时长不能证明两路均有可用落点。
     bool forwardDecode = false;
     const double current = getCurrentTime();
-    bool reuse = !retry && !superseded && session_.demuxWorker_ && hasVideoStream_ && !isImageMode_ &&
+    bool reuse = !recoverDash && !retry && !superseded && session_.demuxWorker_ && hasVideoStream_ && !isImageMode_ &&
         (isPlaying() || isPaused()) && !qualitySwitch_.pending && !pausedForQualityInstall_ &&
         !prebuffering_.load() && !shouldQuit_.load() && !seekState_.pending() &&
         !seekFirstFrameStartNs_.load() && !session_.clockController_->isDecodingToTarget() &&
@@ -2287,6 +2292,7 @@ void Player::switchQualityInternal(const std::string& formatId, double seekTime,
                     std::string url = task->info.videoUrl;
                     if (task->info.isDash) {
                         task->merger = std::make_unique<DashMerger>();
+                        if (task->info.canCacheDashSeek()) task->merger->prepareSeekCache(nullptr);
                         if (!task->merger->start(url, task->info.audioUrl, task->info.headers,
                                 task->seekTime, &qualityPrepareGeneration_, generation, nullptr, true, task->info.httpCookies) ||
                             !task->merger->waitReady() || task->cancel.load()) {
@@ -2390,8 +2396,9 @@ bool Player::installQualityStream(const ExtractedStream& info, double seekTime, 
     if (!isLiveStream_) {
         if (info.isDash) {
             input.reset();
-            merger.reset();
-            merger = std::make_unique<DashMerger>();
+            auto positionedMerger = std::make_unique<DashMerger>();
+            if (info.canCacheDashSeek()) positionedMerger->prepareSeekCache(merger.get());
+            merger = std::move(positionedMerger);
             input = std::make_unique<Demuxer>();
             positioned = merger->start(info.videoUrl, info.audioUrl, info.headers, seekTime, nullptr, 0, nullptr, true, info.httpCookies) &&
                 merger->waitReady() && input->openDash(*merger, info.duration);

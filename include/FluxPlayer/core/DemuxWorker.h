@@ -58,6 +58,7 @@ public:
      * 原子地设置 seek 请求，demux 线程在下一轮循环处理
      */
     void postSeek(double targetPTS, uint64_t requestId);
+    bool needsDashRecovery() const { return dashRecoveryPending_.load(); }
 
     /**
      * @brief 在播放器销毁/停止前使正在阻塞的 DASH I/O 尽快退出。
@@ -75,6 +76,7 @@ private:
      */
     void run();
     bool forceSourceRefresh_ = false;
+    std::atomic<bool> dashRecoveryPending_{false};
     ExtractedStream sourceSession_; // Worker-owned refreshed URLs; no mutation of UI metadata.
     std::future<HlsSeekIndex> hlsIndexFuture_;
     HlsSeekIndex hlsIndex_;

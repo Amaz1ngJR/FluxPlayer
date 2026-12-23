@@ -20,6 +20,31 @@ Json details(int index) {
 }
 }
 
+TEST(BrowserDash_UsesSameSeekCacheAsExtractor) {
+    BrowserMediaCatalog catalog;
+    CHECK(catalog.receive(R"({
+        "kind":"bilibili-playinfo","referer":"https://www.bilibili.com/video/BV123/",
+        "playInfo":{"dash":{"duration":206,
+            "video":[{"id":64,"height":720,"baseUrl":"https://cdn.example.org/v.m4s"}],
+            "audio":[{"baseUrl":"https://cdn.example.org/a.m4s"}]}}
+    })"));
+    if (catalog.cards.empty()) return;
+    auto stream = catalog.cards.front().stream;
+    CHECK(stream.canCacheDashSeek());
+    stream.platform = "PlayerResponse";
+    CHECK(stream.canCacheDashSeek());
+    stream.webMedia = FluxPlayer::WebMediaState::Scheduling;
+    CHECK(!stream.canCacheDashSeek());
+    stream.webMedia = FluxPlayer::WebMediaState::Native;
+    stream.resolver = FluxPlayer::StreamResolverKind::YtDlp;
+    CHECK(stream.canCacheDashSeek());
+    stream.isLive = true;
+    CHECK(!stream.canCacheDashSeek());
+    stream.isLive = false;
+    stream.duration = 0;
+    CHECK(!stream.canCacheDashSeek());
+}
+
 TEST(BrowserCards_RankAndPinWithoutLosingSources) {
     BrowserMediaCatalog catalog;
     CHECK(catalog.receive(media(0).dump()));

@@ -165,6 +165,9 @@ bool DashMerger::start(const std::string& videoUrl,
             cache_->audio = audioUrl;
             cache_->headers = headers;
             cache_->cookies = httpCookies;
+            LOG_INFO("DashMerger: 初始化双轨 Range 缓存");
+        } else {
+            LOG_INFO("DashMerger: 复用双轨 Range 缓存");
         }
     }
 

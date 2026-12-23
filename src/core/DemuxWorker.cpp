@@ -131,6 +131,7 @@ DemuxWorker::~DemuxWorker() {
 void DemuxWorker::start() {
     sourceSession_ = progress_.getDownloadSession();
     forceSourceRefresh_ = false;
+    dashRecoveryPending_ = false;
     thread_ = std::make_unique<std::thread>([this] { run(); });
 }
 
@@ -143,6 +144,7 @@ void DemuxWorker::join() {
 
 void DemuxWorker::postSeek(double targetPTS, uint64_t requestId) {
     std::lock_guard<std::mutex> lock(seekMutex_);
+    dashRecoveryPending_ = false;
     requestId_ = requestId;
     seekRequest_.target = targetPTS;
     seekRequest_.pending = true;
@@ -737,8 +739,7 @@ bool DemuxWorker::restartDashMerger(double seekTime, uint64_t generation) {
                 return true;
             });
         }
-        if (attempt == 1 && sourceSession_.resolver == StreamResolverKind::YtDlp &&
-            !sourceSession_.isLive && sourceSession_.duration > 0) {
+        if (attempt == 1 && sourceSession_.canCacheDashSeek()) {
             candidateMerger->prepareSeekCache(ports_.dashMerger_.get());
         }
         if (!ports_.demuxer_ || !candidateMerger->preparePacketSeek(
@@ -1120,9 +1121,14 @@ void DemuxWorker::run() {
                     forceSourceRefresh_ = !transientHls;
                     LOG_INFO("Seek input recovery: error=" + std::to_string(readError) +
                              " refresh=" + std::to_string(forceSourceRefresh_));
-                    // The public seek queue performs device gating on the UI thread.
-                    // Never reset audio hardware directly from this I/O worker.
-                    progress_.seek(std::max(0.0, clockController_->avSync()->getMasterClock()));
+                    if (isDash) {
+                        // Let the control thread flush audio and publish a fresh seek.
+                        // A user seek posted in the meantime already replaces this input.
+                        std::lock_guard<std::mutex> lock(seekMutex_);
+                        if (!seekRequest_.pending.load()) dashRecoveryPending_ = true;
+                    } else {
+                        progress_.seek(std::max(0.0, clockController_->avSync()->getMasterClock()));
+                    }
                     for (int i = 0; i < 100 && !shouldQuit_.load() && !seekRequest_.pending.load(); ++i)
                         std::this_thread::sleep_for(std::chrono::milliseconds(10));
                     if (seekRequest_.pending.load()) continue;

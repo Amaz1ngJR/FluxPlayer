@@ -207,6 +207,10 @@ const char* browserCaptureScript(bool interactive) {
     };
     let protectedMedia = false;
     let cctvProtectionObserved = false;
+    let page = location.href;
+    let replacement = null;
+    // Discovery, deduplication and previews share the original page while the media stays active.
+    const capturePage = () => replacement?.href === location.href ? page : location.href;
     const post = payload => {
         const message = JSON.stringify(payload);
         if (window.webkit?.messageHandlers?.fluxCapture)
@@ -242,7 +246,7 @@ const char* browserCaptureScript(bool interactive) {
             const signature = JSON.stringify(playInfo);
             if (signature === lastBiliPayload || signature.length > 240000) return;
             lastBiliPayload = signature;
-            post({kind: 'bilibili-playinfo', playInfo, referer: location.href, userAgent: navigator.userAgent,
+            post({kind: 'bilibili-playinfo', playInfo, referer: capturePage(), userAgent: navigator.userAgent,
                 title: window.__INITIAL_STATE__?.videoData?.title || document.title});
         } catch (_) {}
     };
@@ -298,7 +302,7 @@ const char* browserCaptureScript(bool interactive) {
             if (!/\.(m3u8|mpd|mp4|webm|mov)$/i.test(url.pathname) &&
                 !/(mpegurl|dash\+xml|video\/(mp4|webm))/i.test(mime)) return;
             if (!seen.has(url.href) && seen.size >= 256) return;
-            const payload = {url: url.href, mime, referer: location.href,
+            const payload = {url: url.href, mime, referer: capturePage(),
                 title: document.title, userAgent: navigator.userAgent, protectedMedia, cctvProtectionObserved, requestHeaders:requestHeaders.get(url.href) || {}};
             if (JSON.stringify(seen.get(url.href)) === JSON.stringify(payload)) return;
             seen.set(url.href, payload);
@@ -364,7 +368,7 @@ const char* browserCaptureScript(bool interactive) {
             const signature = JSON.stringify(compact);
             if (signature.length > 230000 || signature === lastPlayerResponse) return;
             lastPlayerResponse = signature;
-            post({kind:'player-response', playerResponse:compact, referer:location.href, userAgent:navigator.userAgent});
+            post({kind:'player-response', playerResponse:compact, referer:capturePage(), userAgent:navigator.userAgent});
         } catch (_) {}
     };
     const playerRequest = raw => {
@@ -375,10 +379,41 @@ const char* browserCaptureScript(bool interactive) {
     // of page-provided URLs and no seek/play on the site's own elements.
     const cards = new Map(), groups = new WeakMap(), jobs = new Set();
     const frameId = Math.random().toString(36).slice(2);
-    let groupId = 0, page = location.href, requests = 0;
+    let groupId = 0, requests = 0;
     const stopJobs = () => { for (const job of jobs) job.abort(); };
-    const route = () => {
-        if (!previews || page === location.href) return;
+    const mediaSource = video => video.currentSrc || video.src || '';
+    const singlePlayer = () => {
+        const videos = [...document.querySelectorAll('video')];
+        const active = videos.filter(mediaSource);
+        return active.length === 1 ? active[0] : videos.length === 1 ? videos[0] : null;
+    };
+    const route = (replacing = false) => {
+        if (!previews) return;
+        if (!replacement && page === location.href) return;
+        // The page can normalize its URL before mounting the player or selecting a resource.
+        if (replacement && !replacement.video) replacement.video = singlePlayer();
+        const video = replacement?.video;
+        const sameSource = !video || (video.isConnected && (!replacement.src || mediaSource(video) === replacement.src));
+        if (video && !replacement.src) replacement.src = mediaSource(video);
+        if (sameSource && replacement?.href === location.href) return;
+        // A replaceState query edit can describe the same playing resource.
+        // End that association as soon as the element or its source changes.
+        if (replacing && sameSource) {
+            const old = new URL(replacement?.href || page);
+            const next = new URL(location.href);
+            const player = video || singlePlayer();
+            // A page may add or strip tracking fields. A changed value (e.g. a
+            // different episode) must still invalidate the previous capture.
+            const sameQuery = [...old.searchParams].every(([key,value]) =>
+                next.searchParams.has(key) ? next.searchParams.getAll(key).includes(value) :
+                player && mediaSource(player));
+            if (old.origin === next.origin && old.pathname === next.pathname && old.hash === next.hash &&
+                sameQuery && (player || !document.querySelector('video'))) {
+                replacement = {href: location.href, video: player, src: player && mediaSource(player)};
+                return;
+            }
+        }
+        replacement = null;
         stopJobs(); cards.clear(); seen.clear(); requests = 0;
         lastPlayerResponse = ''; lastBiliPayload = '';
         page = location.href;
@@ -448,7 +483,7 @@ const char* browserCaptureScript(bool interactive) {
                 if (!poster) source.load();
             });
             if (signal.aborted || protectedMedia || window.__fluxMediaGuard?.suspended || cards.get(card.url)!==card ||
-                page!==location.href || !el.isConnected || (el.currentSrc || el.src)!==card.src || card.done) return;
+                card.info.page!==page || !el.isConnected || (el.currentSrc || el.src)!==card.src || card.done) return;
             const image = pixels(source);
             if (image) {
                 if (!poster) {
@@ -600,7 +635,7 @@ const char* browserCaptureScript(bool interactive) {
         item.emitted=manifest;
         const first=new URL(item.manifest.split('\n').find(l=>/^https?:/.test(l)));
         const identity=JSON.stringify([new URL(item.base).pathname,first.searchParams.get('qd_tvid'),first.searchParams.get('qd_idx')]);
-        post({kind:'inline-hls',manifest,resolvedIdentity:identity,referer:location.href,title:document.title,userAgent:navigator.userAgent,requestHeaders:requestHeaders.get(item.base)||{}});
+        post({kind:'inline-hls',manifest,resolvedIdentity:identity,referer:capturePage(),title:document.title,userAgent:navigator.userAgent,requestHeaders:requestHeaders.get(item.base)||{}});
     };
     const observeCompletedSegment = (raw,status,method,source) => {
         if(method!=='GET' || (status!==200 && status!==206))return;
@@ -682,7 +717,7 @@ const char* browserCaptureScript(bool interactive) {
             }
             if (manifest === lastInlinePlaylist) return;
             lastInlinePlaylist=manifest;
-            post({kind:'inline-hls',manifest,referer:location.href,title:document.title,userAgent:navigator.userAgent,requestHeaders:requestHeaders.get(base)||{}});
+            post({kind:'inline-hls',manifest,referer:capturePage(),title:document.title,userAgent:navigator.userAgent,requestHeaders:requestHeaders.get(base)||{}});
         } catch (_) {}
     };
     const inspectPlaybackBody = (body, base) => {
@@ -812,9 +847,9 @@ const char* browserCaptureScript(bool interactive) {
         for (const type of ['pause','playing','loadeddata','emptied','ended']) document.addEventListener(type,scan,true);
         for (const name of ['pushState','replaceState']) {
             const original = history[name];
-            history[name] = function(...args) { const result=original.apply(this,args); route(); return result; };
+            history[name] = function(...args) { const result=original.apply(this,args); route(name==='replaceState'); return result; };
         }
-        window.addEventListener('popstate',route);
+        window.addEventListener('popstate', () => route());
     }
     document.addEventListener('loadedmetadata', scan, true);
     document.addEventListener('play', scan, true);

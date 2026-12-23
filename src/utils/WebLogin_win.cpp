@@ -278,6 +278,7 @@ struct LoginContext {
     int confirmationTicks = 0;
     EventRegistrationToken captureToken{};
     EventRegistrationToken navigationToken{};
+    EventRegistrationToken contentToken{};
     EventRegistrationToken completedToken{};
 
     ComPtr<ICoreWebView2Controller> controller;
@@ -652,6 +653,7 @@ const wchar_t* ensureWindowClass(HINSTANCE hInst) {
 
 // Hidden refresh runs on the application's existing STA message loop. Worker
 // threads only post requests and wait; callbacks never retain their cancel flag.
+constexpr UINT kCloseRefresh = WM_APP + 74;
 struct RefreshView {
     std::shared_ptr<BrowserRefreshRequest> request;
     ExtractedStream selected;
@@ -664,10 +666,15 @@ struct RefreshView {
     void finish(const std::string& error) {
         if (done) return;
         done = true;
+        request->finish(selected, error);
+        // Closing the controller inside a WebView2 callback can invalidate the
+        // runtime's active dispatch. The window keeps this state alive until close.
+        if (hwnd) PostMessageW(hwnd, kCloseRefresh, 0, 0);
+    }
+    void close() {
         if (view) { view->remove_WebMessageReceived(token); view->Stop(); }
         if (controller) controller->Close();
         view.Reset(); controller.Reset(); environment.Reset();
-        request->finish(selected, error);
         if (hwnd) { KillTimer(hwnd, 1); DestroyWindow(hwnd); hwnd = nullptr; }
     }
 };
@@ -687,9 +694,10 @@ LRESULT CALLBACK RefreshProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         return 0;
     }
-    if (msg == WM_TIMER && stored) {
+    if ((msg == WM_TIMER || msg == kCloseRefresh) && stored) {
         const auto state = *stored;
-        if (state->request->abandoned.load() || std::chrono::steady_clock::now() >= state->request->deadline)
+        if (state->done) state->close();
+        else if (state->request->abandoned.load() || std::chrono::steady_clock::now() >= state->request->deadline)
             state->finish("网页未返回当前画质的播放数据，请重新打开网页登录或播放");
         return 0;
     }
@@ -978,7 +986,11 @@ WebLoginOutcome WebLogin::showLoginDialog(const std::string& pageUrl) {
                                         std::string message = wideToUtf8(raw);
                                         CoTaskMemFree(raw);
                                         if (logBrowserNetworkObservation(message)) return S_OK;
-                                        if (!ctx.handoffPending && ctx.catalog.receive(message)) refreshCards(ctx);
+                                        if (!ctx.handoffPending && ctx.catalog.receive(message)) {
+                                            if (!ctx.rows.empty() && ctx.catalog.cards.empty())
+                                                LOG_INFO("WebLogin: capture list cleared by page route change");
+                                            refreshCards(ctx);
+                                        }
                                         return S_OK;
                                     }).Get(), &ctx.captureToken);
                             HRESULT navResult = wv->add_NavigationStarting(
@@ -987,7 +999,16 @@ WebLoginOutcome WebLogin::showLoginDialog(const std::string& pageUrl) {
                                     [state](ICoreWebView2*, ICoreWebView2NavigationStartingEventArgs* args) -> HRESULT {
                                         auto& ctx = *state.Get();
                                         if (ctx.pageMediaSuspended) { args->put_Cancel(TRUE); return S_OK; }
+                                        return S_OK;
+                                    }).Get(), &ctx.navigationToken);
+                            // A provisional navigation can be cancelled without replacing the player.
+                            HRESULT contentResult = wv->add_ContentLoading(
+                                MakeEvent<ICoreWebView2ContentLoadingEventHandler, ICoreWebView2ContentLoadingEventArgs>(
+                                    IID_ICoreWebView2ContentLoadingEventHandler,
+                                    [state](ICoreWebView2*, ICoreWebView2ContentLoadingEventArgs*) -> HRESULT {
+                                        auto& ctx = *state.Get();
                                         if (!ctx.running.load() || ctx.readingCookies) return S_OK;
+                                        if (!ctx.rows.empty()) LOG_INFO("WebLogin: capture list cleared by new document");
                                         ctx.previews.cancel();
                                         ctx.catalog = {};
                                         ctx.clickedSlot = -1;
@@ -995,7 +1016,7 @@ WebLoginOutcome WebLogin::showLoginDialog(const std::string& pageUrl) {
                                         SendMessageW(ctx.mediaList, LB_SETCOUNT, 0, 0);
                                         EnableWindow(ctx.captureBtn, FALSE);
                                         return S_OK;
-                                    }).Get(), &ctx.navigationToken);
+                                    }).Get(), &ctx.contentToken);
                             // 页面自行导航会得到新文档，守卫默认重新允许播放；交接后必须再停一次。
                             HRESULT completedResult = wv->add_NavigationCompleted(
                                 MakeEvent<ICoreWebView2NavigationCompletedEventHandler, ICoreWebView2NavigationCompletedEventArgs>(
@@ -1031,7 +1052,7 @@ WebLoginOutcome WebLogin::showLoginDialog(const std::string& pageUrl) {
                                         } else EnableWindow(ctx.completeBtn, TRUE);
                                         return S_OK;
                                     }).Get());
-                            if (FAILED(captureResult) || FAILED(navResult) || FAILED(completedResult)) {
+                            if (FAILED(captureResult) || FAILED(navResult) || FAILED(contentResult) || FAILED(completedResult)) {
                                 ctx.error="无法注册网页捕获与导航守卫";
                                 ctx.modalResult=ModalResult::Failed;
                                 PostMessageW(hwnd,WM_FP_QUIT_LOGIN,0,0);
@@ -1084,6 +1105,7 @@ WebLoginOutcome WebLogin::showLoginDialog(const std::string& pageUrl) {
     if (ctx.webView) {
         ctx.webView->remove_WebMessageReceived(ctx.captureToken);
         ctx.webView->remove_NavigationStarting(ctx.navigationToken);
+        ctx.webView->remove_ContentLoading(ctx.contentToken);
         ctx.webView->remove_NavigationCompleted(ctx.completedToken);
         // 取消/关闭同样要先真正停下页面媒体，不能只依赖随后关闭控制器。
         ctx.webView->ExecuteScript(utf8ToWide(browserMediaSuspendScript()).c_str(), nullptr);

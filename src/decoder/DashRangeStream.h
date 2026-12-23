@@ -114,7 +114,11 @@ public:
             if (cancel.callback && cancel.callback(cancel.opaque)) { stop_.store(true); return 0; }
             changed_.wait_for(lock, std::chrono::milliseconds(10));
         }
-        if ((done_ && !ok_) || available_ <= offset) return 0;
+        if ((done_ && !ok_) || available_ <= offset) {
+            // Discard the failed window so the next block can start a new stream.
+            end_ = 0;
+            return 0;
+        }
         const int bytes = std::min(length, available_ - offset);
         std::memcpy(dst, buffer_.get() + offset, bytes);
 #ifdef FLUX_SEEK_PROBE

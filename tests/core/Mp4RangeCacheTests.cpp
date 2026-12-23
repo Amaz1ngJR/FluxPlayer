@@ -151,6 +151,34 @@ TEST(Mp4RangeCache_OpenWarmsFirstRangeWithoutSecondConnection) {
     CHECK(avio_tell(io) == 1 && reads == 1 && connects == 0);
 }
 
+TEST(Mp4RangeCache_StreamFailureRetriesOnlyMissingBlock) {
+    constexpr int block = 32768;
+    auto blocks = std::make_shared<FluxPlayer::Mp4CacheData>();
+    FluxPlayer::Mp4RangeCache reader(blocks, {}, [](int64_t) -> AVIOContext* { return nullptr; });
+    int calls = 0;
+    reader.setRangeRead([&](int64_t start, int64_t& size, uint8_t* dst, int bytes) {
+        ++calls;
+        size = 16 * block;
+        if (start && (start != 8 * block || bytes != block)) return false;
+        std::memset(dst, start ? 42 : 1, bytes);
+        return true;
+    }, 16, true);
+    reader.setRangeStream([](int64_t start, int64_t, uint8_t* dst, int bytes, AVIOInterruptCB,
+                             const FluxPlayer::DashRangeStream::Publish&) {
+        if (start == 9 * block) {
+            std::memset(dst, 43, bytes);
+            return true;
+        }
+        dst[0] = 255;
+        return false;
+    });
+    auto* io = reader.open();
+    CHECK(io && avio_seek(io, 8 * block, SEEK_SET) == 8 * block);
+    CHECK(avio_r8(io) == 42 && calls == 2);
+    CHECK(avio_seek(io, 9 * block, SEEK_SET) == 9 * block);
+    CHECK(avio_r8(io) == 43 && calls == 2);
+}
+
 TEST(Mp4RangeCache_InitialRangeFailureDoesNotPublishPartialData) {
     Source original;
     FluxPlayer::Mp4RangeCache cache(std::make_shared<FluxPlayer::Mp4CacheData>(), {},

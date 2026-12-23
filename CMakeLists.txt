@@ -290,6 +290,10 @@ if(BUILD_TESTING)
         tests/core/SeekStateTests.cpp
         tests/core/HlsSeekIndexTests.cpp
         src/utils/HlsStreamResolver.cpp
+        tests/core/BrowserMediaCatalogTests.cpp
+        src/utils/BrowserCapture.cpp
+        src/utils/WebPlaybackDataParser.cpp
+        src/utils/BrowserPreviewDecode.cpp
         tests/core/CommandQueueTests.cpp
         tests/core/PlaybackShortcutsTests.cpp
         tests/core/VideoSchedulerTests.cpp
@@ -434,6 +438,7 @@ elseif(WIN32)
         dxgi        # DXGI 设备枚举
         shell32     # SHGetFolderPath（应用数据目录）
         advapi32    # 私有临时文件的 Windows 安全描述符
+        ws2_32      # 浏览器预览使用的 Winsock socket 和 ntohs
         uuid        # IID_IUnknown 等 COM IID（与 xmake Windows 链接项一致）
     )
 

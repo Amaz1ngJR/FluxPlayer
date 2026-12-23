@@ -401,11 +401,17 @@ private:
         int bytes = requested;
         if (stream_ && size_) {
             bytes = stream_->read(start, size_, rangeBuffer_.get(), requested, kBlock, cancel_);
-            if (!bytes) { stream_.reset(); return false; }
-            rangeEnd_ = stream_->end();
-            return true;
-        } else if (!rangeRead_(start, total, rangeBuffer_.get(), requested) || total <= 0 ||
-                   (size_ && size_ != total)) return false;
+            if (bytes) {
+                rangeEnd_ = stream_->end();
+                return true;
+            }
+            if (cancel_.callback && cancel_.callback(cancel_.opaque)) return false;
+            // Retry only the missing block via the validated pool before switching protocols.
+            requested = std::min(requested, kBlock);
+            bytes = requested;
+        }
+        if (!rangeRead_(start, total, rangeBuffer_.get(), requested) || total <= 0 ||
+            (size_ && size_ != total)) return false;
         if (!size_) {
             std::lock_guard<std::mutex> lock(data_->mutex);
             if (data_->size && data_->size != total) return false;

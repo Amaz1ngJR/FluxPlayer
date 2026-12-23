@@ -64,7 +64,7 @@ python3 tests/integration/seek_profile.py build/mp4.log
 检查 `packetWaitMs` 与 `hardwareMs`，区分压缩包等待及硬件预滚；`hotGopHits` 是另一层解码帧缓存。
 
 **DASH HTTP 分阶段计时**：用 `python3 tests/integration/seek_profile.py --http run1.log run2.log` 汇总。
-macOS/Windows 的 yt-dlp 直连 HTTPS DASH 点播（`.mp4`/`.m4s`）从首次打开起共用会话内的音视频独立连接池。
+macOS/Windows 的网页捕获和 yt-dlp 直连 HTTPS DASH 点播（`.mp4`/`.m4s`）从首次打开起共用会话内的音视频独立连接池。
 两轨并行请求文件头，首个 128 KiB Range 同时探测总长、填充压缩缓存和预热连接，不另发 HEAD。
 首次探测须完整接收 206；其后先验证 206 和 Content-Range 的偏移、长度及文件总长，再按 32 KiB
 完整块发布，末块（含 EOF 短块）等待传输成功。中断不会发布半块，已完成的前缀仍可复用。
