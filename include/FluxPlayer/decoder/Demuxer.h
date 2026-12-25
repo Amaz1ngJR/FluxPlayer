@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include "FluxPlayer/core/PlaybackTraffic.h"
 #include <string>
 #include <memory>
 #include <atomic>
@@ -32,6 +33,7 @@ class DashMerger;
  */
 class Demuxer {
 public:
+    std::shared_ptr<const PlaybackTraffic> traffic() const { return traffic_; }
     /** @brief stop 标志须覆盖 Demuxer 生命周期；只发布原子意图，不跨线程 close。 */
     explicit Demuxer(const std::atomic<bool>* externalStop = nullptr);
     ~Demuxer();
@@ -227,6 +229,7 @@ public:
     std::shared_ptr<const class Mp4CacheData> cachedInput() const;
 
 private:
+    std::shared_ptr<PlaybackTraffic> traffic_;
     // opaque 指向不可移动的 Demuxer；回调不分配、不记录日志、不获取业务锁。
     static int interruptCallback(void* opaque);
     void closePipeReader();

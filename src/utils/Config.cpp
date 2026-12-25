@@ -202,6 +202,9 @@ bool applyIniSetting(Settings& s, const std::string& key, const std::string& val
     };
     for (const auto& [name, field] : flags) if (key == name) return parseBool(value, s.*field);
 
+    for (const auto& field : Danmaku::fields)
+        if (key == field.key) return field.assign(s.danmaku, value);
+
     if (key == "windowWidth") return parseClampedInt(value, kWindowWidthMin, kWindowWidthMax, s.windowWidth);
     if (key == "windowHeight") return parseClampedInt(value, kWindowHeightMin, kWindowHeightMax, s.windowHeight);
     if (key == "tcpLogPort") return parseClampedInt(value, kTcpLogPortMin, kTcpLogPortMax, s.tcpLogPort);
@@ -413,6 +416,11 @@ bool Config::save() {
     file << "subtitleFontScale=" << settings_.subtitleFontScale << "\n";
     file << "# subtitleFontPath: 自定义字幕字体路径 (留空则按平台自动探测系统 CJK 字体)\n";
     file << "subtitleFontPath=" << settings_.subtitleFontPath << "\n\n";
+
+    file << "[Danmaku]\n";
+    for (const auto& field : Danmaku::fields)
+        file << field.key << "=" << settings_.danmaku.*(field.member) << "\n";
+    file << "\n";
 
     file << "[Speed]\n";
     file << "# 说明：默认播放速度倍率\n";

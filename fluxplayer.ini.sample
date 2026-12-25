@@ -115,6 +115,15 @@ subtitleFontScale=1.4
 # 推荐字体：macOS=PingFang.ttc, Windows=msyh.ttc, Linux=NotoSansCJK-Regular.ttc
 subtitleFontPath=
 
+[Danmaku]
+# 显示区域 20/40/60/80/100%，密度 0 正常、1 较多、2 重叠
+danmakuArea=100
+danmakuDensity=0
+# 不透明度 10~100%，字号 50~175%，速度 1~5（3 为适中）
+danmakuOpacity=80
+danmakuFontScale=100
+danmakuSpeed=3
+
 [Proxy]
 # 说明：是否启用网络代理（用于访问需要代理的流媒体，如 YouTube）
 # 取值：true / false

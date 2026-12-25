@@ -961,6 +961,7 @@ void DemuxWorker::run() {
             }
             if (!cachePublished_) {
                 std::atomic_store(&cachedInput_, demuxer_->cachedInput());
+                std::atomic_store(&traffic_, dashMerger_ ? dashMerger_->traffic() : demuxer_->traffic());
                 cachePublished_ = true;
             }
 #ifdef FLUX_RECORD_PROBE
@@ -1170,6 +1171,7 @@ void DemuxWorker::run() {
                         LOG_INFO("Live stream: attempting full reopen (retry=" +
                                  std::to_string(readRetryCount) + ")");
                         if (recordingService_) recordingService_->finishForStreamReplacement();
+                        resetCachedInput();
                         demuxer_->close();
                         bool reopened = ports_.liveReopenHeaders_.empty() && ports_.liveReopenCookies_.empty() && ports_.liveReopenCctvProtection_ == CctvProtectionMode::None && ports_.liveReopenDuration_ == 0.0
                             ? demuxer_->open(ports_.liveReopenPath_)

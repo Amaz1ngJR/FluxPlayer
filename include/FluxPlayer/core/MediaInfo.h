@@ -31,9 +31,14 @@ struct StreamInfo {
     double fps;                // 帧率
     int gopSize;               // GOP 大小（关键帧间隔，单位：帧数）
     std::string pixelFormat;   // 像素格式（如 "yuv420p", "nv12"）
+    int pixelDepth;           // 每个颜色分量的位数
+    std::string displayAspect; // 含非方形像素的显示宽高比
+    std::string colorPrimaries; // 色彩原色（如 bt709、bt2020）
+    std::string colorTransfer; // 传递特性（如 smpte2084、arib-std-b67）
     std::string colorSpace;    // 色彩空间（如 "bt709", "bt601"）
     std::string colorRange;    // 色彩范围（"tv", "pc"）
     int64_t numFrames;        // 总帧数
+    bool framesEstimated;     // 非容器声明，由时长与帧率估算
 
     // 音频流特有信息
     int sampleRate;            // 采样率（Hz）

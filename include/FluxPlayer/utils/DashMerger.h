@@ -10,6 +10,7 @@
 
 #pragma once
 
+#include "FluxPlayer/core/PlaybackTraffic.h"
 #include <string>
 #include <functional>
 #include <utility>
@@ -30,6 +31,7 @@ class DashPacketSource;
 
 class DashMerger {
 public:
+    std::shared_ptr<const PlaybackTraffic> traffic() const { return traffic_; }
     // 仅在 start 前配置，回调在候选准备期借用已验证并换算时基的视频包。
     void setVideoPreroll(std::function<bool(const AVPacket&)> submit) { submitVideo_ = std::move(submit); }
     DashMerger() = default;
@@ -99,6 +101,7 @@ public:
     }
 
 private:
+    std::shared_ptr<PlaybackTraffic> traffic_;
     struct Cache;
     std::function<bool(const AVPacket&)> submitVideo_;
     std::shared_ptr<Cache> cache_;

@@ -594,6 +594,15 @@ bool Demuxer::openInternal(const std::string& filename,
         }
     }
 #endif
+    if (isNetworkUrl(filename) || inlineHls) {
+        // HLS reads child segments through private AVIO contexts. The parent
+        // only sees the manifest, so report an explicitly estimated payload rate.
+        const auto* format = m_formatCtx->iformat;
+        const bool estimate = !m_formatCtx->pb || inlineHls ||
+            (format && (std::strcmp(format->name, "hls") == 0 || std::strcmp(format->name, "dash") == 0));
+        traffic_ = std::make_shared<PlaybackTraffic>(estimate);
+        if (rangeCache_) rangeCache_->setTraffic(traffic_);
+    }
     if (rangeCache_) rangeCache_->startWorker();
     if (cctvProtection == CctvProtectionMode::None)
         cctvProtection = H264NalTransformer::detect(filename);
@@ -841,6 +850,7 @@ void Demuxer::close() {
         " sourceMs=" + std::to_string(rangeCache_->ioNs / 1000000));
 #endif
     rangeCache_.reset();
+    traffic_.reset();
     if (httpSource_) avio_closep(&httpSource_);
     if (pipeIo_) {
         av_freep(&pipeIo_->buffer);
@@ -920,7 +930,12 @@ bool Demuxer::readPacket(AVPacket* packet, const std::atomic<uint64_t>* generati
             av_packet_move_ref(packet, primed);
             av_packet_free(&primed);
         } else {
+            auto* io = m_formatCtx->pb;
+            const bool direct = traffic_ && !traffic_->estimated && io && (!rangeCache_ || io == httpSource_);
+            const int64_t before = direct ? io->bytes_read : 0;
             result = av_read_frame(m_formatCtx, packet);
+            if (direct && m_formatCtx->pb == io) traffic_->add(io->bytes_read - before);
+            if (traffic_ && traffic_->estimated && result >= 0) traffic_->add(packet->size);
         }
         const auto grace = seekReadGraceNs_.exchange(0);
         if (result >= 0 && graceAllowed && grace != kSeekReadInterrupted &&

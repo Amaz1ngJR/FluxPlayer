@@ -380,6 +380,8 @@ TEST(Mp4RangeCache_DashIndependentReadersAndLazyMiss) {
 TEST(Mp4RangeCache_BackwardHitWithoutModuloConflict) {
     Source src;
     FluxPlayer::Mp4RangeCache cache(src.io);
+    auto traffic = std::make_shared<FluxPlayer::PlaybackTraffic>();
+    cache.setTraffic(traffic);
     auto* io = cache.open();
     CHECK(io != src.io);
     CHECK(avio_size(io) == kSize);
@@ -394,9 +396,11 @@ TEST(Mp4RangeCache_BackwardHitWithoutModuloConflict) {
     const auto before = src.bytes;
     check(32760, 64);
     CHECK(src.bytes == before);
+    CHECK(traffic->bytes.load() == static_cast<uint64_t>(before));
     check(kSize - 17, 17);
     check(0, 64);
     CHECK(src.bytes == before + 17);
+    CHECK(traffic->bytes.load() == static_cast<uint64_t>(before + 17));
     CHECK(!cache.fillNext());
     CHECK(!cache.complete());
 }

@@ -115,6 +115,7 @@ struct DashMerger::Tracks {
         stream->r_frame_rate = from->r_frame_rate;
         stream->sample_aspect_ratio = from->sample_aspect_ratio;
         stream->duration = from->duration;
+        stream->nb_frames = from->nb_frames;
         stream->start_time = from->start_time;
         stream->disposition = from->disposition;
         return av_dict_copy(&stream->metadata, from->metadata, 0) >= 0;
@@ -171,6 +172,7 @@ bool DashMerger::start(const std::string& videoUrl,
         }
     }
 
+    traffic_ = std::make_shared<PlaybackTraffic>();
     packets_ = std::make_shared<DashPacketSource>();
     running_.store(true);
     ready_.store(false);
@@ -321,7 +323,10 @@ void DashMerger::mergeLoop(const std::string& videoUrl,
                 });
             }
 #endif
-            if (prepared) ctx->pb = input.reader->open();
+            if (prepared) {
+                input.reader->setTraffic(traffic_);
+                ctx->pb = input.reader->open();
+            }
             if (ctx->pb) ctx->flags |= AVFMT_FLAG_CUSTOM_IO;
             else ret = AVERROR(EIO);
         }
@@ -631,7 +636,14 @@ void DashMerger::mergeLoop(const std::string& videoUrl,
             interrupt.deadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
             if (!packet->buf && input == videoCtx && prefix.cursor < prefix.count)
                 av_packet_move_ref(packet, &prefix.packets[prefix.cursor++]);
+            // Native/proxy reads bypass the range cache. Do not count its
+            // virtual cursor, since that includes already resident blocks.
+            auto* io = input->pb;
+            const auto& track = input == videoCtx ? videoInput : audioInput;
+            const bool direct = io && (!(input->flags & AVFMT_FLAG_CUSTOM_IO) || io == track.source);
+            const int64_t before = direct ? io->bytes_read : 0;
             const int ret = packet->buf ? 0 : av_read_frame(input, packet);
+            if (direct && input->pb == io) traffic_->add(io->bytes_read - before);
             // 中断 Range 读取时 FFmpeg 可能返回截断包，已取消的输入不再投递或报损坏。
             if (cancelled()) return;
             if (ret == AVERROR_EOF) {

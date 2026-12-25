@@ -1112,6 +1112,10 @@ AVFormatContext* Player::getFormatContext() const {
     return session_.demuxer_ ? session_.demuxer_->getFormatContext() : nullptr;
 }
 
+std::shared_ptr<const PlaybackTraffic> Player::playbackTraffic() const {
+    return session_.demuxWorker_ ? session_.demuxWorker_->traffic() : nullptr;
+}
+
 PlayerStats Player::getStats() const {
     PlayerStats stats;
     stats.currentTime = getCurrentTime();

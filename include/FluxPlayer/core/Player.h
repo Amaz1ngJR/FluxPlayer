@@ -283,6 +283,7 @@ public:
      * 获取播放器统计信息
      */
     PlayerStats getStats() const;
+    std::shared_ptr<const struct PlaybackTraffic> playbackTraffic() const;
 
     /**
      * 获取窗口引用

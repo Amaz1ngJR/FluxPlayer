@@ -1,5 +1,6 @@
 #pragma once
 
+#include "FluxPlayer/subtitle/DanmakuSettings.h"
 #include <string>
 #include <atomic>
 #include <mutex>
@@ -34,6 +35,8 @@ public:
         bool subtitleEnabled = true;          ///< 字幕总开关（解码+渲染）
         float subtitleFontScale = 1.4f;       ///< 字幕字体缩放比例（1.0 ~ 2.5）
         std::string subtitleFontPath = "";    ///< 自定义字体路径（留空按平台自动探测 CJK 字体）
+
+        Danmaku::Settings danmaku;
 
         // ==================== 网络代理设置 ====================
         std::string httpProxy = "http://127.0.0.1:7890";    ///< HTTP/HTTPS 代理

@@ -2,7 +2,7 @@
 cmake_minimum_required(VERSION 3.16)
 
 # 声明项目名称、版本，启用 C 和 C++ 两种语言
-project(FluxPlayer VERSION 0.10.9 LANGUAGES C CXX)
+project(FluxPlayer VERSION 0.10.10 LANGUAGES C CXX)
 
 # macOS 上需要 Objective-C++ 才能编译 WebLogin_mac.mm（WKWebView 桥接层）
 if(APPLE)
@@ -296,9 +296,13 @@ if(BUILD_TESTING)
         src/utils/BrowserPreviewDecode.cpp
         tests/core/CommandQueueTests.cpp
         tests/core/PlaybackShortcutsTests.cpp
+        tests/core/MediaInfoTests.cpp
+        src/core/MediaInfo.cpp
         tests/core/ResumeTests.cpp
         tests/core/TrackSelectionTests.cpp
         tests/core/SubtitleTests.cpp
+        tests/core/DanmakuTests.cpp
+        src/subtitle/Danmaku.cpp
         src/decoder/TrackSelection.cpp
         src/subtitle/SubtitleDecoder.cpp
         src/subtitle/ExternalSubtitle.cpp
@@ -393,8 +397,10 @@ target_include_directories(FluxPlayer PRIVATE
 target_link_libraries(FluxPlayer PRIVATE imgui tinyfiledialogs lua_static)
 if(APPLE)
     target_link_libraries(FluxPlayer PRIVATE curl)
-elseif(WIN32)
-    set(CURL_USE_STATIC_LIBS TRUE)
+else()
+    if(WIN32)
+        set(CURL_USE_STATIC_LIBS TRUE)
+    endif()
     find_package(CURL 7.61 REQUIRED)
     target_link_libraries(FluxPlayer PRIVATE CURL::libcurl)
 endif()

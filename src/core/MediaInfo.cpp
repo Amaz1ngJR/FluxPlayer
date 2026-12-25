@@ -6,6 +6,7 @@
 #include <sstream>
 #include <iomanip>
 #include <filesystem>
+#include <string_view>
 
 extern "C" {
 #include <libavcodec/avcodec.h>
@@ -153,7 +154,7 @@ bool MediaInfo::extractFromContext(AVFormatContext* formatCtx) {
     duration_ = formatCtx->duration / static_cast<double>(AV_TIME_BASE);
     bitrate_ = formatCtx->bit_rate;
 
-    // 获取文件大小
+    fileSize_ = 0;
     if (formatCtx->pb) {
         // FFmpeg 5.0+ (LIBAVFORMAT_VERSION_MAJOR >= 59) 移除了 maxsize 字段
         // 使用 avio_size() 函数获取文件大小
@@ -161,13 +162,19 @@ bool MediaInfo::extractFromContext(AVFormatContext* formatCtx) {
             int64_t size = avio_size(formatCtx->pb);
             fileSize_ = size > 0 ? size : 0;
         #else
-            // FFmpeg 4.x 使用 maxsize 字段
-            fileSize_ = formatCtx->pb->maxsize > 0 ? formatCtx->pb->maxsize : 0;
+            // maxsize 是读取上限。仅向本地文件查询长度，避免为网络输入追加请求。
+            const char* protocol = avio_find_protocol_name(filePath_.c_str());
+            if (protocol && std::string_view(protocol) == "file") {
+                fileSize_ = std::max<int64_t>(0, avio_size(formatCtx->pb));
+            }
         #endif
     }
 
     // 统计流数量
     previewKeys_.clear();
+    videoStreams_.clear();
+    audioStreams_.clear();
+    metadata_.clear();
     videoStreamCount_ = 0;
     audioStreamCount_ = 0;
     subtitleStreamCount_ = 0;
@@ -434,8 +441,8 @@ StreamInfo MediaInfo::parseStreamInfo(AVStream* stream) const {
     // 基本信息
     info.index = stream->index;
 
-    const AVCodec* codec = avcodec_find_decoder(codecParams->codec_id);
-    if (codec) {
+    // Describe the bitstream, not the selected decoder (e.g. mp3float).
+    if (const auto* codec = avcodec_descriptor_get(codecParams->codec_id)) {
         info.codecName = codec->name ? codec->name : "";
         info.codecLongName = codec->long_name ? codec->long_name : "";
     }
@@ -454,11 +461,11 @@ StreamInfo MediaInfo::parseStreamInfo(AVStream* stream) const {
 
     // Level 信息
     if (codecParams->level != FF_LEVEL_UNKNOWN) {
-        // Level 通常是整数，需要转换为小数形式（如 41 → "4.1"）
+        // H.264 的 41 与 HEVC 的 123 均表示 Level 4.1。
         if (codecParams->codec_id == AV_CODEC_ID_H264 ||
             codecParams->codec_id == AV_CODEC_ID_HEVC) {
-            int levelInt = codecParams->level;
-            info.level = std::to_string(levelInt / 10) + "." + std::to_string(levelInt % 10);
+            const int level = codecParams->level / (codecParams->codec_id == AV_CODEC_ID_HEVC ? 3 : 1);
+            info.level = std::to_string(level / 10) + "." + std::to_string(level % 10);
         } else {
             info.level = std::to_string(codecParams->level);
         }
@@ -535,12 +542,26 @@ StreamInfo MediaInfo::parseStreamInfo(AVStream* stream) const {
             }
         }
 
-        // 如果仍然无法获取，可以使用常见的默认值估计
-        // 大多数视频：GOP 在 1-10 秒之间（25-300 帧）
-
-        // 像素格式
-        const char* pixFmtName = av_get_pix_fmt_name(static_cast<AVPixelFormat>(codecParams->format));
-        info.pixelFormat = pixFmtName ? pixFmtName : "";
+        AVRational sar = stream->sample_aspect_ratio;
+        if (sar.num <= 0 || sar.den <= 0) sar = codecParams->sample_aspect_ratio;
+        if (sar.num <= 0 || sar.den <= 0) sar = {1, 1};
+        if (info.width > 0 && info.height > 0) {
+            const auto dar = av_mul_q(AVRational{info.width, info.height}, sar);
+            info.displayAspect = std::to_string(dar.num) + ":" + std::to_string(dar.den);
+        }
+        const auto pixelFormat = static_cast<AVPixelFormat>(codecParams->format);
+        if (const auto* desc = av_pix_fmt_desc_get(pixelFormat)) {
+            info.pixelFormat = desc->name;
+            if (desc->nb_components) info.pixelDepth = desc->comp[0].depth;
+        }
+        if (codecParams->color_primaries != AVCOL_PRI_UNSPECIFIED) {
+            if (const char* primaries = av_color_primaries_name(codecParams->color_primaries))
+                info.colorPrimaries = primaries;
+        }
+        if (codecParams->color_trc != AVCOL_TRC_UNSPECIFIED) {
+            if (const char* trc = av_color_transfer_name(codecParams->color_trc))
+                info.colorTransfer = trc;
+        }
 
         // 色彩空间
         if (codecParams->color_space != AVCOL_SPC_UNSPECIFIED) {
@@ -561,7 +582,7 @@ StreamInfo MediaInfo::parseStreamInfo(AVStream* stream) const {
         if (stream->nb_frames > 0) {
             info.numFrames = stream->nb_frames;
         } else if (info.duration > 0 && info.fps > 0) {
-            // 估算帧数
+            info.framesEstimated = true;
             info.numFrames = static_cast<int64_t>(info.duration * info.fps);
         }
     }

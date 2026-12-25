@@ -5,7 +5,7 @@
 add_rules("mode.debug", "mode.release")
 
 -- ===== 版本号（需与 CMakeLists.txt 的 project VERSION 保持同步） =====
-local version = "0.10.9"
+local version = "0.10.10"
 
 -- 项目基本信息
 set_project("FluxPlayer")
@@ -209,7 +209,7 @@ local function player_target(name, entry, probe_define)
 target(name)
     if is_plat("windows", "mingw") then
         add_packages("libcurl")
-    elseif is_plat("macosx") then
+    elseif is_plat("macosx", "linux") then
         add_syslinks("curl")
     end
     set_kind("binary")  -- 编译为可执行文件
@@ -282,6 +282,7 @@ target(name)
     add_rules("c++.unity_build", {batchsize = 8})
     add_files("src/core/DecodeWorker.cpp", {unity_ignored = true})
     add_files("src/ui/Controller.cpp", {unity_ignored = true})
+    add_files("src/subtitle/DanmakuLoader.cpp", {unity_ignored = true})
     add_files("src/ui/PlaybackHost.cpp", {unity_ignored = true})
     add_files("src/renderer/GLRenderer.cpp", {unity_ignored = true})
     -- 硬件帧互操作同时包含 glad 与平台原生图形头（D3D11/CGL/IOSurface），
@@ -554,8 +555,9 @@ target("FluxPlayerCoreTests")
     set_rundir("build/bin")
     add_deps("FluxPlayerCore")
     add_deps("FluxPlayer", {inherit = false})
+    add_files("src/core/MediaInfo.cpp")
     add_files("tests/core/*.cpp", "src/utils/H264NalTransformer.cpp", "src/utils/HlsStreamResolver.cpp")
-    add_files("src/decoder/TrackSelection.cpp", "src/subtitle/SubtitleDecoder.cpp", "src/subtitle/ExternalSubtitle.cpp")
+    add_files("src/decoder/TrackSelection.cpp", "src/subtitle/SubtitleDecoder.cpp", "src/subtitle/ExternalSubtitle.cpp", "src/subtitle/Danmaku.cpp")
     add_files("src/utils/BrowserCapture.cpp", "src/utils/WebPlaybackDataParser.cpp", "src/utils/BrowserPreviewDecode.cpp")
     add_includedirs("third_party")
     add_links("avformat")

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Mp4Prefetch.h"
+#include "FluxPlayer/core/PlaybackTraffic.h"
 #include "DashRangeStream.h"
 #include <algorithm>
 #include <array>
@@ -141,6 +142,10 @@ public:
             avio_context_free(&io_);
         }
     }
+
+    // Bind before opening the reader. Existing blocks, including seek replays,
+    // are copied without going through store() and do not count as new traffic.
+    void setTraffic(std::shared_ptr<PlaybackTraffic> traffic) { traffic_ = std::move(traffic); }
 
     AVIOContext* open() {
         if (io_) return io_;
@@ -322,6 +327,7 @@ private:
     }
 
     static constexpr int kBlock = Mp4CacheData::kBlock;
+    std::shared_ptr<PlaybackTraffic> traffic_;
     std::shared_ptr<Mp4CacheData> writable_;
     std::shared_ptr<const Mp4CacheData> data_;
     AVIOContext* source_;
@@ -498,6 +504,7 @@ private:
     }
 
     void store(int64_t start, int length, bool main, std::unique_ptr<uint8_t[]>& block) {
+        if (traffic_) traffic_->add(length);
         auto& data = *writable_;
         std::lock_guard<std::mutex> lock(data.mutex);
         // 在途旧输入和候选可能同时补齐同一块，不能重复计入 resident。
