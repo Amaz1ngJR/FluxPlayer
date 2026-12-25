@@ -60,7 +60,7 @@ private:
     /// 按 surface 名单独禁用的输入（见 setSurfaceInputEnabled）
     std::unordered_map<std::string, bool> disabledSurfaces_;
     std::string currentSurface_;
-    bool textCopyEnabled_ = false;
+    bool currentSurfaceInputEnabled_ = false;
     bool openCopyPopup_ = false;
     std::string copySurface_;
     std::vector<char> copyBuffer_;

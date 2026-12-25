@@ -100,6 +100,7 @@ public:
 
     /// Lua 运行时最近错误（无 Lua/无错误时为空）。
     std::string luaError() const;
+    bool playbackMenuOpen() const;
     bool dismissPlaybackMenu();
 
     SkinManager(const SkinManager&) = delete;

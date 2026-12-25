@@ -323,6 +323,24 @@ FluxUI::WidgetPtr parseWidget(lua_State* state, int index, int depth, std::strin
         widget = std::move(text);
     } else if (type == "button") {
         auto button = std::make_unique<FluxUI::Button>();
+        const auto icon = stringField(state, index, "icon");
+        if (!icon.empty()) {
+            using Icon = FluxUI::PlaybackIcon;
+            static const std::unordered_map<std::string, Icon> icons = {
+                {"danmaku", Icon::Danmaku}, {"brightness", Icon::Brightness}, {"settings", Icon::Settings},
+                {"play", Icon::Play}, {"pause", Icon::Pause}, {"stop", Icon::Stop}, {"tracks", Icon::Tracks},
+                {"video", Icon::Video}, {"audio", Icon::Audio}, {"info", Icon::Info}, {"stats", Icon::Stats},
+                {"download", Icon::Download}, {"cancel", Icon::Cancel}, {"volume", Icon::Volume},
+                {"muted", Icon::Muted}, {"fullscreen", Icon::Fullscreen}, {"restore", Icon::Restore},
+                {"more", Icon::More}
+            };
+            const auto it = icons.find(icon);
+            if (it != icons.end()) button->icon = it->second;
+            button->iconValue = numberField(state, index, "value", 0.f);
+        }
+        button->flat = boolField(state, index, "flat", false);
+        button->tooltip = stringField(state, index, "tooltip");
+        button->checked = boolField(state, index, "checked", false);
         button->text = stringField(state, index, "text");
         button->action = stringField(state, index, "action");
         button->payload = payloadField(state, index);

@@ -319,6 +319,43 @@ void Button::emit(IFluxUIBackend& backend, const SkinSnapshot& skin) const {
     const auto inputState = backend.input();
     const bool hovered = bounds_.contains(inputState.mouse);
 
+    if (icon != PlaybackIcon::None || flat) {
+        const bool pressed = hovered && inputState.mouseDown;
+        const auto accent = resolveColor(skin, theme == "default" ? "accentPrimary" : theme);
+        const auto normal = resolveColor(skin, hovered ? "textPrimary" : "textSecondary", style.opacity);
+        if (hovered) {
+            DrawCommand bg;
+            bg.bounds = bounds_;
+            bg.radius = 7.f;
+            bg.color = withOpacity(checked ? accent : normal, pressed ? .20f : .11f);
+            backend.submit(bg);
+        }
+
+        DrawCommand tool;
+        tool.type = icon == PlaybackIcon::None ? DrawType::Text : DrawType::PlaybackTool;
+        tool.icon = icon;
+        tool.value = iconValue;
+        tool.checked = checked;
+        tool.color = checked && icon != PlaybackIcon::Danmaku ? accent : normal;
+        tool.color2 = accent;
+        tool.bounds = bounds_;
+        if (hovered) tool.tooltip = tooltip.empty() && !flat ? text : tooltip;
+        const float scale = pressed ? .90f : 1.f;
+        if (icon == PlaybackIcon::None) {
+            tool.text = text;
+            tool.fontSize = (fontSize > 0 ? fontSize : skin.typography.buttonPx) * scale;
+            tool.ellipsis = ellipsis;
+            tool.textAlign = textAlign;
+        } else {
+            // Keep a generous target even when the artwork is small.
+            const float side = std::min({bounds_.width, bounds_.height, 30.f}) * scale;
+            tool.bounds = {bounds_.x + (bounds_.width - side) * .5f,
+                           bounds_.y + (bounds_.height - side) * .5f, side, side};
+        }
+        backend.submit(tool);
+        return;
+    }
+
     // Only draw background and border if text is not empty (not a transparent button)
     if (!text.empty()) {
         DrawCommand fill;

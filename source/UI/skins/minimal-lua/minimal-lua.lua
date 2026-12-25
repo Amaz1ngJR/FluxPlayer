@@ -535,24 +535,71 @@ local function render_player()
             x = previewX-1, y = dockY+9, width = 2, height = 20, absolute = true },
         ui.slider { id = "playerSeek", value = progress, min = 0, max = 1, invisible = true,
             x = 16, y = dockY + 10, width = seekW, height = 18, absolute = true },
-        ui.text { content = player.seeking == "true" and ui.tr("Seeking...")
-                or preview >= 0 and sr_duration(preview*(tonumber(player.duration) or 0)) or "", color = "textPrimary",
-            x = 230, y = dockY + 43, width = math.max(0, width - 490), height = 24, absolute = true },
-        ui.button { text = ui.tr(player.state == "playing" and "PAUSE" or "PLAY"), action = "togglePlayback",
-            theme = "primary", x = 20, y = dockY + 38, width = 100, height = 34, absolute = true },
-        ui.button { text = ui.tr("STOP"), action = "stop", theme = "secondary",
-            x = 130, y = dockY + 38, width = 90, height = 34, absolute = true },
-        ui.button { text = ui.tr("SETTINGS"), action = "openSettings", theme = "secondary",
-            x = width - 130, y = dockY + 38, width = 110, height = 34, absolute = true },
         preview >= 0 and ratio > 0 and ui.image { path = "texture:seekPreview", absolute = true,
             x = math.max(16, math.min(width-16-pw, previewX-pw/2)),
             y = dockY-ph-8, width = pw, height = ph } or nil
     }
-    if width >= 480 then
-        nodes[#nodes+1] = ui.button { text = ui.tr("Tracks [T]"), action = "toggleTracks", theme = "secondary",
-            x = width - 250, y = dockY + 38, width = 110, height = 34, absolute = true }
-    end
     for _, node in ipairs(foreground) do nodes[#nodes+1] = node end
+    local inset = width>=480 and 16 or 8
+    local downloading = player.downloading=="true"
+    local step = math.min(44,math.floor((width-2*inset)/(downloading and 10 or 9)))
+    local y = dockY+37
+    local function icon(x,name,label,action,checked,payload)
+        nodes[#nodes+1] = ui.button {icon=name,text=label,action=action,checked=checked,payload=payload,
+            theme=name=="danmaku" and "#00AEEC" or "accentPrimary",value=tonumber(player.volume),
+            x=x+1,y=y,width=step-2,height=36,absolute=true}
+    end
+    local playing, muted = player.state=="playing", player.muted=="true"
+    local full = player.fullscreen=="true"
+    local brightnessOpen = state.get("playbackMenu")=="brightness"
+    local left, right = inset,width-inset-step
+    if downloading then
+        local paused = player.downloadPaused=="true"
+        local label = player.downloadMode=="LIVE" and ui.tr("LIVE SAVE")
+            or string.format("%d%%",math.floor((tonumber(player.downloadProgress) or 0)*100))
+        icon(left,paused and "play" or "pause",ui.tr(paused and "Resume download" or "Pause download").."  "..label,"toggleDownloadPause",true)
+        icon(left+step,"cancel",ui.tr("Cancel download"),"cancelDownload")
+        left=left+2*step
+    elseif player.network=="true" then
+        icon(left,"download",ui.tr("Download"),"download")
+        left=left+step
+    end
+    icon(left,playing and "pause" or "play",ui.tr(playing and "PAUSE" or "PLAY").."  [Space]","togglePlayback")
+    icon(left+step,"stop",ui.tr("STOP"),"stop")
+    icon(left+2*step,"tracks",ui.tr("Tracks [T]"),"toggleTracks")
+    icon(right,full and "restore" or "fullscreen",ui.tr(full and "Exit fullscreen" or "Fullscreen").."  [F]","toggleFullscreen")
+    icon(right-step,muted and "muted" or "volume",ui.tr(muted and "Unmute" or "Mute").."  [M]","toggleMute")
+    icon(right-2*step,"settings",ui.tr("SETTINGS"),"openSettings")
+    icon(right-3*step,"brightness",ui.tr("Brightness"),"setUiState",brightnessOpen,
+        {key="playbackMenu",value=brightnessOpen and "" or "brightness"})
+    if (player.danmaku or "")~="" then
+        icon(right-4*step,"danmaku",player.danmaku.."  [D]","toggleDanmaku",player.danmakuEnabled=="true")
+        right=right-step
+    end
+    local statusW=right-3*step-(left+3*step)
+    if statusW>110 then
+        nodes[#nodes+1]=ui.text {content=player.seeking=="true" and ui.tr("Seeking...")
+                or preview>=0 and sr_duration(preview*(tonumber(player.duration) or 0)) or "",
+            color="textPrimary",textAlign="center",x=left+3*step,y=y,width=statusW,height=36,absolute=true}
+    end
+    if brightnessOpen then
+        local length = math.max(26,math.min(108,dockY-56))
+        local x, y = width-inset-3.5*step, dockY-length-52
+        local input=ui.getInput()
+        if input.clicked and (math.abs(input.x-x)>28 or input.y<y or input.y>y+length+44) then
+            state.set("playbackMenu","")
+        end
+        local value = math.max(0.25, math.min(2, tonumber(player.brightness) or 1))
+        local fill = length * (value - 0.25) / 1.75
+        nodes[#nodes+1] = ui.rect { x=x-28, y=y, width=56, height=length+44, color="bgPanel", rounding=6, absolute=true }
+        nodes[#nodes+1] = ui.rect { x=x-2, y=y+14, width=4, height=length, color="linePrimary", absolute=true }
+        nodes[#nodes+1] = ui.rect { x=x-2, y=y+length+14-fill, width=4, height=fill, color="accentPrimary", absolute=true }
+        nodes[#nodes+1] = ui.rect { x=x-6, y=y+length+8-fill, width=12, height=12, rounding=6, color="textPrimary", absolute=true }
+        nodes[#nodes+1] = ui.slider { id="playerBrightness", value=value, min=0.25, max=2, vertical=true, invisible=true,
+            x=x-20, y=y+14, width=40, height=length, absolute=true }
+        nodes[#nodes+1] = ui.text { content=string.format("%d%%", math.floor(value*100+0.5)), textAlign="center",
+            x=x-28, y=y+length+22, width=56, height=16, color="textPrimary", size=12, absolute=true }
+    end
     return ui.container { layout = "absolute", width = width, height = height, table.unpack(nodes) }
 end
 
@@ -638,7 +685,7 @@ local function render_settings()
     local panelH = math.min(640, height * 0.88)
     local px, py = (width - panelW) / 2, (height - panelH) / 2
 
-    local groupNames = { "general", "playback", "picture", "subtitle", "proxy", "capture", "panels", "logging", "appearance" }
+    local groupNames = { "general", "playback", "picture", "subtitle", "danmaku", "proxy", "capture", "panels", "logging", "appearance" }
     local current = state.get("settingsGroup") or "playback"
     local known = false
     for _, name in ipairs(groupNames) do if name == current then known = true end end
@@ -769,7 +816,32 @@ local function render_settings()
                         width = panelW - 48, height = 18, absolute = true }
                 end
                 local ctrlY = y + 22
-                if row.type == "action" then
+                if row.key == "danmakuDensity" then
+                    local opts = optionsFromRow(row)
+                    local w = math.min(panelW - 48, 420) / #opts
+                    for j, opt in ipairs(opts) do
+                        children[#children + 1] = ui.button { text = opt.label, action = "configChanged",
+                            payload = { key = row.key, value = opt.value },
+                            theme = row.value == opt.value and "primary" or "secondary",
+                            x = px + 24 + (j-1)*w, y = ctrlY, width = w-4, height = 30, absolute = true }
+                    end
+                elseif current == "danmaku" then
+                    local value, lo, hi = n(row.value), n(row.min), n(row.max)
+                    local x, w = px + 24, math.min(panelW - 136, 340)
+                    local filled = (w-12)*(value-lo)/(hi-lo)
+                    children[#children + 1] = ui.rect { color = "bgPanelRaised", x = x+6, y = ctrlY+12,
+                        width = w-12, height = 6, rounding = 3, absolute = true }
+                    children[#children + 1] = ui.rect { color = "accentPrimary", x = x+6, y = ctrlY+12,
+                        width = filled, height = 6, rounding = 3, absolute = true }
+                    children[#children + 1] = ui.rect { color = "textPrimary", x = x+filled, y = ctrlY+9,
+                        width = 12, height = 12, rounding = 6, absolute = true }
+                    children[#children + 1] = ui.slider { id = row.key, action = "configChanged", invisible = true,
+                        value = value, min = lo, max = hi, x = x, y = ctrlY, width = w, height = 30, absolute = true }
+                    local names = {"Very slow","Slow","Medium","Fast","Very fast"}
+                    local display = row.key == "danmakuSpeed" and ui.tr(names[value]) or row.value.."%"
+                    children[#children + 1] = ui.text { content = display, color = "textPrimary", size = 12,
+                        x = x+w+10, y = ctrlY+7, width = 78, height = 20, absolute = true }
+                elseif row.type == "action" then
                     children[#children + 1] = ui.button { text = row.label or row.key, action = "configChanged",
                         payload = { key = row.key, value = "1" }, theme = "secondary",
                         x = px + 24, y = ctrlY, width = math.min(controlW, 240), height = 30, absolute = true }

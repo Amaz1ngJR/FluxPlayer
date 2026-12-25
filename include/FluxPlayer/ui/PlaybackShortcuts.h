@@ -20,6 +20,7 @@ enum class KeyIntent {
     ToggleMute,
     ToggleHelp,
     ToggleTracks,
+    ToggleDanmaku,
     ToggleMediaInfo, ///< I
     ToggleStats,     ///< S
     ToggleUiVisible, ///< H
@@ -29,7 +30,7 @@ enum class KeyIntent {
 namespace KeyMap {
 /// 与 GLFW 的按键码解耦：宿主负责把平台按键码换成这里的枚举。
 enum class Key {
-    Escape, F, Space, Left, Right, Up, Down, M, Slash, T, I, S, H, P, Unknown
+    Escape, F, Space, Left, Right, Up, Down, M, Slash, T, D, I, S, H, P, Unknown
 };
 
 KeyIntent intentFor(Key key, bool shift = false, bool repeat = false, bool textInput = false);

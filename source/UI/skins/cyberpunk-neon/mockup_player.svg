@@ -28,178 +28,224 @@
   <rect width="1440" height="836" fill="url(#frame)"/>
   <text x="720" y="410" text-anchor="middle" font-family="Consolas, monospace" font-size="15" fill="#6F89A8" letter-spacing="3">PLAYING MEDIA</text>
 
-  <!-- Media Info: web height=405; the local variant is 293px tall. -->
-  <g font-family="Consolas, monospace" font-size="12">
-    <rect x="10" y="10" width="450" height="405" rx="6" fill="#070D22" fill-opacity=".96"/>
-    <rect x="10" y="10" width="450" height="27" rx="6" fill="#0A1230"/>
-    <rect x="10" y="10" width="450" height="405" rx="6" fill="none" stroke="#00E8FF" stroke-width="2"/>
-    <text x="22" y="29" fill="#FFFFFF">Media Info</text>
-    <text x="438" y="29" fill="#FFFFFF">x</text>
-    <text x="24" y="59" fill="#FFFFFF">FILE: stream_title.mp4</text>
-    <path d="M22 69H448" stroke="#5A8CBE" stroke-opacity=".22"/>
-    <text x="24" y="91" fill="#FFFFFF">WEB VIDEO:</text>
-    <text x="42" y="111" fill="#FFFFFF">Platform   : bilibili</text>
-    <text x="42" y="130" fill="#FFFFFF">Uploader   : Flux Channel</text>
-    <text x="42" y="149" fill="#FFFFFF">Views      : 1,234,567</text>
-    <text x="42" y="168" fill="#FFFFFF">Upload Date: 2024-01-15</text>
-    <path d="M22 182H448" stroke="#5A8CBE" stroke-opacity=".22"/>
-    <text x="24" y="204" fill="#FFFFFF">VIDEO:</text>
-    <text x="42" y="223" fill="#FFFFFF">Resolution : 1920x1080</text>
-    <text x="42" y="242" fill="#FFFFFF">Codec      : H.264 (High)</text>
-    <text x="42" y="261" fill="#FFFFFF">FPS        : 30.00</text>
-    <text x="42" y="280" fill="#FFFFFF">GOP        : 60 frames (2.00 sec)</text>
-    <path d="M22 294H448" stroke="#5A8CBE" stroke-opacity=".22"/>
-    <text x="24" y="316" fill="#FFFFFF">AUDIO:</text>
-    <text x="42" y="335" fill="#FFFFFF">Codec      : AAC (LC)</text>
-    <text x="42" y="354" fill="#FFFFFF">Sample Rate: 48000 Hz</text>
-    <text x="42" y="373" fill="#FFFFFF">Channels   : 2 (Stereo)</text>
-    <text x="24" y="393" fill="#FFFFFF">Duration   : 01:32:18</text>
+  <!-- Media information: rows without source metadata collapse automatically. -->
+  <g id="media-information" transform="translate(10 6)" font-family="Arial, sans-serif" font-size="13" fill="#EAF8FF">
+    <rect width="400" height="469" rx="6" fill="#070D22" fill-opacity=".96"/>
+    <rect width="400" height="43" rx="6" fill="#0A1230"/>
+    <rect width="400" height="469" rx="6" stroke="#00E8FF" fill="none" stroke-width="2"/>
+    <rect x="1" y="42" width="398" height="1.5" fill="url(#rail)" fill-opacity=".8"/>
+    <text x="18" y="28" font-size="17" font-weight="bold">Media information</text>
+    <text x="354" y="27" text-anchor="end" fill="#00E8FF">bilibili · DASH</text>
+    <path d="M369 17L379 27M369 27L379 17" stroke="#B8CAE3" stroke-width="1.6"/>
+    <text x="18" y="70" font-size="15">stream_title</text>
+    <path d="M18 157H382M18 345H382" stroke="#A855FF" stroke-opacity=".4"/>
+    <g transform="translate(0 -25)" stroke="#00E8FF" fill="none" stroke-width="1.7" stroke-linecap="round">
+      <rect x="19" y="194" width="18" height="13" rx="2"/>
+      <path d="M24 210H32M20 386V392M24 383V395M28 380V398M32 384V394M36 387V391"/>
+    </g>
+    <g fill="#00E8FF" font-size="15">
+      <text x="47" y="181">Video</text><text x="47" y="369">Audio</text>
+    </g>
+    <g text-anchor="end" font-size="14">
+      <text x="382" y="181">H.264 · High  L4.0</text>
+      <text x="382" y="369">1 / 1 · AAC · LC</text>
+    </g>
+    <g fill="#B8CAE3" font-size="12">
+      <text x="18" y="94">Uploader</text><text x="214" y="94">Published</text>
+      <text x="18" y="119">Views</text><text x="214" y="119">Quality</text>
+      <text x="18" y="144">Duration</text>
+      <text x="18" y="207">Resolution</text><text x="214" y="207">Aspect</text>
+      <text x="18" y="232">Frame rate</text><text x="214" y="232">Bitrate</text>
+      <text x="18" y="257">GOP</text><text x="214" y="257">Frames</text>
+      <text x="18" y="282">Pixel format</text><text x="214" y="282">Bit depth</text>
+      <text x="18" y="307">Matrix</text><text x="214" y="307">Range</text>
+      <text x="18" y="332">Primaries</text><text x="214" y="332">Transfer</text>
+      <text x="18" y="395">Sample rate</text><text x="214" y="395">Bitrate</text>
+      <text x="18" y="420">Channels</text><text x="214" y="420">Samples</text>
+      <text x="18" y="445">Language</text>
+    </g>
+    <g text-anchor="end">
+      <text x="198" y="94">Flux Channel</text><text x="382" y="94">2024-01-15</text>
+      <text x="198" y="119">1234567</text><text x="382" y="119">1080P</text>
+      <text x="382" y="144">01:32:18</text>
+      <text x="198" y="207">1920 × 1080</text><text x="382" y="207">16:9</text>
+      <text x="198" y="232">30.00 fps</text><text x="382" y="232">4.43 Mbps</text>
+      <text x="198" y="257">60 (2.00 s)</text><text x="382" y="257">~166140</text>
+      <text x="198" y="282">yuv420p</text><text x="382" y="282">8 bit</text>
+      <text x="198" y="307">BT.709</text><text x="382" y="307">Limited</text>
+      <text x="198" y="332">BT.709</text><text x="382" y="332">BT.709</text>
+      <text x="198" y="395">48 kHz</text><text x="382" y="395">192 kbps</text>
+      <text x="198" y="420">2 · Stereo</text><text x="382" y="420">fltp</text>
+      <text x="382" y="445">Chinese</text>
+    </g>
   </g>
 
-  <!-- Statistics: 400x348 with room below the final state line. -->
-  <g font-family="Consolas, monospace" font-size="12">
-    <rect x="1030" y="10" width="400" height="348" rx="6" fill="#070D22" fill-opacity=".96"/>
-    <rect x="1030" y="10" width="400" height="27" rx="6" fill="#0A1230"/>
-    <rect x="1030" y="10" width="400" height="348" rx="6" fill="none" stroke="#A855FF" stroke-width="2"/>
-    <text x="1042" y="29" fill="#FFFFFF">Statistics</text>
-    <text x="1418" y="29" fill="#FFFFFF">x</text>
-    <text x="1044" y="59" fill="#FFFFFF">PERFORMANCE:</text>
-    <text x="1060" y="80" fill="#FFFFFF">FPS        : 30</text>
-    <text x="1060" y="99" fill="#FFFFFF">Bitrate    : 4.62 Mbps</text>
-    <text x="1060" y="118" fill="#FFFFFF">Dropped    : 0</text>
-    <path d="M1042 130H1418" stroke="#A855FF" stroke-opacity=".3"/>
-    <text x="1044" y="152" fill="#FFFFFF">BUFFER:</text>
-    <text x="1060" y="171" fill="#FFFFFF">Video : 16 frames</text>
-    <text x="1060" y="190" fill="#FFFFFF">Audio : 24 frames</text>
-    <path d="M1042 202H1418" stroke="#A855FF" stroke-opacity=".3"/>
-    <text x="1044" y="224" fill="#FFFFFF">VIDEO PIPELINE:</text>
-    <text x="1060" y="243" fill="#FFFFFF">Decoder   : HARDWARE</text>
-    <text x="1060" y="262" fill="#FFFFFF">Backend   : VideoToolbox</text>
-    <text x="1060" y="281" fill="#FFFFFF">Device    : Apple M3</text>
-    <text x="1060" y="300" fill="#FFFFFF">Zero-copy : ACTIVE</text>
-    <text x="1060" y="319" fill="#FFFFFF">Path      : IOSurface -> CGL texture -> OpenGL</text>
-    <text x="1044" y="339" fill="#FFFFFF">STATE : PLAYING</text>
+  <!-- Statistics example: 30 one-second system samples plus player metrics. -->
+  <g id="playback-statistics" transform="translate(1070 6)" font-family="Arial, sans-serif" font-size="13" fill="#EAF8FF">
+    <rect width="360" height="586" rx="6" fill="#070D22" fill-opacity=".96"/>
+    <rect width="360" height="43" rx="6" fill="#0A1230"/>
+    <rect width="360" height="586" rx="6" fill="none" stroke="#A855FF" stroke-width="2"/>
+    <rect x="1" y="42" width="358" height="1.5" fill="url(#rail)" fill-opacity=".8"/>
+    <text x="18" y="28" font-size="17" font-weight="bold">Playback statistics</text>
+    <text x="314" y="27" text-anchor="end" fill="#00E8FF">Playing</text>
+    <path d="M329 17L339 27M329 27L339 17" stroke="#B8CAE3" stroke-width="1.6"/>
+    <path d="M18 81H342M18 113H342M18 145H342" stroke="#5A8CBE" stroke-opacity=".22"/>
+    <path d="M18 212H342M18 302H342M18 378H342M18 460H342" stroke="#A855FF" stroke-opacity=".35"/>
+    <g fill="#B8CAE3">
+      <text x="18" y="66">System network</text>
+      <text x="342" y="66" text-anchor="end">Last 30 seconds</text>
+      <text x="47" y="171">Upload</text>
+      <text x="47" y="198">Receive</text>
+      <text x="18" y="236">FluxPlayer</text>
+      <text x="342" y="236" text-anchor="end">100% = 1 core</text>
+      <text x="47" y="261">Memory (RSS)</text>
+      <text x="47" y="288">CPU</text>
+      <g text-anchor="end">
+        <text x="342" y="171">KB/s</text><text x="342" y="198">MB/s</text>
+        <text x="342" y="261">MB</text><text x="342" y="288">%</text>
+      </g>
+    </g>
+    <g fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-width="2">
+      <path d="M19 144L30 144L41 143L52 142L63 144L74 144L86 144L97 142L108 141L119 142L130 144L141 143L152 143L163 142L174 144L185 144L197 143L208 141L219 142L230 144L241 143L252 142L263 143L274 142L285 144L297 144L308 142L319 144L330 143L341 143" stroke="#FFAA28"/>
+      <path d="M19 138L30 136L41 132L52 102L63 94L74 95L86 92L97 108L108 132L119 140L130 139L141 136L152 131L163 113L174 108L185 112L197 130L208 134L219 139L230 128L241 98L252 83L263 86L274 94L285 111L297 126L308 101L319 92L330 98L341 107" stroke="#3295FF"/>
+      <path d="M27 174V159M20 166L27 159L34 166" stroke="#FFAA28"/>
+      <path d="M27 185V200M20 193L27 200L34 193" stroke="#3295FF"/>
+      <rect x="20" y="249" width="14" height="14" rx="3" stroke="#EAF8FF"/>
+      <rect x="24" y="253" width="6" height="6" rx="1" stroke="#EAF8FF"/>
+      <path d="M23 246V249M27 246V249M31 246V249M23 263V266M27 263V266M31 263V266M17 252H20M17 256H20M17 260H20M34 252H37M34 256H37M34 260H37M17 283H22L25 275L30 291L33 283H37" stroke="#EAF8FF" stroke-width="1.6"/>
+    </g>
+    <circle cx="341" cy="143" r="2.6" fill="#FFAA28"/>
+    <circle cx="341" cy="107" r="2.6" fill="#3295FF"/>
+    <g font-size="17" text-anchor="end">
+      <text x="269" y="172" fill="#FFAA28">9.66</text>
+      <text x="269" y="199" fill="#3295FF">1.22</text>
+      <text x="269" y="262">157.4</text>
+      <text x="269" y="289">12.3</text>
+    </g>
+    <g id="system-media-engines">
+      <g fill="#B8CAE3">
+        <text x="18" y="326">System media engines</text>
+        <text x="342" y="326" font-size="12" text-anchor="end">Active time</text>
+        <text x="18" y="350">Decode</text><text x="190" y="350">Encode</text>
+      </g>
+      <g font-size="15" text-anchor="end">
+        <text x="170" y="350" fill="#00E8FF">18.2%</text>
+        <text x="342" y="350" fill="#BF86FF">34.5%</text>
+      </g>
+      <rect x="18" y="360" width="152" height="5" rx="2.5" fill="#1B2C46"/>
+      <rect x="190" y="360" width="152" height="5" rx="2.5" fill="#1B2C46"/>
+      <rect x="18" y="360" width="27.7" height="5" rx="2.5" fill="#00E8FF"/>
+      <rect x="190" y="360" width="52.4" height="5" rx="2.5" fill="#BF86FF"/>
+    </g>
+    <g fill="#B8CAE3" font-size="12">
+      <text x="18" y="401">Media I/O</text><text x="188" y="401">Buffered</text>
+      <text x="18" y="423">FPS</text><text x="188" y="423">Dropped</text>
+      <text x="18" y="445">Bitrate</text><text x="188" y="445">Queue V/A</text>
+      <text x="18" y="484">Decoder</text><text x="18" y="511">Device</text>
+      <text x="18" y="538">Zero-copy</text><text x="18" y="565">Path</text>
+    </g>
+    <g font-size="12" text-anchor="end">
+      <text x="176" y="401">1.09 MB/s</text><text x="332" y="401">16.0 s</text>
+      <text x="176" y="423">30.0</text><text x="332" y="423">0</text>
+      <text x="176" y="445">4.62 Mbps</text><text x="332" y="445">16 / 24</text>
+      <text x="342" y="484">Hardware · VideoToolbox</text><text x="342" y="511">Apple M3</text>
+      <text x="342" y="538">Active</text><text x="342" y="565">IOSurface → CGL texture → OpenGL</text>
+    </g>
   </g>
 
   <!-- Subtitle surface above the visible dock. -->
   <rect x="290.2" y="753.75" width="859.6" height="36.25" rx="3" fill="#030511" fill-opacity=".55"/>
   <text x="720" y="779.75" text-anchor="middle" font-family="Arial, sans-serif" font-size="21" fill="#EAF8FF">The last train crosses the river at midnight.</text>
 
-  <!-- Bottom dock: y=812, height=88; control row y=855, height=38, bottom inset=7.
-       Runtime uses logical pixels, scales down to fit, never enlarges above this reference.
-       Seek ends at x=1232; time column x=1240..1432 stays inside the viewBox. -->
+  <!-- The design shows both expanded states side by side. At runtime only one opens. -->
+  <g font-family="Arial, sans-serif" font-size="14" text-anchor="middle" fill="#CFE4F5">
+    <g id="speed-expanded" transform="translate(-36 0)">
+      <desc>Example playback speeds. The available choices depend on player.maxSpeed.</desc>
+      <rect x="996" y="539" width="100" height="268" rx="11" fill="#000000" fill-opacity=".23"/>
+      <rect x="996" y="536" width="100" height="268" rx="11" fill="#0D172B" fill-opacity=".97" stroke="#CFE4F5" stroke-opacity=".16"/>
+      <rect x="1002" y="702" width="88" height="31" rx="6" fill="#00E8FF" fill-opacity=".10"/>
+      <path d="M1010 718L1014 722L1022 713" fill="none" stroke="#00E8FF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+      <text x="1046" y="562">8×</text>
+      <text x="1046" y="594">4×</text>
+      <text x="1046" y="626">2×</text>
+      <text x="1046" y="658">1.5×</text>
+      <text x="1046" y="690">1.25×</text>
+      <text x="1046" y="722" fill="#00E8FF">1×</text>
+      <text x="1046" y="754">0.75×</text>
+      <text x="1046" y="786">0.5×</text>
+    </g>
+    <g id="brightness-expanded">
+      <rect x="1106" y="643" width="64" height="164" rx="11" fill="#000000" fill-opacity=".23"/>
+      <rect x="1106" y="640" width="64" height="164" rx="11" fill="#0D172B" fill-opacity=".97" stroke="#CFE4F5" stroke-opacity=".16"/>
+      <rect x="1136" y="656" width="4" height="114" rx="2" fill="#136C8F"/>
+      <rect x="1136" y="721" width="4" height="49" rx="2" fill="#00E8FF"/>
+      <circle cx="1138" cy="721" r="5" fill="#EAF8FF"/>
+      <text x="1138" y="793" fill="#EAF8FF">100%</text>
+    </g>
+  </g>
+
+  <!-- The dock keeps its logical height and moves secondary actions into More. -->
   <rect y="812" width="1440" height="88" fill="#070D22" fill-opacity=".92"/>
   <path d="M0 813H1440" stroke="url(#rail)" stroke-width="2"/>
-  <rect x="8" y="819" width="1224" height="16" rx="2" fill="#0A1230" stroke="#5A8CBE" stroke-opacity=".22"/>
-  <rect x="8" y="819" width="555.2" height="16" rx="2" fill="url(#played)"/>
-  <circle cx="563.2" cy="827" r="12" fill="#00E8FF" fill-opacity=".08"/>
-  <circle cx="563.2" cy="827" r="8" fill="#00E8FF" fill-opacity=".22"/>
-  <circle cx="563.2" cy="827" r="5" fill="#00E8FF"/>
-  <text x="1432" y="831" text-anchor="end" font-family="Consolas, monospace" font-size="12" fill="#EAF8FF">00:41:52 / 01:32:18</text>
-
-  <!-- Active VOD download group; all unrelated player UI remains unchanged. -->
-  <g font-family="Consolas, monospace" font-size="12">
-    <rect x="8" y="855" width="72" height="38" rx="3" stroke="#A855FF" stroke-opacity=".62"/>
-    <text x="44" y="879" text-anchor="middle" fill="#A855FF">Download</text>
-    <rect x="88" y="855" width="120" height="38" rx="3" fill="#0A1230"/>
-    <rect x="88" y="855" width="77" height="38" rx="3" fill="url(#played)" fill-opacity=".26"/>
-    <text x="148" y="879" text-anchor="middle" fill="#EAF8FF">64% · VOD</text>
-    <rect x="212" y="855" width="24" height="38" rx="3" stroke="#00E8FF" stroke-opacity=".68"/>
-    <path d="M220 866V882M228 866V882" stroke="#00E8FF" stroke-width="2"/>
-    <rect x="240" y="855" width="24" height="38" rx="3" stroke="#FF3B7A" stroke-opacity=".55"/>
-    <path d="M247 866L257 882M257 866L247 882" stroke="#FF3B7A"/>
-    <text x="270" y="869" fill="#00E8FF" fill-opacity=".82">18.7MiB/s  1.82GiB</text>
-    <text x="270" y="888" fill="#00E8FF" fill-opacity=".62">ETA 00:56 · FAST PULL</text>
-    <rect x="427" y="855" width="38" height="17" rx="2" fill="#00E8FF" fill-opacity=".12" stroke="#00E8FF" stroke-opacity=".48"/>
-    <text x="446" y="867" text-anchor="middle" font-size="9" fill="#00E8FF">HW D</text>
-    <!-- Encoder chip remains visible but inactive: playback/recording uses packet remux. -->
-    <rect x="469" y="855" width="38" height="17" rx="2" fill="#A855FF" fill-opacity=".05" stroke="#A855FF" stroke-opacity=".25"/>
-    <text x="488" y="867" text-anchor="middle" font-size="9" fill="#5A7A94">HW E</text>
-    <rect x="427" y="876" width="80" height="17" rx="2" fill="#00E8FF" fill-opacity=".12" stroke="#00E8FF" stroke-opacity=".48"/>
-    <circle cx="436" cy="884.5" r="3" fill="#00E8FF"/>
-    <text x="469" y="888" text-anchor="middle" font-size="9" fill="#00E8FF">ZERO-COPY</text>
+  <rect x="8" y="828" width="1222" height="6" rx="3" fill="#25384C"/>
+  <rect x="560" y="828" width="174" height="6" rx="3" fill="#75869B"/>
+  <rect x="8" y="828" width="555" height="6" rx="3" fill="url(#played)"/>
+  <circle cx="563" cy="831" r="10" fill="#00E8FF" fill-opacity=".15"/>
+  <circle cx="563" cy="831" r="5" fill="#00E8FF"/>
+  <text x="1432" y="836" text-anchor="end" font-family="monospace" font-size="13" fill="#EAF8FF">00:41:52 / 01:32:18</text>
+  <g font-family="Arial, sans-serif" text-anchor="middle" fill="#CFE4F5" font-size="14">
+    <rect x="62" y="859" width="104" height="30" rx="4" fill="#0A1230"/>
+    <rect x="62" y="859" width="67" height="30" rx="4" fill="#00E8FF" fill-opacity=".22"/>
+    <text x="114" y="879" font-size="12">64% · VOD</text>
+    <text x="252" y="869" text-anchor="start" font-size="12" fill="#00E8FF">18.7 MiB/s  1.82 GiB</text>
+    <text x="252" y="887" text-anchor="start" font-size="11">ETA 00:56</text>
+    <text x="1002" y="879">1080P</text>
+    <text x="1073" y="879" fill="#00E8FF">1×</text>
+    <text x="1363" y="878" font-size="12">68%</text>
   </g>
-
-  <!-- Center playback controls. -->
-  <g id="tracks-button" font-family="Consolas, monospace" font-size="10">
-    <rect x="511" y="855" width="65" height="38" rx="3" fill="#00E8FF" fill-opacity=".04" stroke="#00E8FF" stroke-opacity=".68"/>
-    <text x="543.5" y="878" text-anchor="middle" fill="#00E8FF">Tracks [T]</text>
+  <g id="pipeline-status" font-family="Arial, sans-serif" font-size="11" text-anchor="middle" fill="#00E8FF">
+    <rect x="478" y="856" width="44" height="17" rx="4" fill-opacity=".12" stroke="#00E8FF" stroke-opacity=".4"/>
+    <text x="500" y="868">HW D</text>
+    <rect x="526" y="856" width="44" height="17" rx="4" fill="#9099A9" fill-opacity=".08" stroke="#9099A9" stroke-opacity=".2"/>
+    <text x="548" y="868" fill="#9099A9">HW E</text>
+    <rect x="478" y="875" width="92" height="17" rx="4" fill-opacity=".12" stroke="#00E8FF" stroke-opacity=".4"/>
+    <text x="524" y="887">ZERO-COPY</text>
   </g>
-  <g font-family="Consolas, monospace" font-size="12">
-    <rect x="580" y="855" width="80" height="38" rx="3" stroke="#00E8FF" stroke-opacity=".68"/>
-    <path d="M616 866V882M624 866V882" stroke="#00E8FF" stroke-width="3"/>
-    <rect x="668" y="855" width="60" height="38" rx="3" stroke="#A855FF" stroke-opacity=".62"/>
-    <rect x="693" y="867" width="11" height="11" fill="#A855FF"/>
-    <rect x="736" y="855" width="70" height="38" rx="3" fill="#FF3B7A" fill-opacity=".18" stroke="#FF3B7A"/>
-    <text x="771" y="879" text-anchor="middle" fill="#FF3B7A">* REC V</text>
-    <rect x="814" y="855" width="60" height="38" rx="3" stroke="#00E8FF" stroke-opacity=".68"/>
-    <text x="844" y="879" text-anchor="middle" fill="#00E8FF">REC A</text>
-  </g>
-
-  <!-- HUD visibility toggles, matching the Lua dock positions. -->
-  <g id="hud-toggles" font-family="Consolas, monospace" font-size="12" text-anchor="middle">
-    <rect x="918" y="855" width="60" height="38" rx="3" fill="#00E8FF" fill-opacity=".04" stroke="#00E8FF" stroke-opacity=".68"/>
-    <text x="948" y="879" fill="#00E8FF">INFO</text>
-    <rect x="986" y="855" width="60" height="38" rx="3" fill="#A855FF" fill-opacity=".04" stroke="#A855FF" stroke-opacity=".68"/>
-    <text x="1016" y="879" fill="#A855FF">STATS</text>
-  </g>
-
-  <!-- Right toolbar. -->
-  <g font-family="Consolas, monospace" font-size="12">
-    <rect x="1090" y="855" width="60" height="38" rx="3" stroke="#00E8FF" stroke-opacity=".68"/>
-    <text x="1120" y="879" text-anchor="middle" fill="#00E8FF">1080P</text>
-    <rect x="1154" y="855" width="60" height="38" rx="3" stroke="#00E8FF" stroke-opacity=".68"/>
-    <text x="1184" y="879" text-anchor="middle" fill="#00E8FF">Speed</text>
-    <!-- 倍速展开态为动态模板，不指定设备上限；省略号代表按启动能力检测结果
-         和当前视频分辨率生成的可选档位，面板随选项数量向上伸缩。 -->
-    <g id="speed-expanded" text-anchor="middle">
-      <desc>Dynamic template: resolve supported rates from player.maxSpeed at runtime, not a fixed 4x/16x cap.</desc>
-      <text x="1170" y="653" font-size="9" fill="#A8C7E8">DYNAMIC</text>
-      <rect x="1136" y="661" width="68" height="186" rx="4" fill="#0A1230" fill-opacity=".96" stroke="#00E8FF" stroke-opacity=".68"/>
-      <g fill="#00E8FF" fill-opacity=".04" stroke="#00E8FF" stroke-opacity=".68">
-        <rect x="1140" y="665" width="60" height="24" rx="3"/>
-        <rect x="1140" y="691" width="60" height="24" rx="3"/>
-        <rect x="1140" y="717" width="60" height="24" rx="3"/>
-        <rect x="1140" y="743" width="60" height="24" rx="3"/>
-        <rect x="1140" y="769" width="60" height="24" rx="3" fill-opacity=".18"/>
-        <rect x="1140" y="795" width="60" height="24" rx="3"/>
-        <rect x="1140" y="821" width="60" height="24" rx="3"/>
-      </g>
-      <g fill="#00E8FF">
-        <text x="1170" y="681">…</text>
-        <text x="1170" y="707">2x</text>
-        <text x="1170" y="733">1.5x</text>
-        <text x="1170" y="759">1.25x</text>
-        <text x="1170" y="785">1x</text>
-        <text x="1170" y="811">0.75x</text>
-        <text x="1170" y="837">0.5x</text>
-      </g>
+  <g stroke="#CFE4F5" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M36 863V877M30 871L36 877L42 871M26 879V883H46V879"/>
+    <path d="M182 864V884M191 864V884" stroke-width="5"/>
+    <path d="M219 867L233 881M219 881L233 867"/>
+    <g id="tracks-button" transform="translate(604 874)">
+      <path d="M-10 -8H-7M-1 -8H10M-10 0H1M7 0H10M-10 8H-7M-1 8H10"/>
+      <circle cx="-4" cy="-8" r="2.6"/><circle cx="4" r="2.6"/><circle cx="-4" cy="8" r="2.6"/>
     </g>
-    <!-- 亮度入口与向上展开的滑条。 -->
-    <rect x="1218" y="855" width="26" height="38" rx="3" stroke="#00E8FF" stroke-opacity=".42"/>
-    <g stroke="#00E8FF" stroke-opacity=".72" fill="none" stroke-linecap="round">
-      <circle cx="1231" cy="874" r="4.2"/>
-      <path d="M1231 863V866M1231 882V885M1220 874H1223M1239 874H1242M1223.3 866.3L1225.4 868.4M1236.6 879.6L1238.7 881.7M1238.7 866.3L1236.6 868.4M1225.4 879.6L1223.3 881.7"/>
+    <path d="M643 866V882M653 866V882" stroke-width="6"/>
+    <rect x="684" y="866" width="16" height="16" rx="2.5" fill="#CFE4F5" stroke="none"/>
+    <rect x="725" y="867" width="15" height="14" rx="3"/>
+    <path d="M740 871L747 867V881L740 877"/>
+    <rect x="776" y="862" width="8" height="15" rx="4"/>
+    <path d="M772 873A8 8 0 0 0 788 873M780 881V885M776 885H784"/>
+    <g id="hud-toggles" stroke="#00E8FF">
+      <circle cx="848" cy="874" r="10.5"/><path d="M848 873V879M848 869V869.5"/>
+      <path d="M884 873V881M892 865V881M900 869V881" stroke-width="4"/>
     </g>
-    <!-- 点击亮度按钮后向上展开的垂直滑条。 -->
-    <rect x="1206" y="685" width="50" height="162" rx="4" fill="#0A1230" fill-opacity=".96" stroke="#00E8FF" stroke-opacity=".68"/>
-    <path d="M1231 700V812" stroke="#136C8F" stroke-width="3" stroke-linecap="round"/>
-    <path d="M1231 750V812" stroke="#00E8FF" stroke-width="3" stroke-linecap="round"/>
-    <circle cx="1231" cy="750" r="6" fill="#00E8FF"/>
-    <text x="1231" y="835" text-anchor="middle" font-family="Consolas, monospace" font-size="10" fill="#EAF8FF">100%</text>
-
-    <!-- 设置入口：外轮廓采用清晰的 8 齿齿轮，而不是放射状太阳图标。 -->
-    <rect x="1248" y="855" width="26" height="38" rx="3" stroke="#00E8FF" stroke-opacity=".68"/>
-    <path d="M1257.8 861.5H1264.2L1265.1 865L1267.2 866.2L1270.6 865.2L1273.8 870.8L1271.3 873.3V875.7L1273.8 878.2L1270.6 883.8L1267.2 882.8L1265.1 884L1264.2 887.5H1257.8L1256.9 884L1254.8 882.8L1251.4 883.8L1248.2 878.2L1250.7 875.7V873.3L1248.2 870.8L1251.4 865.2L1254.8 866.2L1256.9 865Z" fill="#00E8FF" fill-opacity=".86"/>
-    <circle cx="1261" cy="874.5" r="6.2" fill="#070D22"/>
-    <circle cx="1261" cy="874.5" r="3.1" fill="#00E8FF" fill-opacity=".86"/>
-    <circle cx="1261" cy="874.5" r="1.45" fill="#030511"/>
-    <rect x="1278" y="855" width="26" height="38" rx="3" stroke="#00E8FF" stroke-opacity=".68"/>
-    <path d="M1284 871H1289L1294 867V881L1289 877H1284Z" fill="#00E8FF" fill-opacity=".86"/>
-    <path d="M1296 869Q1301 874 1296 879" stroke="#A8C7E8" stroke-opacity=".7"/>
-    <rect x="1308" y="855" width="120" height="38" rx="3" fill="#0A1230" stroke="#5A8CBE" stroke-opacity=".22"/>
-    <path d="M1314 874H1422" stroke="#136C8F" stroke-width="2"/>
-    <path d="M1314 874H1388" stroke="#00E8FF" stroke-width="2.5"/>
-    <circle cx="1388" cy="874" r="5" fill="#00E8FF"/>
+    <g transform="translate(921 859) scale(.8333)" stroke-width="2.55">
+      <path d="M11 3L14 7.5M22 3L19 7.5M14.5 28.5H9Q3.5 28.5 3.5 23V13Q3.5 7.5 9 7.5H24Q29.5 7.5 29.5 13V18"/>
+      <text x="16.5" y="23" text-anchor="middle" stroke="none" fill="#CFE4F5" font-size="15">弹</text>
+      <path d="M19.5 27L24 31.5L33 21.5" stroke="#00AEEC"/>
+    </g>
+    <g transform="translate(1122 874)" stroke="#00E8FF">
+      <circle r="5.8"/>
+      <path d="M0 -12.3V-9.3M0 9.3V12.3M-12.3 0H-9.3M9.3 0H12.3M-8.7 -8.7L-6.6 -6.6M6.6 6.6L8.7 8.7M8.7 -8.7L6.6 -6.6M-6.6 6.6L-8.7 8.7"/>
+    </g>
+    <g transform="translate(1166 874)">
+      <path d="M-2.6 -12.5H2.6L3.5 -9L6.2 -7.4L9.7 -8.4L12.2 -4L9.5 -1.5V1.5L12.2 4L9.7 8.4L6.2 7.4L3.5 9L2.6 12.5H-2.6L-3.5 9L-6.2 7.4L-9.7 8.4L-12.2 4L-9.5 1.5V-1.5L-12.2 -4L-9.7 -8.4L-6.2 -7.4L-3.5 -9Z"/>
+      <circle r="4.5"/>
+    </g>
+    <path d="M1200 870H1206L1212 865V883L1206 878H1200ZM1215 869Q1219 874 1215 879M1219 866Q1225 874 1219 882"/>
+    <path d="M1237 874H1337" stroke="#136C8F" stroke-width="4"/>
+    <path d="M1237 874H1305" stroke="#00E8FF" stroke-width="4"/>
+    <circle cx="1305" cy="874" r="5" fill="#EAF8FF" stroke="none"/>
+    <path d="M1394 870V864H1400M1408 864H1414V870M1394 878V884H1400M1408 884H1414V878"/>
   </g>
 </svg>

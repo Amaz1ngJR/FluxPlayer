@@ -501,6 +501,28 @@ bool pictureReset_write(const std::string& value) {
     return true;
 }
 
+constexpr SettingOption kDensityOptions[] = {{"0", "Normal"}, {"1", "More"}, {"2", "Overlap"}};
+
+template<const Danmaku::Field& field>
+SettingEntry danmakuSetting(const char* label) {
+    constexpr bool density = field.member == &Danmaku::Settings::density;
+    return {field.key, label, density ? SettingType::Option : SettingType::Number, "danmaku", "",
+            double(Danmaku::Settings{}.*field.member), double(field.min), double(field.max), false,
+            [] { return std::to_string(Config::getInstance().read(&Config::Settings::danmaku).*field.member); },
+            [](const std::string& value) {
+                auto& config = Config::getInstance();
+                auto settings = config.read(&Config::Settings::danmaku);
+                const int previous = settings.*field.member;
+                if (!field.assign(settings, value)) return false;
+                if (settings.*field.member != previous) {
+                    config.set(&Config::Settings::danmaku, settings);
+                    persist();
+                }
+                return true;
+            },
+            nullptr, density ? kDensityOptions : nullptr, density ? 3u : 0u};
+}
+
 // ─── 注册表 ────────────────────────────────────────────────────────────────
 
 const SettingEntry kSettings[] = {
@@ -523,6 +545,12 @@ const SettingEntry kSettings[] = {
                           nullptr, 0, 0.55},
     {"subtitleFontPath",  "Custom Font Path",      SettingType::Text,    "subtitle", "SUBTITLES", 0, 0, 0, true,  subtitleFont_read, subtitleFont_write, "Path to .ttf/.ttc/.otf. Empty auto-detects a CJK font. Applies on next launch.",
                           nullptr, 0, 0.75, PathKind::File, "*.ttf *.ttc *.otf", "Select Font File"},
+
+    danmakuSetting<Danmaku::area>("Display area"),
+    danmakuSetting<Danmaku::density>("Danmaku density"),
+    danmakuSetting<Danmaku::opacity>("Opacity"),
+    danmakuSetting<Danmaku::fontScale>("Danmaku size"),
+    danmakuSetting<Danmaku::speed>("Danmaku speed"),
 
     // ── NETWORK（旧版同属 GENERAL 页）─────────────────────────────────
     {"proxyEnabled",      "Use Proxy",             SettingType::Boolean, "proxy", "NETWORK", 0, 0, 0, false, proxyEnabled_read, proxyEnabled_write, nullptr},

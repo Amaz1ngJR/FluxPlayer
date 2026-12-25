@@ -10,6 +10,9 @@ TEST(Shortcuts_EveryDocumentedKeyMapsToIntent) {
     CHECK(KeyMap::intentFor(Key::Up) == KeyIntent::VolumeUp);
     CHECK(KeyMap::intentFor(Key::Down) == KeyIntent::VolumeDown);
     CHECK(KeyMap::intentFor(Key::M) == KeyIntent::ToggleMute);
+    CHECK(KeyMap::intentFor(Key::D) == KeyIntent::ToggleDanmaku);
+    CHECK(KeyMap::intentFor(Key::D, false, true) == KeyIntent::None);
+    CHECK(KeyMap::intentFor(Key::D, false, false, true) == KeyIntent::None);
     CHECK(KeyMap::intentFor(Key::T) == KeyIntent::ToggleTracks);
     CHECK(KeyMap::intentFor(Key::Slash) == KeyIntent::None);
     CHECK(KeyMap::intentFor(Key::Slash, true) == KeyIntent::ToggleHelp);

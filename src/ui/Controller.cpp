@@ -1,4 +1,6 @@
 #include <glad/glad.h>
+#include "DanmakuOverlay.h"
+#include "MediaEngines.h"
 #include "FluxPlayer/ui/Controller.h"
 #include "FluxPlayer/utils/VideoFramePreviewer.h"
 #include "FluxPlayer/core/Player.h"
@@ -81,14 +83,6 @@ Controller::Controller(Player& player, Window& window)
     , videoHeight_(0)
     , videoFps_(0.0)
     , videoGopSize_(0)
-    , duration_(0.0)
-    , videoCodec_("")
-    , videoProfile_("")
-    , audioCodec_("")
-    , audioProfile_("")
-    , audioSampleRate_(0)
-    , audioChannels_(0)
-    , channelLayout_("")
     , webUploader_("")
     , webPlatform_("")
     , webViewCount_(-1)
@@ -181,6 +175,8 @@ bool Controller::init() {
 }
 
 void Controller::destroy() {
+    engineMonitor_.reset();
+    danmaku_.reset();
     cancelGopProbe();
     seekPreview_.reset();
     if (seekTexture_) glDeleteTextures(1, &seekTexture_);
@@ -191,6 +187,7 @@ void Controller::destroy() {
     }
 
     LOG_INFO("Destroying ImGui...");
+    if (!settingsOnly_) SkinManager::instance().dismissPlaybackMenu();
     if (!filename_.empty()) window_.setSubtitleDropCallback({});
 
     // 共享 UiContext 模式：后端 / 上下文归 UiContext 管，仅清状态
@@ -254,7 +251,7 @@ void Controller::processInput() {
         bool mouseInWindow = (io.MousePos.x >= 0.0f && io.MousePos.y >= 0.0f &&
                               io.MousePos.x < io.DisplaySize.x && io.MousePos.y < io.DisplaySize.y);
         // 长按松手后也留出完整的控件显示时间，便于观察定位结果。
-        if (pendingLuaSeekProgress_ >= 0.0 ||
+        if (pendingLuaSeekProgress_ >= 0.0 || io.MouseDown[0] ||
             io.MouseDelta.x * io.MouseDelta.x + io.MouseDelta.y * io.MouseDelta.y >= 4.0f) {
             lastMouseMoveTime_ = glfwGetTime();
         }
@@ -265,8 +262,9 @@ void Controller::processInput() {
             autoHide = snap->motion.autoHideDelaySeconds;
         }
         bool shouldShow = mouseInWindow && (now - lastMouseMoveTime_ < autoHide);
-        // 正在拖动进度条时保持显示
-        if (ImGui::IsAnyItemActive() || io.MouseDown[0] || showSettingsMenu_ || showTracks_) {
+        // Selecting a menu item can take longer than the auto-hide delay.
+        if (ImGui::IsAnyItemActive() || io.MouseDown[0] || showSettingsMenu_ || showTracks_ ||
+            (mouseInWindow && !shouldShow && SkinManager::instance().playbackMenuOpen())) {
             shouldShow = true;
         }
         visible_ = shouldShow;
@@ -305,6 +303,7 @@ void Controller::render() {
     if (luaBackend_) {
         const bool playerInput = !showSettingsMenu_ && !showTracks_ && !helpOpen;
         luaBackend_->setSurfaceInputEnabled("player", playerInput);
+        luaBackend_->setSurfaceInputEnabled("statistics", playerInput);
         luaBackend_->setSurfaceInputEnabled("subtitle", playerInput);
         luaBackend_->setInputEnabled(!helpOpen);
         // 只在状态翻转那一帧打日志：设置面板打开后如果 player 仍可点，就会穿透到
@@ -314,6 +313,13 @@ void Controller::render() {
             LOG_INFO(std::string("Controller: settings=") + (showSettingsMenu_ ? "open" : "closed") +
                      ", player surface input=" + (playerInput ? "enabled" : "disabled"));
         }
+    }
+
+    if (!settingsOnly_) metrics_.sample(player_);
+    if (showStats_ && !settingsOnly_ && (visible_ || !forceVisible_)) {
+        if (!engineMonitor_) engineMonitor_ = std::make_unique<MediaEngineMonitor>();
+    } else {
+        engineMonitor_.reset();
     }
 
     if (awaitingTrack_ && !player_.switchingTracks()) {
@@ -327,6 +333,12 @@ void Controller::render() {
     if (!pendingSubtitleFile_.empty()) {
         loadSubtitle(pendingSubtitleFile_, false);
         pendingSubtitleFile_.clear();
+    }
+
+    if (danmaku_) {
+        const bool showNotice = !showSettingsMenu_ && !showTracks_ && !helpOpen &&
+                                !SkinManager::instance().playbackMenuOpen();
+        danmaku_->render(player_.getCurrentTime(), showNotice);
     }
 
     // Subtitle geometry is skin-owned and remains visible when the dock auto-hides.
@@ -388,7 +400,16 @@ void Controller::render() {
         }
     }
 
+    if (showMediaInfo_ && !settingsOnly_ && (visible_ || !forceVisible_)) updateGopProbe();
     if (!visible_) {
+        // Keep an explicitly opened monitor readable when the mouse goes idle.
+        // Respect the user's manual hide command and skins without a monitor.
+        if ((showStats_ || showMediaInfo_) && !forceVisible_ && !settingsOnly_ && luaBackend_ &&
+            SkinManager::instance().hasLuaSurface("statistics")) {
+            const auto& io = ImGui::GetIO();
+            SkinManager::instance().renderLuaSurface("statistics", *luaBackend_,
+                {0, 0, io.DisplaySize.x, io.DisplaySize.y}, io.DeltaTime);
+        }
         // 即使不可见也需要调用 ImGui::Render，否则上一帧的 DrawData 会残留警告
         ImGui::Render();
         ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
@@ -402,7 +423,6 @@ void Controller::render() {
     // settingsOnly_ 下跳过 player surface：那条路径用的是空壳 Controller（无媒体），
     // player 数据全是默认值，画出来就是一副停在 0 的播放器底栏。
     if (!settingsOnly_) {
-        if (showMediaInfo_) updateGopProbe();
         renderLuaPlayer();
     }
     if (showSettingsMenu_) renderSettings();
@@ -575,16 +595,31 @@ Controller::provideLuaData(const std::string& name) const {
             rows.push_back({{"index", std::to_string(i + 1)}, {"label", qualities_[i].label}});
         return rows;
     }
-    if (name == "mediaInfo") return {{{"filename", filename_}, {"platform", webPlatform_},
-        {"uploader", webUploader_}, {"views", std::to_string(webViewCount_)}, {"uploadDate", webUploadDate_},
-        {"width", std::to_string(videoWidth_)}, {"height", std::to_string(videoHeight_)},
-        {"videoCodec", videoCodec_}, {"videoProfile", videoProfile_}, {"fps", std::to_string(videoFps_)},
-        {"gop", std::to_string(videoGopSize_)}, {"audioCodec", audioCodec_}, {"audioProfile", audioProfile_},
-        {"sampleRate", std::to_string(audioSampleRate_)}, {"channels", std::to_string(audioChannels_)},
-        {"channelLayout", channelLayout_}}};
+    if (name == "mediaInfo") {
+        std::vector<std::unordered_map<std::string, std::string>> rows(1, mediaFields_);
+        auto& fields = rows.front();
+        fields["filename"] = filename_;
+        fields["platform"] = webPlatform_;
+        fields["uploader"] = webUploader_;
+        fields["views"] = std::to_string(webViewCount_);
+        fields["uploadDate"] = webUploadDate_;
+        fields["gop"] = std::to_string(videoGopSize_);
+        return rows;
+    }
+    if (name == "networkHistory") {
+        std::vector<std::unordered_map<std::string, std::string>> rows;
+        rows.reserve(metrics_.history.size());
+        for (const auto& rates : metrics_.history)
+            rows.push_back({{"up", std::to_string(rates.up)}, {"down", std::to_string(rates.down)}});
+        return rows;
+    }
     if (name == "statistics") {
         const auto stats = player_.getStats();
+        const auto engines = engineMonitor_ ? engineMonitor_->latest() : EngineActivity{};
         return {{{"fps", std::to_string(stats.fps)}, {"bitrate", std::to_string(stats.bitrate)},
+            {"decodeActivity", std::to_string(engines.decode)}, {"encodeActivity", std::to_string(engines.encode)},
+            {"cpu", std::to_string(metrics_.cpu)}, {"memory", std::to_string(metrics_.residentBytes)},
+            {"mediaRate", std::to_string(metrics_.mediaRate)}, {"estimated", metrics_.estimated ? "true" : "false"},
             {"dropped", std::to_string(stats.droppedFrames)}, {"videoQueue", std::to_string(stats.videoQueueSize)},
             {"audioQueue", std::to_string(stats.audioQueueSize)}, {"hardware", stats.hardwareFrameActive ? "true" : "false"},
             {"backend", stats.hardwareBackend}, {"device", stats.hardwareDevice},
@@ -717,6 +752,7 @@ Controller::provideLuaData(const std::string& name) const {
              {"progress", std::to_string(duration > 0.0 ? current / duration : 0.0)},
              {"bufferedRatio", std::to_string(buffered)},
              {"volume", std::to_string(player_.getVolume())},
+             {"fullscreen", window_.isFullscreen() ? "true" : "false"},
              {"muted", player_.isMuted() ? "true" : "false"},
              {"speed", std::to_string(player_.getPlaybackSpeed())},
              {"maxSpeed", std::to_string(HardwareInfo::maxSupportedPlaybackSpeed(videoWidth_, videoHeight_))},
@@ -736,6 +772,8 @@ Controller::provideLuaData(const std::string& name) const {
              {"downloadDecoder", downloadDecoder_}, {"downloadEncoder", downloadEncoder_},
              {"downloadZeroCopy", downloadZeroCopy_},
              {"downloadPaused", downloader_ && downloader_->isPaused() ? "true" : "false"},
+             {"danmaku", danmaku_ ? translateUi(danmaku_->label()) : ""},
+             {"danmakuEnabled", danmaku_ && danmaku_->enabled() ? "true" : "false"},
              {"quality", player_.getQualitySwitchStatus().pending ? "SWITCHING..." : currentQualityLabel_},
              {"qualitySwitching", player_.getQualitySwitchStatus().pending ? "true" : "false"},
              {"brightness", std::to_string(player_.getBrightness())},
@@ -767,6 +805,8 @@ void Controller::handleLuaAction(
                                 0.0, player_.getDuration()));
     } else if (action == "setVolume") {
         player_.setVolume(static_cast<float>(std::clamp(number("value", player_.getVolume()), 0.0, 1.0)));
+    } else if (action == "toggleFullscreen") {
+        window_.setFullscreen(!window_.isFullscreen());
     } else if (action == "toggleMute") {
         player_.setMute(!player_.isMuted());
     } else if (action == "download") {
@@ -786,6 +826,8 @@ void Controller::handleLuaAction(
         else player_.startAudioRecording();
     } else if (action == "toggleMediaInfo") {
         showMediaInfo_ = !showMediaInfo_;
+    } else if (action == "toggleDanmaku") {
+        toggleDanmaku();
     } else if (action == "toggleTracks") {
         toggleTracks();
     } else if (action == "toggleStats") {
@@ -946,7 +988,8 @@ void Controller::handleLuaAction(
         } else if (id->second == "playerBrightness") {
             player_.setBrightness(static_cast<float>(std::clamp(number("value", 1.0), 0.25, 2.0)));
         } else if (id->second == "playerVolume") {
-            player_.setVolume(static_cast<float>(std::clamp(number("value", player_.getVolume()), 0.0, 1.0)));
+            const float volume = static_cast<float>(std::clamp(number("value", player_.getVolume()), 0.0, 1.0));
+            if (volume != player_.getVolume()) player_.setVolume(volume);
         }
     } else {
         LOG_WARN("Lua player rejected unknown action: " + action);
@@ -990,6 +1033,10 @@ void Controller::updateGopProbe() {
     } catch (const std::exception& err) {
         LOG_WARN(std::string("Media info: GOP probe unavailable: ") + err.what());
     }
+}
+
+void Controller::toggleDanmaku() {
+    if (danmaku_) danmaku_->toggle();
 }
 
 void Controller::toggleTracks() {
@@ -1105,6 +1152,18 @@ void Controller::renderTracks() {
 void Controller::setMediaInfo(const std::string& filename) {
     if (filename_ != filename) {
         filename_ = filename;
+        metrics_ = {};
+        danmaku_.reset();
+        Danmaku::Source source;
+        if (player_.canProbeLocalVideo()) {
+            source = Danmaku::identify(filename, true);
+        } else if (player_.isCurrentSourceNetwork() && !player_.getLastPageUrl().empty()) {
+            // The browser may have navigated to a different video or part before handoff.
+            const auto& stream = player_.getLastExtractedInfo();
+            if (!stream.isLive)
+                source = Danmaku::identify(stream.originalUrl.empty() ? filename : stream.originalUrl, false);
+        }
+        if (source) danmaku_ = std::make_unique<DanmakuOverlay>(std::move(source));
         window_.setSubtitleDropCallback([this](const std::string& path) { pendingSubtitleFile_ = path; });
         useExternal_ = false;
         externalSubtitle_.reset();
@@ -1125,20 +1184,52 @@ void Controller::setMediaInfo(const std::string& filename) {
     gopProbeRequested_ = false;
     const MediaInfo* media = player_.getMediaInfo();
     const auto video = media ? media->getVideoStreamInfo() : StreamInfo{};
-    const auto audio = media ? media->getAudioStreamInfo(player_.selectedAudioOrdinal()) : StreamInfo{};
+    const int audioIndex = player_.selectedAudioOrdinal();
+    const auto audio = media ? media->getAudioStreamInfo(audioIndex) : StreamInfo{};
     pendingLuaSeekProgress_ = -1.0;
     videoWidth_ = video.width;
     videoHeight_ = video.height;
-    duration_ = player_.getDuration();
     videoFps_ = video.fps;
     videoGopSize_ = video.gopSize;
-    videoCodec_ = video.codecName;
-    videoProfile_ = video.profile;
-    audioCodec_ = audio.codecName;
-    audioProfile_ = audio.profile;
-    audioSampleRate_ = audio.sampleRate;
-    audioChannels_ = audio.channels;
-    channelLayout_ = audio.channelLayout;
+    // Cache the playback snapshot once per source/quality/track change. The skin
+    // never needs a live AVFormatContext, nor a signed URL as its display title.
+    std::string title = filename;
+    if (player_.isCurrentSourceNetwork()) {
+        title = player_.getLastExtractedInfo().title;
+        if (title.empty() && media) title = media->getMetadata("title");
+        if (title.empty() || title.find("://") != std::string::npos) {
+            title = filename.substr(0, filename.find_first_of("?#"));
+            const auto slash = title.find_last_of('/');
+            const auto scheme = title.find("://");
+            title = slash == std::string::npos || (scheme != std::string::npos && slash <= scheme + 2)
+                ? "" : title.substr(slash + 1);
+        }
+    } else {
+        title = filename.substr(filename.find_last_of("/\\") + 1);
+    }
+    std::replace_if(title.begin(), title.end(), [](unsigned char c) { return c < 32; }, ' ');
+    mediaFields_ = {
+        {"title", title}, {"format", media ? media->getFormatName() : ""},
+        {"brand", media ? media->getMetadata("major_brand") : ""},
+        {"artist", media ? media->getMetadata("artist") : ""},
+        {"album", media ? media->getMetadata("album") : ""},
+        {"fileSize", std::to_string(media && !player_.isCurrentSourceNetwork() ? media->getFileSize() : 0)},
+        {"bitrate", std::to_string(media ? media->getBitrate() : 0)},
+        {"subtitles", std::to_string(media ? media->getSubtitleStreamCount() : 0)},
+        {"width", std::to_string(video.width)}, {"height", std::to_string(video.height)},
+        {"aspect", video.displayAspect}, {"fps", std::to_string(video.fps)},
+        {"videoCodec", video.codecName}, {"videoProfile", video.profile}, {"level", video.level},
+        {"videoRate", std::to_string(video.bitrate)}, {"frames", std::to_string(video.numFrames)},
+        {"estimatedFrames", video.framesEstimated ? "true" : "false"},
+        {"pixels", video.pixelFormat}, {"depth", std::to_string(video.pixelDepth)},
+        {"primaries", video.colorPrimaries}, {"matrix", video.colorSpace}, {"transfer", video.colorTransfer}, {"range", video.colorRange},
+        {"audioCount", std::to_string(media ? media->getAudioStreamCount() : 0)},
+        {"audioNumber", std::to_string(audioIndex + 1)}, {"language", audio.language},
+        {"audioCodec", audio.codecName}, {"audioProfile", audio.profile},
+        {"sampleRate", std::to_string(audio.sampleRate)}, {"channels", std::to_string(audio.channels)},
+        {"channelLayout", audio.channelLayout}, {"sampleFormat", audio.sampleFormat},
+        {"audioRate", std::to_string(audio.bitrate)}
+    };
     LOG_INFO("Controller: Media info set - " + filename);
 }
 

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "FluxPlayer/ui/PlaybackMetrics.h"
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -14,10 +15,12 @@
 
 namespace FluxPlayer {
 class VideoFramePreviewer;
+class MediaEngineMonitor;
 
 // 前向声明
 class Player;
 class ExternalSubtitle;
+class DanmakuOverlay;
 class Window;
 class SubtitleManager;
 class Downloader;
@@ -60,6 +63,7 @@ public:
     void render();
     void processInput();
     void toggleTracks();
+    void toggleDanmaku();
     bool dismissOverlay();
 
     void setMediaInfo(const std::string& filename);
@@ -159,9 +163,12 @@ private:
     bool visible_;
     bool showMediaInfo_;
     bool showStats_;
+    PlaybackMetrics metrics_;
+    std::unique_ptr<MediaEngineMonitor> engineMonitor_;
 
     // 媒体信息缓存
     std::string filename_;
+    std::unique_ptr<DanmakuOverlay> danmaku_;
     int videoWidth_;
     int videoHeight_;
     double videoFps_;
@@ -171,14 +178,7 @@ private:
     bool gopProbeRequested_ = false;
     std::shared_ptr<std::atomic_bool> cancelGop_;
     std::future<int> gopProbe_;
-    double duration_;
-    std::string videoCodec_;
-    std::string videoProfile_;      ///< 视频 Profile（如 "High", "Main"）
-    std::string audioCodec_;
-    std::string audioProfile_;      ///< 音频 Profile（如 "LC", "HE-AAC"）
-    int audioSampleRate_;
-    int audioChannels_;
-    std::string channelLayout_;     ///< 声道布局（如 "stereo", "5.1"）
+    std::unordered_map<std::string, std::string> mediaFields_;
 
     // 网页视频扩展信息
     std::string webUploader_;       ///< 上传者

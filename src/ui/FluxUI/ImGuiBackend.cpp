@@ -73,6 +73,194 @@ private:
 
 ImU32 colorOf(const SkinColor& c) { return static_cast<ImU32>(c.imu32); }
 
+// Keep the lower-right corner of the TV open for the state mark. Coordinates
+// are in a 36-unit square, independent of the skin's larger button hit area.
+void drawDanmakuIcon(ImDrawList& draw, const DrawCommand& cmd, ImFont* font) {
+    const auto& b = cmd.bounds;
+    const float scale = std::min(b.width, b.height) / 36.f;
+    if (scale <= 0) return;
+    const auto point = [&](float x, float y) {
+        return ImVec2{b.x + b.width * .5f + (x - 18) * scale,
+                      b.y + b.height * .5f + (y - 18) * scale};
+    };
+    const auto ink = colorOf(cmd.color);
+    const float stroke = 2.55f * scale;
+    auto segment = [&](ImVec2 a, ImVec2 z, ImU32 color) {
+        const ImVec2 ends[] = {a, z};
+        draw.AddPolyline(ends, 2, color, 0, stroke);
+        draw.AddCircleFilled(a, stroke * .5f, color);
+        draw.AddCircleFilled(z, stroke * .5f, color);
+    };
+    segment(point(11, 3), point(14, 7.5f), ink);
+    segment(point(22, 3), point(19, 7.5f), ink);
+    draw.PathLineTo(point(14.5f, 28.5f));
+    draw.PathArcTo(point(9, 23), 5.5f * scale, IM_PI * .5f, IM_PI);
+    draw.PathArcTo(point(9, 13), 5.5f * scale, IM_PI, IM_PI * 1.5f);
+    draw.PathArcTo(point(24, 13), 5.5f * scale, IM_PI * 1.5f, IM_PI * 2);
+    draw.PathLineTo(point(29.5f, 18));
+    draw.PathStroke(ink, 0, stroke);
+    draw.AddCircleFilled(point(14.5f, 28.5f), stroke * .5f, ink);
+    draw.AddCircleFilled(point(29.5f, 18), stroke * .5f, ink);
+
+    // Center the glyph's visible ink, excluding CJK font bearings.
+    constexpr ImWchar character = 0x5F39; // 弹
+    if (const auto* glyph = font->FindGlyph(character)) {
+        const float ratio = 14.f * scale / std::max(1.f, glyph->Y1 - glyph->Y0);
+        const auto center = point(16.5f, 17.5f);
+        const ImVec2 pos{std::round(center.x - (glyph->X0 + glyph->X1) * .5f * ratio),
+                         std::round(center.y - (glyph->Y0 + glyph->Y1) * .5f * ratio)};
+        font->RenderChar(&draw, font->FontSize * ratio, pos, ink, character);
+    }
+    if (cmd.checked) {
+        segment(point(19.5f, 27), point(24, 31.5f), colorOf(cmd.color2));
+        segment(point(24, 31.5f), point(33, 21.5f), colorOf(cmd.color2));
+    } else {
+        draw.AddCircle(point(27, 27), 5.35f * scale, ink, 24, 2.f * scale);
+        segment(point(23.6f, 23.6f), point(30.4f, 30.4f), ink);
+    }
+}
+
+// Player glyphs share a 36-unit grid and round line caps.
+void drawPlaybackTool(ImDrawList& draw, const DrawCommand& cmd) {
+    const auto& b = cmd.bounds;
+    const float scale = std::min(b.width, b.height) / 36.f;
+    if (scale <= 0) return;
+    const ImVec2 center{b.x + b.width * .5f, b.y + b.height * .5f};
+    const float stroke = 2.6f * scale;
+    const auto ink = colorOf(cmd.color);
+    auto polar = [&](float angle, float radius) {
+        return ImVec2{center.x + std::cos(angle) * radius * scale,
+                      center.y + std::sin(angle) * radius * scale};
+    };
+    auto point = [&](float x, float y) {
+        return ImVec2{center.x + x * scale, center.y + y * scale};
+    };
+    auto line = [&](float x, float y, float x2, float y2) {
+        const ImVec2 ends[] = {point(x, y), point(x2, y2)};
+        draw.AddPolyline(ends, 2, ink, 0, stroke);
+        for (const auto& p : ends) draw.AddCircleFilled(p, stroke * .5f, ink, 10);
+    };
+    auto bar = [&](float left, float top, float right, float bottom, float rounding) {
+        draw.AddRectFilled(point(left, top), point(right, bottom), ink, rounding * scale);
+    };
+    switch (cmd.icon) {
+    case PlaybackIcon::Play:
+        draw.PathLineTo(point(-9, -11));
+        draw.PathBezierQuadraticCurveTo(point(-9, -15), point(-5.5f, -13), 6);
+        draw.PathLineTo(point(12, -2));
+        draw.PathBezierQuadraticCurveTo(point(15, 0), point(12, 2), 6);
+        draw.PathLineTo(point(-5.5f, 13));
+        draw.PathBezierQuadraticCurveTo(point(-9, 15), point(-9, 11), 6);
+        draw.PathFillConvex(ink);
+        return;
+    case PlaybackIcon::Pause:
+        bar(-10, -13, -3, 13, 2);
+        bar(3, -13, 10, 13, 2);
+        return;
+    case PlaybackIcon::Stop:
+        bar(-10, -10, 10, 10, 3);
+        return;
+    case PlaybackIcon::Volume:
+    case PlaybackIcon::Muted:
+        draw.PathLineTo(point(-5, -5));
+        draw.PathLineTo(point(2, -11));
+        draw.PathLineTo(point(2, 11));
+        draw.PathLineTo(point(-5, 5));
+        draw.PathLineTo(point(-12, 5));
+        draw.PathLineTo(point(-12, -5));
+        draw.PathStroke(ink, ImDrawFlags_Closed, stroke);
+        if (cmd.icon == PlaybackIcon::Muted) {
+            line(7, -4, 14, 4);
+            line(7, 4, 14, -4);
+        } else {
+            const int waves = cmd.value <= 0 ? 0 : cmd.value < .5 ? 1 : 2;
+            for (int i = 0; i < waves; ++i) {
+                draw.PathArcTo(center, (8.5f + i * 5.5f) * scale, -.72f, .72f, 16);
+                draw.PathStroke(ink, 0, stroke);
+            }
+        }
+        return;
+    case PlaybackIcon::Fullscreen:
+    case PlaybackIcon::Restore:
+        for (int x : {-1, 1}) for (int y : {-1, 1}) {
+            const float a = cmd.icon == PlaybackIcon::Fullscreen ? 12.f : 5.f;
+            const float b = 17.f - a;
+            line(a*x, a*y, b*x, a*y);
+            line(a*x, a*y, a*x, b*y);
+        }
+        return;
+    case PlaybackIcon::Tracks:
+        for (int i = -1; i <= 1; ++i) {
+            const float y = i * 9.f, x = i == 0 ? 5.f : -5.f;
+            line(-12, y, x - 4, y);
+            line(x + 4, y, 12, y);
+            draw.AddCircle(point(x, y), 3.1f * scale, ink, 16, stroke);
+        }
+        return;
+    case PlaybackIcon::Video:
+        draw.AddRect(point(-13,-9), point(5,9), ink, 4*scale, 0, stroke);
+        line(5,-3,13,-8); line(13,-8,13,8); line(13,8,5,3);
+        if (cmd.checked) draw.AddCircleFilled(point(-4,0), 3.5f*scale, ink);
+        return;
+    case PlaybackIcon::Audio:
+        draw.AddRect(point(-5,-14), point(5,3), ink, 5*scale, 0, stroke);
+        draw.PathArcTo(point(0,-2), 10*scale, 0, IM_PI, 24);
+        draw.PathStroke(ink, 0, stroke);
+        line(0,8,0,13); line(-5,13,5,13);
+        if (cmd.checked) draw.AddCircleFilled(point(0,-5), 2.5f*scale, ink);
+        return;
+    case PlaybackIcon::Info:
+        draw.AddCircle(center, 12.5f * scale, ink, 36, stroke);
+        draw.AddCircleFilled(point(0,-6), 1.8f * scale, ink);
+        line(0,-1,0,6);
+        return;
+    case PlaybackIcon::Stats:
+        bar(-12, -2, -7, 11, 1.8f);
+        bar(-2.5f, -12, 2.5f, 11, 1.8f);
+        bar(7, -7, 12, 11, 1.8f);
+        return;
+    case PlaybackIcon::Download:
+        line(0,-13,0,4); line(-7,-3,0,4); line(0,4,7,-3);
+        line(-12,6,-12,11); line(-12,11,12,11); line(12,11,12,6);
+        return;
+    case PlaybackIcon::Cancel:
+        line(-8,-8,8,8); line(-8,8,8,-8);
+        return;
+    case PlaybackIcon::More:
+        for (int i = -1; i <= 1; ++i) draw.AddCircleFilled(point(9.f*i,0), 2.2f*scale, ink);
+        return;
+    case PlaybackIcon::None:
+    case PlaybackIcon::Danmaku:
+        return;
+    case PlaybackIcon::Settings:
+        break;
+    case PlaybackIcon::Brightness:
+        draw.AddCircle(center, 7.f * scale, ink, 32, stroke);
+        for (int i = 0; i < 8; ++i) {
+            const float angle = i * IM_PI / 4;
+            const ImVec2 ray[] = {polar(angle, 11.2f), polar(angle, 14.8f)};
+            draw.AddPolyline(ray, 2, ink, 0, stroke);
+            for (const auto& end : ray) draw.AddCircleFilled(end, stroke * .5f, ink, 8);
+        }
+        return;
+    }
+
+    // Six rounded teeth with a continuous outline and a hollow hub.
+    for (int i = 0; i < 6; ++i) {
+        const float a = i * IM_PI / 3 - IM_PI * .5f;
+        draw.PathLineTo(polar(a - .36f, 11.1f));
+        draw.PathLineTo(polar(a - .26f, 11.9f));
+        draw.PathLineTo(polar(a - .21f, 14.3f));
+        draw.PathBezierQuadraticCurveTo(polar(a - .20f, 15.4f), polar(a - .11f, 15.4f), 3);
+        draw.PathLineTo(polar(a + .11f, 15.4f));
+        draw.PathBezierQuadraticCurveTo(polar(a + .20f, 15.4f), polar(a + .21f, 14.3f), 3);
+        draw.PathLineTo(polar(a + .26f, 11.9f));
+        draw.PathLineTo(polar(a + .36f, 11.1f));
+    }
+    draw.PathStroke(ink, ImDrawFlags_Closed, stroke);
+    draw.AddCircle(center, 5.4f * scale, ink, 28, stroke);
+}
+
 SkinColor mixColor(const SkinColor& a, const SkinColor& b, float t) {
     SkinColor out;
     out.r = a.r + (b.r - a.r) * t;
@@ -147,7 +335,7 @@ void ImGuiBackend::beginSurface(const std::string& name, const Rect& bounds) {
     const auto disabled = disabledSurfaces_.find(name);
     const bool surfaceInput = inputEnabled_ &&
         (disabled == disabledSurfaces_.end() || !disabled->second);
-    textCopyEnabled_ = surfaceInput;
+    currentSurfaceInputEnabled_ = surfaceInput;
     // subtitle / toast 是纯展示叠层：皮肤在这两个 surface 里只提交 rect / text，没有任何
     // 可点控件，因此它们不需要鼠标输入。但它们的宿主窗口是【全屏】的，一旦带上
     // 接收鼠标的资格，就会和真正需要输入的 surface 争抢 g.HoveredWindow。
@@ -182,6 +370,16 @@ void ImGuiBackend::submit(const DrawCommand& cmd) {
     if (!drawList_) return;
     const ImVec2 min(cmd.bounds.x, cmd.bounds.y);
     const ImVec2 max(cmd.bounds.x + cmd.bounds.width, cmd.bounds.y + cmd.bounds.height);
+    if (currentSurfaceInputEnabled_ && !cmd.tooltip.empty() && ImGui::IsWindowHovered() &&
+        !ImGui::IsMouseDown(0) && GImGui->MouseStationaryTimer >= ImGui::GetStyle().HoverDelayShort) {
+        const float tipWidth = ImGui::CalcTextSize(cmd.tooltip.c_str()).x + 20.f;
+        const float x = std::max(4.f, std::min(min.x + (cmd.bounds.width - tipWidth) * .5f,
+                                              ImGui::GetIO().DisplaySize.x - tipWidth - 4.f));
+        ImGui::SetNextWindowPos({x, min.y - 6.f}, ImGuiCond_Always, {0, 1});
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {9.f, 5.f});
+        ImGui::SetTooltip("%s", cmd.tooltip.c_str());
+        ImGui::PopStyleVar();
+    }
     switch (cmd.type) {
         case DrawType::RectFilled:
             drawList_->AddRectFilled(min, max, colorOf(cmd.color), cmd.radius);
@@ -288,7 +486,7 @@ void ImGuiBackend::submit(const DrawCommand& cmd) {
             const auto clipMax = drawList_->GetClipRectMax();
             const ImVec2 hitMin(std::max(min.x, clipMin.x), std::max(min.y, clipMin.y));
             const ImVec2 hitMax(std::min(max.x, clipMax.x), std::min(max.y, clipMax.y));
-            if (textCopyEnabled_ && !cmd.text.empty() &&
+            if (currentSurfaceInputEnabled_ && !cmd.text.empty() &&
                 (ImGui::IsWindowHovered() || currentSurface_ == "subtitle") &&
                 ImGui::IsMouseHoveringRect(hitMin, hitMax, false) &&
                 ImGui::IsMouseReleased(ImGuiMouseButton_Right)) {
@@ -540,6 +738,12 @@ void ImGuiBackend::submit(const DrawCommand& cmd) {
             }
             break;
         }
+        case DrawType::PlaybackTool:
+            if (cmd.icon == PlaybackIcon::Danmaku)
+                drawDanmakuIcon(*drawList_, cmd, bodyFont_ ? bodyFont_ : ImGui::GetFont());
+            else
+                drawPlaybackTool(*drawList_, cmd);
+            break;
         case DrawType::GearIcon: {
             // Draw gear icon matching SVG path from mockup_home.svg line 153
             // The SVG path creates a 12-tooth gear centered at (425, 560.5)

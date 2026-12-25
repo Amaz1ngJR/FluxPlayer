@@ -284,6 +284,7 @@ target(name)
     add_files("src/ui/Controller.cpp", {unity_ignored = true})
     add_files("src/subtitle/DanmakuLoader.cpp", {unity_ignored = true})
     add_files("src/ui/PlaybackHost.cpp", {unity_ignored = true})
+    add_files("src/ui/PlaybackMetrics.cpp", "src/ui/MediaEngines.cpp", {unity_ignored = true})
     add_files("src/renderer/GLRenderer.cpp", {unity_ignored = true})
     -- 硬件帧互操作同时包含 glad 与平台原生图形头（D3D11/CGL/IOSurface），
     -- 必须独立编译，避免 Unity Build 与其他源文件共享宏和系统 GL 声明。
@@ -351,7 +352,7 @@ target(name)
         -- shell32 对应 Config 中的 SHGetFolderPath；uuid 提供 IID_IUnknown 等 COM IID。
         -- 两个库均在 CMake 主目标中显式链接，避免依赖第三方 target 的传递链接顺序。
         add_syslinks("opengl32", "gdi32", "winmm", "ole32", "comdlg32",
-                     "d3d11", "d3dcompiler", "dxgi", "shell32", "uuid", "advapi32", "ws2_32")
+                     "d3d11", "d3dcompiler", "dxgi", "shell32", "uuid", "advapi32", "ws2_32", "iphlpapi", "psapi", "pdh")
 
         -- CMake 在 Windows 使用 add_executable(... WIN32)，MinGW 会传入 -mwindows。
         -- xmake 也显式使用 GUI 子系统，避免双击 xmake 产物时额外弹出控制台窗口。

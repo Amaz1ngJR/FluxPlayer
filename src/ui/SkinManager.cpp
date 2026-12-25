@@ -581,9 +581,18 @@ void SkinManager::setLuaDataProvider(LuaSkinRuntime::DataProvider provider) {
     if (impl_->luaRuntime_) impl_->luaRuntime_->setDataProvider(impl_->luaDataProvider_);
 }
 
+bool SkinManager::playbackMenuOpen() const {
+    std::lock_guard<std::mutex> lock(impl_->luaMutex_);
+    return impl_->luaRuntime_ && !impl_->luaRuntime_->state("playbackMenu").empty();
+}
+
 bool SkinManager::dismissPlaybackMenu() {
     std::lock_guard<std::mutex> lock(impl_->luaMutex_);
     if (!impl_->luaRuntime_) return false;
+    if (!impl_->luaRuntime_->state("playbackMenu").empty()) {
+        impl_->luaRuntime_->setState("playbackMenu", "");
+        return true;
+    }
     for (const auto* name : {"brightnessPopup", "qualityMenu", "speedMenu"}) {
         if (impl_->luaRuntime_->state(name) != "true") continue;
         impl_->luaRuntime_->setState(name, "false");

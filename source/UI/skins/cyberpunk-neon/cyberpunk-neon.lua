@@ -608,237 +608,633 @@ local function canvas(width, height, X, Y, S, textFont)
     return c
 end
 
--- Keep Player controls at the SVG's logical size on large windows; only shrink to fit.
--- Subtitles share this transform so their clearance above the dock stays consistent.
+-- Two equal cells above a full-width zero-copy indicator.
+local badgeWidth = 92
+local function pipeline_badges(c, stats, x, y)
+    local gap = 4
+    local hw = (badgeWidth-gap)/2
+    local function badge(left, top, w, label, active)
+        local ink = active and "accentPrimary" or "#9099A9"
+        c.rect(left,top,w,17,ink,active and .12 or .08,false,4)
+        c.rect(left,top,w,17,ink,active and .40 or .20,true,4)
+        c.add("text",left,top,w,17,{content=ui.tr(label),size=13,color=ink,textAlign="center"})
+    end
+    badge(x,y,hw,"HW D",stats.hardware=="true")
+    -- Playback and packet remuxing do not run a video encoder.
+    badge(x+hw+gap,y,hw,"HW E",false)
+    badge(x,y+19,badgeWidth,"ZERO-COPY",stats.zeroCopy=="true")
+end
+
+local statsWidth,statsHeight=360,586
+local function overlay_scale(width,height,p,W,H)
+    local paired=p.showStats=="true" and p.showMediaInfo=="true"
+    return math.min(1,(height-100)/H,(width-(paired and 30 or 20))/(paired and (400+statsWidth) or W))
+end
+
+-- Fit controls in logical window units. Secondary actions stay accessible in the
+-- overflow panel without shrinking the seek target or the icons.
+local function playback_tools(c, p, stats, width, height, inlineBadges)
+    local menu = state.get("playbackMenu") or ""
+    local mouse = ui.getInput()
+    local step = width >= 980 and 44 or width >= 520 and 40 or math.min(36,math.floor((width-12)/5))
+    local pad = width >= 520 and 14 or 6
+    local h, y = 36, 856
+    local transport, tools, overflow = {}, {}, {}
+    local muted, fullscreen = p.muted=="true", p.fullscreen=="true"
+    local volume = tonumber(p.volume) or 0
+    local percent = string.format("%d%%", math.floor(volume*100+.5))
+    local recordingV, recordingA = p.recordingVideo=="true", p.recordingAudio=="true"
+    local downloading = p.downloading=="true"
+    local network = p.network=="true" or downloading
+    local dp = math.max(0,math.min(1,tonumber(p.downloadProgress) or 0))
+    local playing = p.state=="playing"
+    local speed = tonumber(p.speed) or 1
+    local qualities = ui.getData("qualities") or {}
+    local function add(group, icon, label, action, priority, checked, theme)
+        local item = {icon=icon, text=label, action=action, checked=checked, theme=theme,
+                      w=step, priority=priority}
+        if group then group[#group+1] = item end
+        return item
+    end
+    local function popup(group, icon, label, name, priority)
+        local item = add(group,icon,label,"setUiState",priority,menu==name)
+        item.menu = name
+        return item
+    end
+    local function caption(label, tip, name, w, priority)
+        local item = popup(tools,nil,label,name,priority)
+        item.tooltip, item.w = tip, w
+    end
+
+    add(transport,"tracks",ui.tr("Tracks [T]"),"toggleTracks",5)
+    add(transport,playing and "pause" or "play",ui.tr(playing and "PAUSE" or "PLAY").."  [Space]","togglePlayback")
+    add(transport,"stop",ui.tr("STOP"),"stop",6)
+    add(transport,"video",ui.tr(recordingV and "Stop recording video" or "REC V"),"toggleVideoRecording",1,recordingV,"stateError")
+    add(transport,"audio",ui.tr(recordingA and "Stop recording audio" or "REC A"),"toggleAudioRecording",1,recordingA,"stateError")
+    add(tools,"info",ui.tr("INFO").."  [I]","toggleMediaInfo",2,p.showMediaInfo=="true")
+    add(tools,"stats",ui.tr("STATS").."  [S]","toggleStats",2,p.showStats=="true")
+    if (p.danmaku or "")~="" then
+        add(tools,"danmaku",p.danmaku.."  [D]","toggleDanmaku",nil,p.danmakuEnabled=="true","#00AEEC")
+    end
+    if #qualities>0 then
+        local label = p.qualitySwitching=="true" and "..." or (p.quality~="" and p.quality or ui.tr("Quality"))
+        local short = label:match("%d+[Pp]") or label:match("%d+[Kk]")
+        caption(width<800 and short or label,ui.tr("Quality").."  "..label,"quality",width>=800 and 88 or 62,9)
+    end
+    caption(string.format("%g×",speed),ui.tr("Speed"),"speed",54,7)
+    popup(tools,"brightness",ui.tr("Brightness"),"brightness",4)
+    add(tools,"settings",ui.tr("SETTINGS"),"openSettings",8)
+    local sound = add(tools,muted and "muted" or "volume",ui.tr(muted and "Unmute" or "Mute").."  [M]  "..percent,"toggleMute",10)
+    sound.value = volume
+    local slider = {w=width>=980 and 150 or 116, priority=3}
+    tools[#tools+1] = slider
+    add(tools,fullscreen and "restore" or "fullscreen",ui.tr(fullscreen and "Exit fullscreen" or "Fullscreen").."  [F]","toggleFullscreen")
+
+    local function total(group)
+        local w = 0
+        for _,v in ipairs(group) do if not v.hidden then w=w+v.w end end
+        return w
+    end
+    local left = pad + (network and step or 0)
+    local badgeSpace = inlineBadges and badgeWidth+12 or 0
+    local available = width-left-pad-badgeSpace
+    -- Smaller priorities move first, and paired buttons move together.
+    if total(transport)+total(tools)>available then
+        local more = popup(nil, "more",ui.tr("More controls"),"more")
+        table.insert(tools,1,more)
+        for priority=1,10 do
+            for _,group in ipairs({transport,tools}) do
+                for _,item in ipairs(group) do
+                    if item.priority==priority then
+                        item.hidden=true
+                        if item~=slider then overflow[#overflow+1]=item end
+                    end
+                end
+            end
+            if total(transport)+total(tools)<=available then break end
+        end
+    end
+    local right = width-pad-total(tools)
+    local middle = math.floor(math.min((width-total(transport))/2, right-total(transport)-24))
+    middle = math.max(left+badgeSpace,middle)
+    if inlineBadges then pipeline_badges(c,stats,middle-badgeSpace,y) end
+    local function button(item,x,top,w,buttonH)
+        local payload
+        if item.menu then
+            payload={key="playbackMenu",value=menu==item.menu and "" or item.menu}
+            item.center = x+w/2
+        end
+        local activeMenu = item.menu and item.checked
+        c.add("button",x+1,top,w-2,buttonH or h,{icon=item.icon,text=activeMenu and item.icon and "" or item.text,
+            tooltip=activeMenu and "" or item.tooltip,
+            flat=not item.icon,checked=item.checked,theme=item.theme,action=item.action,
+            payload=payload,value=item.value,size=17,ellipsis=true})
+    end
+    local function volumeBar(x,top,w)
+        local len = w-50
+        local tint = muted and "textMuted" or "accentPrimary"
+        c.rect(x+5,top+16,len,4,"linePrimary",.7,false,2)
+        if volume>0 then c.rect(x+5,top+16,len*volume,4,tint,1,false,2) end
+        c.dot(x+5+len*volume,top+18,5,muted and "textSecondary" or "textPrimary")
+        c.add("slider",x+5,top+3,len,30,{id="playerVolume",value=volume,min=0,max=1,invisible=true})
+        c.text(percent,x+len+12,top+23,38,14,"textSecondary","center")
+    end
+    local function row(group,x)
+        for _,item in ipairs(group) do
+            if not item.hidden then
+                if item==slider then volumeBar(x,y,item.w) else button(item,x,y,item.w) end
+                x=x+item.w
+            end
+        end
+    end
+    row(transport,middle)
+    row(tools,right)
+
+    local download
+    if network then
+        download = downloading and popup(nil,"download",ui.tr("Download"),"download")
+            or add(nil,"download",ui.tr("Download"),"download")
+        button(download,pad,y,step)
+        if downloading then
+            c.rect(pad+4,894,step-8,2,"linePrimary")
+            c.rect(pad+4,894,(step-8)*dp,2,"accentPrimary")
+        end
+    end
+    local function downloadStatus(x,top,w)
+        local label = p.downloadMode=="LIVE" and ui.tr("LIVE SAVE")
+                   or (dp<=0 and ui.tr("PROBING") or string.format(ui.tr("%d%% · VOD"),math.floor(dp*100)))
+        c.rect(x,top+3,w-80,30,"bgPanelRaised")
+        c.rect(x,top+3,(w-80)*dp,30,"accentPrimary",.22)
+        c.text(label,x,top+22,w-80,12,"textPrimary","center")
+        local paused = p.downloadPaused=="true"
+        button(add(nil,paused and "play" or "pause",ui.tr(paused and "Resume download" or "Pause download"),"toggleDownloadPause"),x+w-80,top,40)
+        button(add(nil,"cancel",ui.tr("Cancel download"),"cancelDownload"),x+w-40,top,40)
+    end
+    local downloadSpace = middle-left-badgeSpace
+    if downloading and downloadSpace>=194 then
+        downloadStatus(left+4,y,184)
+        if downloadSpace>=330 then
+            c.text(p.downloadRate,left+190,869,downloadSpace-196,12,"accentPrimary")
+            c.text(p.downloadDetail,left+190,887,downloadSpace-196,11,"textSecondary")
+        end
+    end
+
+    if recordingV or recordingA then
+        local parts={}
+        local function recLabel(prefix, seconds, bytes)
+            local t, size=math.floor(tonumber(seconds) or 0),tonumber(bytes) or 0
+            local amount=size<1024*1024 and string.format("%.0fKB",size/1024) or string.format("%.1fMB",size/1048576)
+            parts[#parts+1]=string.format("%s %02d:%02d %s",prefix,math.floor(t/60),t%60,amount)
+        end
+        if recordingV then recLabel("V",p.recordingVideoTime,p.recordingVideoSize) end
+        if recordingA then recLabel("A",p.recordingAudioTime,p.recordingAudioSize) end
+        c.rect(8,784,math.min(width-16,#parts*145+26),26,"bgVoid",.85,false,7)
+        c.dot(20,797,4,"stateError")
+        c.text(table.concat(parts,"  ·  "),30,801,width-36,12,"textPrimary")
+    end
+    if menu=="" then return end
+    local center
+    for _,item in ipairs(tools) do if menu==item.menu then center=item.center end end
+    if menu=="download" and downloading then center=download.center end
+    if not center then
+        -- A resize may move the active control into the overflow panel.
+        for _,item in ipairs(overflow) do
+            if item.menu==menu then center=tools[1].center end
+        end
+    end
+    local function panel(w,ph)
+        local x = math.max(6,math.min(width-w-6,center-w/2))
+        -- On short windows let the panel cover the seek strip, never the status row.
+        local top = math.min(814-ph,math.max(804-ph,904-height))
+        if p.showStats=="true" and (menu=="speed" or menu=="quality" or menu=="brightness") then
+            local scale=overlay_scale(width,height,p,statsWidth,statsHeight)
+            local edge=width-10-statsWidth*scale
+            local left=p.showMediaInfo=="true" and 10+400*overlay_scale(width,height,p,400,1) or 0
+            if height-900+top < 6+statsHeight*scale and edge-left >= w+20 then
+                x=math.min(x,edge-w-10)
+            end
+        end
+        c.rect(x,top+3,w,ph,"#000000",.23,false,11)
+        c.rect(x,top,w,ph,"#0D172B",.97,false,11)
+        c.rect(x,top,w,ph,"textSecondary",.16,true,11)
+        return x,top
+    end
+    local function close() state.set("playbackMenu","") end
+    local function inside(x,top,w,ph)
+        local my = mouse.y-height+900
+        return mouse.x>=x and mouse.x<=x+w and my>=top and my<=top+ph
+    end
+    -- A button action is dispatched after layout, so a new menu can replace
+    -- this one on the same click. Keep slider drags inside their panel alive.
+    if mouse.clicked then close() end
+    if not center then close(); return end
+    if menu=="brightness" then
+        local len=math.max(32,math.min(114,height-156))
+        local x,top=panel(64,len+50)
+        if mouse.clicked and inside(x,top,64,len+50) then state.set("playbackMenu",menu) end
+        local value=math.max(.25,math.min(2,tonumber(p.brightness) or 1))
+        local fill=(value-.25)/1.75*len
+        c.rect(x+30,top+16,4,len,"linePrimary",.7,false,2)
+        c.rect(x+30,top+16+len-fill,4,fill,"accentPrimary",1,false,2)
+        c.dot(x+32,top+16+len-fill,5,"textPrimary")
+        c.add("slider",x+12,top+16,40,len,{id="playerBrightness",value=value,min=.25,max=2,vertical=true,invisible=true})
+        c.text(string.format("%d%%",math.floor(value*100+.5)),x,top+len+39,64,16,"textPrimary","center")
+    elseif menu=="download" then
+        local w=math.min(308,width-12)
+        local x,top=panel(w,94)
+        if mouse.clicked and inside(x,top,w,94) then state.set("playbackMenu",menu) end
+        downloadStatus(x+10,top+3,w-20)
+        c.text(p.downloadRate,x+12,top+52,w-24,12,"textPrimary")
+        c.text(p.downloadDetail,x+12,top+69,w-24,12,"textSecondary")
+        local chain="D:"..(p.downloadDecoder or "").."  E:"..(p.downloadEncoder or "").."  ZC:"..(p.downloadZeroCopy or "")
+        c.text(chain,x+12,top+86,w-24,11,"textSecondary")
+    elseif menu=="more" then
+        local cols=math.max(1,math.min(5,math.floor((width-28)/44)))
+        local rows=math.ceil(#overflow/cols)
+        local w=math.min(width-12,math.max(slider.hidden and 200 or 0,math.min(cols,#overflow)*44)+16)
+        local barH=slider.hidden and (height<200 and 28 or 36) or 0
+        local inset=height<214 and 2 or 7
+        local pitch=math.max(30,math.min(42,math.floor((height-88-barH-2*inset)/rows)))
+        local x,top=panel(w,rows*pitch+barH+2*inset)
+        for i,item in ipairs(overflow) do
+            button(item,x+8+((i-1)%cols)*44,top+inset+math.floor((i-1)/cols)*pitch,44,math.min(h,pitch-1))
+        end
+        if slider.hidden then
+            local barY=top+rows*pitch+inset
+            if mouse.clicked and inside(x,barY,w,barH) then state.set("playbackMenu",menu) end
+            volumeBar(x+10,barY+(barH-36)/2,w-20)
+        end
+    elseif menu=="quality" or menu=="speed" then
+        local options={}
+        if menu=="quality" then
+            for _,q in ipairs(qualities) do
+                options[#options+1]={label=q.label,active=q.label==p.quality,action="setQuality",payload={index=q.index}}
+            end
+        else
+            for _,v in ipairs({16,8,4,2,1.5,1.25,1,.75,.5}) do
+                if v<=(tonumber(p.maxSpeed) or 1) then
+                    options[#options+1]={label=string.format("%g×",v),active=math.abs(v-speed)<.01,action="setSpeed",payload={value=tostring(v)}}
+                end
+            end
+        end
+        local rows=math.max(1,math.min(#options,math.floor((height-116)/32)))
+        local cols=math.ceil(#options/rows)
+        -- Fill speed rows left to right so slower rates stay below faster ones
+        -- even when the window is too short for a single column.
+        if menu=="speed" and cols>1 then rows=math.ceil(#options/cols) end
+        local colW=math.min(menu=="quality" and 152 or 88,(width-24)/cols)
+        local x,top=panel(colW*cols+12,rows*32+12)
+        for i,opt in ipairs(options) do
+            local col,row=math.floor((i-1)/rows),(i-1)%rows
+            if menu=="speed" then col,row=(i-1)%cols,math.floor((i-1)/cols) end
+            local ox=x+6+col*colW
+            local oy=top+6+row*32
+            if opt.active then
+                c.rect(ox,oy,colW,31,"accentPrimary",.10,false,6)
+                c.line(ox+8,oy+16,ox+12,oy+20,"accentPrimary",2)
+                c.line(ox+12,oy+20,ox+20,oy+11,"accentPrimary",2)
+            end
+            c.add("button",ox+2,oy,colW-4,31,{text=opt.label,action=opt.action,payload=opt.payload,
+                checked=opt.active,flat=true,size=17,ellipsis=true})
+        end
+    end
+end
+
+-- Scale the large overlay panels independently of the playback dock.
 local function player_scale(width, height)
     return math.min(1, width/1440, height/900)
 end
 
+-- Paired overlays keep a clear gap even on narrow windows.
+local function overlay(width,height,p,W,H,right,title,status,action)
+    local s=overlay_scale(width,height,p,W,H)
+    local function S(v) return v*s end
+    local x0=right and width-10-S(W) or 10
+    local c=canvas(width,height,function(x) return x0+S(x) end,function(y) return 6+S(y) end,S)
+    local text,muted="textPrimary","#B8CAE3"
+    local function label(str,x,y,w,size,color,align)
+        c.add("text",x,y-12,w,24,{content=str,size=S(size),color=color or text,
+            textAlign=align or "left",ellipsis=true})
+    end
+    c.rect(0,0,W,H,"#070D22",.96,false,6)
+    c.rect(0,0,W,43,"bgPanelRaised",1,false,6)
+    c.rect(0,0,W,H,right and "accentSecondary" or "accentPrimary",1,true,6,2)
+    c.rail(1,43,W-2,"panelHeader",1.5)
+    label(ui.tr(title),18,22,210,20)
+    label(status,230,22,W-276,15,"accentPrimary","right")
+    c.line(W-31,17,W-21,27,muted,1.6); c.line(W-31,27,W-21,17,muted,1.6)
+    c.hit(action,nil,W-43,5,36,34)
+    return c,label
+end
+
+local function media_panel(width,height,p)
+    local info=(ui.getData("mediaInfo") or {})[1] or {}
+    local function n(key) return tonumber(info[key]) or 0 end
+    local function present(v) return v and v~="" end
+    local function join(a,b)
+        if not present(a) then return b end
+        return present(b) and a.." · "..b or a
+    end
+    local function rate(bps)
+        if bps>=1000000 then return string.format("%.2f Mbps",bps/1000000) end
+        if bps>0 then return string.format("%.0f kbps",bps/1000) end
+    end
+    local function bytes(b)
+        if b>=1e9 then return string.format("%.2f GB",b/1e9) end
+        if b>=1e6 then return string.format("%.1f MB",b/1e6) end
+        if b>0 then return string.format("%.1f KB",b/1e3) end
+    end
+    local function codec(name,profile)
+        local names={h264="H.264",hevc="HEVC",h265="HEVC"}
+        return join(names[name] or string.upper(name or ""),profile)
+    end
+    local format=info.format or ""
+    if format:find("mp4",1,true) then
+        local brand=(info.brand or ""):match("^%S+")
+        format=({qt="MOV",M4A="M4A",M4V="M4V"})[brand] or (brand and "MP4" or "MOV / MP4")
+    elseif format=="matroska,webm" then
+        format=(info.title or ""):lower():match("%.webm$") and "WebM" or "Matroska"
+    else
+        format=string.upper(format:match("^[^,]+") or "")
+    end
+
+    -- Measure only populated rows. A section uses the same header and icon
+    -- whether its source is a local container or an independent DASH stream.
+    local rows,H={},85
+    local function row(key,value,key2,value2)
+        if not present(value) then key,value,key2,value2=key2,value2,nil,nil end
+        if not present(value) then return end
+        rows[#rows+1]={key=key,value=value,key2=key2,value2=value2,y=H+5}
+        H=H+25
+    end
+    local function section(video,key,value)
+        rows[#rows+1]={video=video,key=key,value=value or "",y=H+16}
+        H=H+38
+    end
+    local duration=tonumber(p.duration) or 0
+    local web=present(info.platform) or present(info.uploader)
+    if web then
+        row("Uploader",info.uploader,"Published",info.uploadDate)
+        row("Views",n("views")>=0 and info.views,"Quality",p.quality)
+    end
+    if n("width")==0 then
+        row("Artist",info.artist)
+        row("Album",info.album)
+    end
+    row("Duration",duration>0 and format_clock(duration),"File size",bytes(n("fileSize")))
+    row("Total rate",rate(n("bitrate")),"Sub tracks",n("subtitles")>0 and info.subtitles)
+    if n("width")>0 or present(info.videoCodec) then
+        local name=codec(info.videoCodec,info.videoProfile)
+        if (info.videoCodec=="h264" or info.videoCodec=="hevc") and present(info.level) then
+            name=name.."  L"..info.level
+        end
+        section(true,"Video",name)
+        local size=n("width")>0 and info.width.." × "..info.height
+        row("Resolution",size,"Aspect",info.aspect)
+        row("Frame rate",n("fps")>0 and string.format("%.2f fps",n("fps")),"Bitrate",rate(n("videoRate")))
+        local frames=n("frames")>0 and (info.estimatedFrames=="true" and "~" or "")..info.frames
+        local gop=n("gop")>0 and n("fps")>0 and string.format("%d (%.2f s)",n("gop"),n("gop")/n("fps"))
+        row("GOP",gop,"Frames",frames)
+        row("Pixel format",info.pixels,"Bit depth",n("depth")>0 and info.depth.." bit")
+        local range=({pc=ui.tr("Full"),tv=ui.tr("Limited")})[info.range]
+        local colors={bt709="BT.709",bt2020="BT.2020",bt2020nc="BT.2020 NCL",bt2020c="BT.2020 CL",
+            smpte2084="PQ",["arib-std-b67"]="HLG",["iec61966-2-1"]="sRGB"}
+        row("Matrix",colors[info.matrix] or info.matrix,"Range",range)
+        row("Primaries",colors[info.primaries] or info.primaries,
+            "Transfer",colors[info.transfer] or info.transfer)
+    end
+    if n("audioCount")>0 then
+        local track=n("audioNumber")>0 and info.audioNumber.." / "..info.audioCount or ""
+        section(false,"Audio",join(track,codec(info.audioCodec,info.audioProfile)))
+        local sample=n("sampleRate")>0 and string.format("%g kHz",n("sampleRate")/1000)
+        row("Sample rate",sample,"Bitrate",rate(n("audioRate")))
+        local layout=({mono=ui.tr("Mono"),stereo=ui.tr("Stereo")})[info.channelLayout] or info.channelLayout
+        local channels=n("channels")>0 and info.channels or ""
+        if present(layout) and layout~=channels.." channels" then channels=join(channels,layout) end
+        row("Channels",channels,"Samples",info.sampleFormat)
+        local lang=(info.language or ""):lower()
+        local names={zho="Chinese",chi="Chinese",zh="Chinese",eng="English",en="English",
+            jpn="Japanese",ja="Japanese",kor="Korean",ko="Korean"}
+        row("Language",names[lang] and ui.tr(names[lang]) or (lang~="und" and lang))
+    end
+    local W=400
+    local status=join(info.platform,format)
+    local c,label=overlay(width,height,p,W,H+8,false,"Media information",status or "","toggleMediaInfo")
+    local muted,accent="#B8CAE3","accentPrimary"
+    local title=present(info.title) and info.title or ui.tr("Network stream")
+    label(title,18,65,W-36,18)
+    local function field(key,value,x,y,w)
+        label(ui.tr(key),x,y,79,15,muted)
+        label(value,x+78,y,w-78,16,nil,"right")
+    end
+    for _,r in ipairs(rows) do
+        local y=r.y
+        if r.video~=nil then
+            c.rect(18,y-19,W-36,1,"accentSecondary",.4,false,0)
+            if r.video then
+                c.rect(19,y-7,18,13,accent,1,true,2,1.6)
+                c.line(24,y+9,32,y+9,accent,1.6)
+            else
+                for i,h in ipairs({3,6,9,5,2}) do
+                    local x=16+i*4
+                    c.line(x,y-h,x,y+h,accent,1.9)
+                end
+            end
+            label(ui.tr(r.key),47,y,85,18,accent)
+            label(r.value,132,y,W-150,17,nil,"right")
+        elseif present(r.value2) then
+            field(r.key,r.value,18,y,180)
+            field(r.key2,r.value2,214,y,168)
+        else
+            field(r.key,r.value,18,y,W-36)
+        end
+    end
+    return c.finish()
+end
+
+-- The graph is the host's network traffic. Media throughput counts only
+-- this player's reads, so cached playback can legitimately show zero.
+local function stats_panel(width,height,p,stats)
+    local history=ui.getData("networkHistory") or {}
+    local W,H=statsWidth,statsHeight
+    local stateKey=p.state=="playing" and "Playing" or p.state=="paused" and "Paused" or "Stopped"
+    local c,label=overlay(width,height,p,W,H,true,"Playback statistics",ui.tr(stateKey),"toggleStats")
+    local text,muted="textPrimary","#B8CAE3"
+    local orange,blue="#FFAA28","#3295FF"
+    local function divider(y) c.rect(18,y,W-36,1,"accentSecondary",.35,false,0) end
+    local function speed(bytes)
+        if not bytes or bytes<0 then return "--","KB/s" end
+        local rate,unit=bytes/1000,"KB/s"
+        if rate>=1000 then rate,unit=rate/1000,"MB/s" end
+        return string.format(rate<10 and "%.2f" or "%.1f",rate),unit
+    end
+    local function metric(y,name,value,unit,color)
+        label(ui.tr(name),47,y,116,17,muted)
+        label(value,164,y,105,21,color,"right")
+        label(unit,277,y,65,16,muted,"right")
+    end
+    label(ui.tr("System network"),18,61,174,16,muted)
+    label(ui.tr("Last 30 seconds"),196,61,146,14,muted,"right")
+    for i=0,2 do c.rect(18,81+32*i,W-36,1,"lineSubtle",1,false,0) end
+    local peak=1
+    for _,v in ipairs(history) do peak=math.max(peak,tonumber(v.up),tonumber(v.down)) end
+    local function graph(key,color)
+        local px,py
+        for i,v in ipairs(history) do
+            local rate=tonumber(v[key])
+            local x=341-(#history-i)*322/29
+            if rate and rate>=0 then
+                local y=145-62*rate/peak
+                if px then c.line(px,py,x,y,color,2.3) end
+                px,py=x,y
+                if i==#history then c.dot(x,y,2.6,color) end
+            else
+                px,py=nil,nil
+            end
+        end
+    end
+    graph("up",orange); graph("down",blue)
+    local latest=history[#history] or {}
+    local function arrow(y,dir,color)
+        c.line(27,y-8,27,y+8,color,2)
+        c.line(20,y,27,y+dir*7,color,2); c.line(27,y+dir*7,34,y,color,2)
+    end
+    arrow(166,-1,orange); arrow(193,1,blue)
+    local up,upUnit=speed(tonumber(latest.up))
+    local down,downUnit=speed(tonumber(latest.down))
+    metric(166,"Upload",up,upUnit,orange)
+    metric(193,"Receive",down,downUnit,blue)
+    divider(212)
+    label("FluxPlayer",18,231,145,16,muted)
+    label(ui.tr("100% = 1 core"),164,231,178,14,muted,"right")
+    -- Memory chip and CPU activity, aligned with the transfer arrows.
+    c.rect(20,249,14,14,text,1,true,3,1.6)
+    c.rect(24,253,6,6,text,1,true,1,1.4)
+    for i=-1,1 do
+        local a=27+i*4
+        c.line(a,246,a,249,text,1.5); c.line(a,263,a,266,text,1.5)
+        c.line(17,256+i*4,20,256+i*4,text,1.5); c.line(34,256+i*4,37,256+i*4,text,1.5)
+    end
+    c.line(17,283,22,283,text,1.8); c.line(22,283,25,275,text,1.8)
+    c.line(25,275,30,291,text,1.8); c.line(30,291,33,283,text,1.8); c.line(33,283,37,283,text,1.8)
+    local memory,cpu=tonumber(stats.memory) or -1,tonumber(stats.cpu) or -1
+    metric(256,"Memory (RSS)",memory>=0 and string.format("%.1f",memory/1000000) or "--","MB",text)
+    metric(283,"CPU",cpu>=0 and string.format("%.1f",cpu) or "--","%",text)
+    divider(302)
+    -- The entire machine, independent of the current playback path.
+    label(ui.tr("System media engines"),18,321,218,16,muted)
+    label(ui.tr("Active time"),239,321,103,14,muted,"right")
+    local function engine(x,key,value,color)
+        local percent=tonumber(value) or -1
+        label(ui.tr(key),x,345,79,16,muted)
+        label(percent>=0 and string.format("%.1f%%",percent) or "--",
+            x+78,345,74,18,percent>=0 and color or muted,"right")
+        c.rect(x,360,152,5,"lineSubtle",1,false,2.5)
+        if percent>0 then c.rect(x,360,152*math.min(1,percent/100),5,color,1,false,2.5) end
+    end
+    engine(18,"Decode",stats.decodeActivity,"accentPrimary")
+    engine(190,"Encode",stats.encodeActivity,"#BF86FF")
+    divider(378)
+    local function pair(y,key,val,x)
+        x=x or 18
+        local w=x==18 and 158 or 144
+        label(ui.tr(key),x,y,68,15,muted)
+        label(val,x+66,y,w-66,15,text,"right")
+    end
+    local rate,unit=speed(tonumber(stats.mediaRate))
+    local media=p.network=="true" and (rate.." "..unit) or ui.tr("Local file")
+    pair(397,stats.estimated=="true" and "Est. input" or "Media I/O",media)
+    pair(397,"Buffered",string.format("%.1f s",(tonumber(p.duration) or 0)*(tonumber(p.bufferedRatio) or 0)),188)
+    pair(419,"FPS",string.format("%.1f",tonumber(stats.fps) or 0))
+    pair(419,"Dropped",stats.dropped or "0",188)
+    pair(441,"Bitrate",string.format("%.2f Mbps",tonumber(stats.bitrate) or 0))
+    pair(441,"Queue V/A",(stats.videoQueue or "0").." / "..(stats.audioQueue or "0"),188)
+    divider(460)
+    local function detail(y,key,value)
+        label(ui.tr(key),18,y,90,15,muted)
+        label(value,112,y,230,15,text,"right")
+    end
+    detail(480,"Decoder",ui.tr(stats.hardware=="true" and "Hardware" or "Software").." · "..(stats.backend or ""))
+    detail(507,"Device",stats.device or "--")
+    detail(534,"Zero-copy",ui.tr(stats.zeroCopy=="true" and "Active" or "Inactive"))
+    detail(561,"Path",stats.path or "--")
+    return c.finish()
+end
+
+local function playback_layers(width,height,p,stats)
+    local layers={layout="absolute",width=width,height=height}
+    if height>100 and width>30 then
+        if p.showMediaInfo=="true" then layers[#layers+1]=media_panel(width,height,p) end
+        if p.showStats=="true" then layers[#layers+1]=stats_panel(width,height,p,stats) end
+    end
+    return layers
+end
+
 local function render_player()
     local width, height = ui.getWindowSize()
-    local scale = player_scale(width, height)
-    local S = function(v) return v*scale end
-    local X = function(v) return (width-S(1440))/2+S(v) end
-    local Y = function(v) return height-S(900-v) end
-    local anchor = 0
-    local c = canvas(width, height, function(v) return anchor+S(v) end, Y, S)
+    local function identity(v) return v end
+    local c = canvas(width,height,identity,function(y) return height-900+y end,identity)
     local p = (ui.getData("player") or {})[1] or {}
     local stats = (ui.getData("statistics") or {})[1] or {}
-    local info = (ui.getData("mediaInfo") or {})[1] or {}
     local n = function(v) return tonumber(v) or 0 end
-    -- Edge-anchored groups keep SVG insets; only the seek track stretches.
-    local dockW = width/scale
+    -- Keep a wide grab area around the thin seek track.
+    local dockW = width
     c.rect(0, 812, dockW, 88, "#070D22", 0.92, false, 0)
     c.rail(0, 813, dockW, "dockEdge", 2)
-    -- 8px gap, a 192px time column, and an 8px right inset.
-    local seekW = dockW-216
+    local inlineBadges = width>=1100
+    local timeW = width>=520 and 194 or (width>=310 and 128 or 112)
+    local timeY = inlineBadges and 821 or 835
+    local seekY = inlineBadges and 831 or 825
+    local seekX = inlineBadges and 8 or 8+badgeWidth+12
+    local seekW = math.max(1,dockW-seekX-(inlineBadges and timeW+16 or 8))
+    if not inlineBadges then
+        pipeline_badges(c,stats,8,818)
+    end
     local progress = math.max(0, math.min(1, n(p.progress)))
     local preview = tonumber(p.seekPreviewProgress) or -1
     local ratio = n(p.seekPreviewRatio)
     if preview >= 0 and ratio > 0 then
         local pw = math.min(240, 135*ratio, dockW-16)
-        local px = math.max(8, math.min(dockW-pw-8, 8+seekW*preview-pw/2))
+        local px = math.max(8, math.min(dockW-pw-8, seekX+seekW*preview-pw/2))
         c.add("image", px, 792-pw/ratio, pw, pw/ratio, {path="texture:seekPreview"})
     end
-    c.rect(8, 819, seekW, 16, "bgPanelRaised", 1, false, 2)
+    c.rect(seekX, seekY-3, seekW, 6, "lineSubtle", 1, false, 3)
     for _, range in ipairs(ui.getData("cachedRanges") or {}) do
         local left = math.max(progress, tonumber(range.startRatio) or 1)
         local right = math.min(1, tonumber(range.endRatio) or 0)
         if right > left and seekW > 0 then
-            c.rect(8+seekW*left, 819, seekW*(right-left), 16, "#969696", 0.6, false, 0)
+            c.rect(seekX+seekW*left, seekY-3, seekW*(right-left), 6, "textSecondary", .32, false, 3)
         end
     end
     local buffered = n(p.bufferedRatio)
     if buffered > 0 and progress < 1 then
         -- 短缓存也要露出播放头（半径 5）。
         local cachedW = math.min(seekW*(1-progress), math.max(8, seekW*buffered))
-        c.rect(8+seekW*progress, 819, cachedW, 16, "#969696", 1, false, 2)
+        c.rect(seekX+seekW*progress, seekY-3, cachedW, 6, "textSecondary", .48, false, 3)
     end
-    c.rect(8, 819, seekW, 16, "lineSubtle", 1, true, 2)
-    c.add("rectGradient", 8, 819, seekW*progress, 16, { colorTop = "accentPrimary", colorBottom = "accentSecondary", direction = "horizontal" })
-    c.dot(8+seekW*progress, 827, 12, "accentPrimary", 0.08)
-    c.dot(8+seekW*progress, 827, 8, "accentPrimary", 0.22)
-    c.dot(8+seekW*progress, 827, 5, "accentPrimary")
+    c.add("rectGradient", seekX, seekY-3, seekW*progress, 6, { colorTop = "accentPrimary", colorBottom = "accentSecondary", direction = "horizontal" })
+    c.dot(seekX+seekW*progress, seekY, inlineBadges and 12 or 10, "accentPrimary", 0.08)
+    c.dot(seekX+seekW*progress, seekY, 8, "accentPrimary", 0.22)
+    c.dot(seekX+seekW*progress, seekY, 5, "accentPrimary")
     if preview >= 0 then
-        local px = 8+seekW*preview
-        c.rect(px-1, 816, 2, 22, "#FFFFFF", 1, false, 0)
+        local px = seekX+seekW*preview
+        c.rect(px-1, seekY-10, 2, 20, "#FFFFFF", 1, false, 0)
         c.add("text", math.max(0, math.min(dockW-96, px-48)), 796, 96, 16, {
-            content = format_clock(preview*n(p.duration)), size = 12, baseline = S(12),
+            content = format_clock(preview*n(p.duration)), size = 12, baseline = 12,
             font = "mono", color = "textPrimary", textAlign = "center" })
     end
-    c.add("slider", 8, 819, seekW, 16, { id = "playerSeek", value = progress, min = 0, max = 1, invisible = true })
-    c.add("text", dockW-200, 819, 192, 16, {
-        content = (p.seeking == "true" and ui.tr("Seeking...").." " or "")..format_clock(p.current).." / "..format_clock(p.duration),
-        size = 12, baseline = S(12), font = "mono", color = "textPrimary", textAlign = "right" })
-    if p.network == "true" then c.button(ui.tr("Download"), "download", 8, 855, 72, 38, "accentSecondary") end
-    if p.downloading == "true" then
-        local dp = math.max(0, math.min(1, n(p.downloadProgress)))
-        c.rect(88, 855, 120, 38, "bgPanelRaised")
-        c.add("rectGradient", 88, 855, 120*dp, 38, { colorTop = "accentPrimary", colorBottom = "accentSecondary", direction = "horizontal", opacity = 0.26 })
-        -- 阶段文案与 C++ 版本一致：实时保存 / 探测中 / 百分比
-        local label = p.downloadMode == "LIVE" and ui.tr("LIVE SAVE")
-                   or (dp <= 0 and ui.tr("PROBING") or string.format(ui.tr("%d%% · VOD"), math.floor(dp*100)))
-        c.text(label, 88, 879, 120, 12, "textPrimary", "center")
-        c.button(p.downloadPaused == "true" and ">" or "II", "toggleDownloadPause", 212, 855, 24, 38)
-        c.button("×", "cancelDownload", 240, 855, 24, 38, "stateError")
-        c.text(p.downloadRate or "", 270, 869, 150, 12, "accentPrimary")
-        c.text(p.downloadDetail or "", 270, 888, 150, 11, "accentPrimary")
-        -- 第二行补上中转链路：remux 不经过像素帧，必须显示 BYPASS/N/A 而不是硬件零拷贝
-        local chain = "D:"..(p.downloadDecoder or "").." E:"..(p.downloadEncoder or "")
-                   .." ZC:"..(p.downloadZeroCopy or "")
-        if (p.downloadDecoder or "") ~= "" then
-            c.text(chain, 424, 879, 200, 10, "textMuted")
-        end
+    local open = state.get("playbackMenu")
+    if height>=236 or (open~="more" and open~="download") then
+        local grab = inlineBadges and 13 or 10
+        c.add("slider", seekX, seekY-grab, seekW, 2*grab, { id = "playerSeek", value = progress, min = 0, max = 1, invisible = true })
     end
-    if stats.hardware == "true" then
-        c.rect(427, 855, 38, 17, "accentPrimary", 0.12)
-        c.rect(427, 855, 38, 17, "accentPrimary", 0.48, true)
-        c.text(ui.tr("HW D"), 427, 867, 38, 9, "accentPrimary", "center")
-    end
-    -- Playback/recording currently remuxes packets, so no hardware encoder is active.
-    -- Keep the design's encoder status chip visible without implying HW encoding.
-    c.rect(469, 855, 38, 17, "accentSecondary", 0.05)
-    c.rect(469, 855, 38, 17, "accentSecondary", 0.25, true)
-    c.text(ui.tr("HW E"), 469, 867, 38, 9, "textMuted", "center")
-    if stats.zeroCopy == "true" then
-        c.rect(427, 876, 80, 17, "accentPrimary", 0.12)
-        c.rect(427, 876, 80, 17, "accentPrimary", 0.48, true)
-        c.dot(436, 884.5, 3, "accentPrimary")
-        c.text(ui.tr("ZERO-COPY"), 443, 888, 61, 9, "accentPrimary", "center")
-    end
-    anchor = (width-S(1440))/2
-    c.button(ui.tr("Tracks [T]"), "toggleTracks", 511,855,65,38,nil,nil,nil,10)
-    c.button("", "togglePlayback", 580, 855, 80, 38)
-    if p.state == "playing" then
-        c.line(616,866,616,882,"accentPrimary",3); c.line(624,866,624,882,"accentPrimary",3)
-    else
-        c.line(615,866,627,874,"accentPrimary",3); c.line(627,874,615,882,"accentPrimary",3); c.line(615,882,615,866,"accentPrimary",3)
-    end
-    c.button("", "stop", 668, 855, 60, 38, "accentSecondary")
-    c.rect(693,867,11,11,"accentSecondary",1,false,0)
-    c.button((p.recordingVideo == "true" and "* " or "")..ui.tr("REC V"), "toggleVideoRecording", 736,855,70,38,"stateError",nil,p.recordingVideo == "true" and 0.18 or 0.04)
-    c.button((p.recordingAudio == "true" and "* " or "")..ui.tr("REC A"), "toggleAudioRecording", 814,855,60,38)
-    -- 录制计时器：C++ 只给秒数与字节数，排版由皮肤决定（原来这行文字在 C++ 里拼）
-    if p.recordingVideo == "true" or p.recordingAudio == "true" then
-        local function recLabel(prefix, seconds, bytes)
-            local total=math.floor(n(seconds))
-            local size=n(bytes)
-            local amount = size < 1024*1024
-                and string.format("%.0fKB", size/1024)
-                or  string.format("%.1fMB", size/(1024*1024))
-            return string.format("%s %02d:%02d %s", prefix, math.floor(total/60), total%60, amount)
-        end
-        local parts={}
-        if p.recordingVideo == "true" then
-            parts[#parts+1]=recLabel("V", p.recordingVideoTime, p.recordingVideoSize)
-        end
-        if p.recordingAudio == "true" then
-            parts[#parts+1]=recLabel("A", p.recordingAudioTime, p.recordingAudioSize)
-        end
-        c.text(table.concat(parts," | "),884,879,180,11,"stateError")
-    end
-    -- HUD toggles occupy the otherwise empty dock gap, not an extra row.
-    c.button(ui.tr("INFO"), "toggleMediaInfo", 918,855,60,38)
-    c.button(ui.tr("STATS"), "toggleStats", 986,855,60,38,"accentSecondary")
-    -- Right tools and their popups move together without stretching buttons/icons.
-    anchor = width-S(1440)
-    c.button(p.quality ~= "" and p.quality or ui.tr("Quality"), "setUiState",1090,855,60,38,nil,{key="qualityMenu",value=state.get("qualityMenu")=="true" and "false" or "true"})
-    c.button(n(p.speed)==1 and ui.tr("Speed") or string.format("%gx", n(p.speed)), "setUiState",1154,855,60,38,nil,{key="speedMenu",value=state.get("speedMenu")=="true" and "false" or "true"})
-    if state.get("speedMenu") == "true" then
-        -- Refresh from the native capability estimate every frame, including while open.
-        local maxSpeed = tonumber(p.maxSpeed) or 1
-        local speeds = {}
-        for _, speed in ipairs({0.5,0.75,1,1.25,1.5,2,4,8,16}) do
-            if speed <= maxSpeed then speeds[#speeds + 1] = speed end
-        end
-        local menuHeight = #speeds * 26 + 4
-        c.rect(1136,847-menuHeight,68,menuHeight,"bgPanelRaised",0.96,false,4)
-        c.rect(1136,847-menuHeight,68,menuHeight,"accentPrimary",0.68,true,4)
-        for i, speed in ipairs(speeds) do
-            c.button(string.format("%gx",speed),"setSpeed",1140,847-i*26,60,24,nil,
-                {value=tostring(speed)},math.abs(n(p.speed)-speed)<0.01 and 0.18 or 0.04)
-        end
-    end
-    if state.get("qualityMenu") == "true" then
-        local qualities = ui.getData("qualities") or {}
-        if #qualities == 0 then c.text(ui.tr("Source quality"),1050,842,150,11,"textMuted") end
-        for i, quality in ipairs(qualities) do
-            c.button(quality.label,"setQuality",1050,847-i*28,100,26,nil,{index=quality.index})
-        end
-    end
-    c.button("", "setUiState",1218,855,26,38,nil,{key="brightnessPopup",value=state.get("brightnessPopup")=="true" and "false" or "true"})
-    c.rect(1227,870,8,8,"accentPrimary",1,true,4)
-    for i=0,7 do local a=i*math.pi/4; c.line(1231+8*math.cos(a),874+8*math.sin(a),1231+11*math.cos(a),874+11*math.sin(a),"accentPrimary",1.5) end
-    if state.get("brightnessPopup") == "true" then
-        c.rect(1206,685,50,162,"bgPanelRaised",0.96, false,4)
-        c.rect(1206,685,50,162,"accentPrimary",0.68,true,4)
-        local by=812-(math.max(0.25,math.min(2,n(p.brightness)))-0.25)/1.75*112
-        c.line(1231,700,1231,812,"accentPrimaryDim",3)
-        c.line(1231,by,1231,812,"accentPrimary",3); c.dot(1231,by,6,"accentPrimary")
-        c.add("slider",1215,700,32,112,{id="playerBrightness",value=n(p.brightness),min=0.25,max=2,vertical=true,invisible=true})
-        c.text(string.format("%d%%",math.floor(n(p.brightness)*100+0.5)),1206,835,50,10,"textPrimary","center")
-    end
-    c.button("", "openSettings",1248,855,26,38)
-    -- Eight teeth, defined here rather than a backend-specific gear drawing.
-    for i=0,7 do local a=i*math.pi/4; c.line(1261+8*math.cos(a),874.5+8*math.sin(a),1261+12*math.cos(a),874.5+12*math.sin(a),"accentPrimary",5) end
-    c.rect(1253,866.5,16,16,"accentPrimary",1,true,8,3)
-    c.dot(1261,874.5,3.1,"accentPrimary"); c.dot(1261,874.5,1.45,"bgVoid")
-    c.button("", "toggleMute",1278,855,26,38)
-    c.rect(1284,871,5,6,"accentPrimary",1,false,0)
-    c.line(1289,871,1294,867,"accentPrimary",2); c.line(1294,867,1294,881,"accentPrimary",2); c.line(1294,881,1289,877,"accentPrimary",2)
-    c.line(1297,869,1300,874,"accentPrimary",1); c.line(1300,874,1297,879,"accentPrimary",1)
-    if p.muted == "true" then c.line(1282,864,1301,884,"stateError",2) end
-    c.slider("playerVolume",n(p.volume),0,1,1308,855,120,38,"accentPrimary",true)
-
-    -- HUD coordinates are anchored to the top, independent of the dock's bottom anchor.
-    local function hudX(v)
-        if v < 720 then return S(v) end
-        return width-S(1440-v)
-    end
-    local hud = canvas(width,height,hudX,function(v) return S(v) end,S,"mono")
-    local hudText = "#FFFFFF"
-    local function panel(x,w,h,title,color,action)
-        hud.rect(x,10,w,h,"#070D22",0.96,false,6)
-        hud.rect(x,10,w,27,"bgPanelRaised",1,false,6)
-        hud.rect(x,10,w,h,color,1,true,6,2)
-        hud.text(title,x+12,29,w-40,12,hudText)
-        hud.text("x",x+w-22,29,14,12,hudText); hud.hit(action,nil,x+w-28,10,28,27)
-    end
-    if p.showMediaInfo == "true" then
-        local web = (info.platform or "") ~= "" or (info.uploader or "") ~= ""
-        panel(10,450,web and 405 or 293,"Media Info","accentPrimary","toggleMediaInfo")
-        hud.text("FILE: "..(info.filename or ""),24,59,424,12,hudText)
-        hud.line(22,69,448,69,"lineSubtle")
-        local y=91
-        if web then
-            hud.text("WEB VIDEO:",24,y,424,12,hudText)
-            for i,row in ipairs({"Platform   : "..(info.platform or ""),"Uploader   : "..(info.uploader or ""),"Views      : "..(info.views or ""),"Upload Date: "..(info.uploadDate or "")}) do hud.text(row,42,y+20+(i-1)*19,406,12,hudText) end
-            hud.line(22,182,448,182,"lineSubtle"); y=204
-        end
-        hud.text("VIDEO:",24,y,424,12,hudText)
-        local rows={"Resolution : "..(info.width or "0").."x"..(info.height or "0"),"Codec      : "..(info.videoCodec or "").." ("..(info.videoProfile or "")..")",string.format("FPS        : %.2f",n(info.fps)),string.format("GOP        : %d frames (%.2f sec)",n(info.gop),n(info.fps)>0 and n(info.gop)/n(info.fps) or 0)}
-        for i,row in ipairs(rows) do hud.text(row,42,y+19*i,406,12,hudText) end
-        hud.line(22,y+90,448,y+90,"lineSubtle")
-        hud.text("AUDIO:",24,y+112,424,12,hudText)
-        for i,row in ipairs({"Codec      : "..(info.audioCodec or "").." ("..(info.audioProfile or "")..")","Sample Rate: "..(info.sampleRate or "0").." Hz","Channels   : "..(info.channels or "0").." ("..(info.channelLayout or "")..")"}) do hud.text(row,42,y+112+19*i,406,12,hudText) end
-        hud.text("Duration   : "..format_clock(p.duration),24,y+189,424,12,hudText)
-    end
-    if p.showStats == "true" then
-        panel(1030,400,348,"Statistics","accentSecondary","toggleStats")
-        hud.text("PERFORMANCE:",1044,59,374,12,hudText)
-        hud.text(string.format("FPS        : %.0f",n(stats.fps)),1060,80,358,12,hudText)
-        hud.text(string.format("Bitrate    : %.2f Mbps",n(stats.bitrate)),1060,99,358,12,hudText)
-        hud.text("Dropped    : "..(stats.dropped or "0"),1060,118,358,12,hudText)
-        hud.line(1042,130,1418,130,"accentSecondary",1,0.3)
-        hud.text("BUFFER:",1044,152,374,12,hudText)
-        hud.text("Video : "..(stats.videoQueue or "0").." frames",1060,171,358,12,hudText)
-        hud.text("Audio : "..(stats.audioQueue or "0").." frames",1060,190,358,12,hudText)
-        hud.line(1042,202,1418,202,"accentSecondary",1,0.3)
-        hud.text("VIDEO PIPELINE:",1044,224,374,12,hudText)
-        for i,row in ipairs({"Decoder   : "..(stats.hardware=="true" and "HARDWARE" or "SOFTWARE"),"Backend   : "..(stats.backend or ""),"Device    : "..(stats.device or ""),"Zero-copy : "..(stats.zeroCopy=="true" and "ACTIVE" or "INACTIVE"),"Path      : "..(stats.path or "")}) do hud.text(row,1060,224+19*i,358,12,hudText) end
-        hud.text("STATE : "..string.upper(p.state or ""),1044,339,374,12,hudText)
-    end
-    return ui.container { layout="absolute",width=width,height=height,c.finish(),hud.finish() }
+    c.add("text", dockW-timeW-8, timeY, timeW, 20, {
+        content = (p.seeking == "true" and width>=520 and ui.tr("Seeking...").." " or "")..format_clock(p.current).." / "..format_clock(p.duration),
+        size = p.seeking~="true" and width>=520 and 15 or 12, font = "mono", color = "textPrimary", textAlign = "right" })
+    playback_tools(c,p,stats,width,height,inlineBadges)
+    local layers=playback_layers(width,height,p,stats)
+    layers[#layers+1]=c.finish()
+    return ui.container(layers)
 end
 
 
@@ -1116,7 +1512,7 @@ skin.surfaces.subtitle.render = function()
         local boxHeight=fontSize*1.25+10
         local boxWidth=math.min(1320,math.max(614,614*fontScale))
         local x=(1440-boxWidth)/2
-        local bottom=data.controlsVisible=="true" and 790 or 878
+        local bottom=data.controlsVisible=="true" and 900-100/s or 878
         local y=bottom-boxHeight-(tonumber(data.bottomOffset) or 0)
         c.rect(x,y,boxWidth,boxHeight,"bgVoid",0.55)
         c.text(data.text,x,y+5+fontSize,boxWidth,fontSize,"textPrimary","center")
@@ -1244,8 +1640,8 @@ skin.surfaces.settings.render = function()
     -- 四页导航（与 main 的 SettingsPage 枚举一一对应）
     -- 五页。旧版把播放/字幕/网络都塞进 GENERAL，内容高 772px 超出视口 444px，
     -- 代理被挤到滚动区里看不见；这里按主题拆开，每页都能一屏放下。
-    local pages={ "general","playback","picture","subtitle","proxy","capture","panels","logging","appearance" }
-    local pageLabels={ general="GENERAL", playback="PLAYBACK", picture="PICTURE", subtitle="SUBTITLE",
+    local pages={ "general","playback","picture","subtitle","danmaku","proxy","capture","panels","logging","appearance" }
+    local pageLabels={ general="GENERAL", playback="PLAYBACK", picture="PICTURE", subtitle="SUBTITLE", danmaku="DANMAKU",
                        proxy="PROXY", capture="CAPTURE", panels="PANELS",
                        logging="LOGGING", appearance="APPEARANCE" }
 
@@ -1255,6 +1651,7 @@ skin.surfaces.settings.render = function()
         playback="Playback behaviour, audio level and hardware decoding.",
         picture="Aspect ratio, deband dither and the quality preset.",
         subtitle="Subtitle decoding, font scale and custom font path.",
+        danmaku="Use the player button or press D to toggle danmaku.",
         proxy="Network proxy used when opening streaming sources.",
         capture="Recording directory and screenshot options.",
         panels="Toggle the media info and statistics overlays.",
@@ -1479,7 +1876,34 @@ skin.surfaces.settings.render = function()
                 end
                 local ctrlY=y+8
 
-                if row.type=="action" then
+                if row.key=="danmakuDensity" then
+                    local opts=optionsFromRow(row)
+                    local w=ctrlW/#opts
+                    for j,opt in ipairs(opts) do
+                        local selected=row.value==opt.value
+                        c.button(opt.label,"configChanged",ctrlX+(j-1)*w,ctrlY,w-3,28,
+                            selected and "accentPrimary" or "textSecondary",
+                            {key=row.key,value=opt.value},selected and 0.2 or 0.04)
+                    end
+                elseif page=="danmaku" then
+                    local value,lo,hi=n(row.value),n(row.min),n(row.max)
+                    local w=ctrlW-86
+                    local cy=ctrlY+14
+                    local rail=ctrlX+7
+                    local length=w-14
+                    local filled=length*(value-lo)/(hi-lo)
+                    c.rect(rail,cy-3,length,6,"lineSubtle",1,false,3)
+                    c.rect(rail,cy-3,filled,6,"accentPrimary",1,false,3)
+                    if row.key=="danmakuArea" or row.key=="danmakuSpeed" then
+                        for j=0,4 do c.dot(rail+length*j/4,cy,2,"textPrimary") end
+                    end
+                    c.dot(rail+filled,cy,7,"textPrimary")
+                    c.add("slider",ctrlX,ctrlY,w,28,{id=row.key,action="configChanged",
+                        value=value,min=lo,max=hi,invisible=true})
+                    local names={"Very slow","Slow","Medium","Fast","Very fast"}
+                    local display=row.key=="danmakuSpeed" and ui.tr(names[value]) or row.value.."%"
+                    c.text(display,ctrlX+w+10,cy+4,76,12,"textSecondary","right")
+                elseif row.type=="action" then
                     -- 动作类：点击后发 configChanged，value 固定为 "1"，具体行为由 C++ 按 key 决定
                     c.button(label,"configChanged",ctrlX,ctrlY,math.min(ctrlW,240),28,
                              "textPrimary",{key=row.key,value="1"},0.06,11)
@@ -1789,6 +2213,12 @@ skin.surfaces.superResolution = { render = render_super_resolution }
 skin.surfaces.home.render = render_home
 skin.surfaces.player = skin.surfaces.player or {}
 skin.surfaces.player.render = render_player
+skin.surfaces.statistics = { render = function()
+    local width,height=ui.getWindowSize()
+    local p=(ui.getData("player") or {})[1] or {}
+    local stats=p.showStats=="true" and (ui.getData("statistics") or {})[1] or {}
+    return ui.container(playback_layers(width,height,p,stats))
+end }
 skin.surfaces.merge = skin.surfaces.merge or {}
 skin.surfaces.merge.render = render_merge
 -- toast / opening / settings 的 render 都已在上面就地赋值，这里不再重复登记。

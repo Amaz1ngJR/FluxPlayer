@@ -107,13 +107,13 @@ bool PlaybackHost::renderShortcutHelp(Player& player) {
         ImGui::Separator();
         ImGui::TextUnformatted(zh ? "Space  播放 / 暂停    F  全屏\n"
                                     "上 / 下  音量    M  静音\n"
-                                    "T  轨道与字幕    P  截图\n"
+                                    "T  轨道与字幕    D  弹幕    P  截图\n"
                                     "I  媒体信息    S  统计\n"
                                     "H  控制栏    ?  快捷键\n"
                                     "Esc  关闭浮层 / 退出全屏 / 结束播放"
                                   : "Space  Play / pause    F  Fullscreen\n"
                                     "Up / Down  Volume    M  Mute\n"
-                                    "T  Tracks & subtitles    P  Screenshot\n"
+                                    "T  Tracks & subtitles    D  Danmaku    P  Screenshot\n"
                                     "I  Media info    S  Stats\n"
                                     "H  Controls    ?  Shortcuts\n"
                                     "Esc  Close overlay / leave fullscreen / end playback");
@@ -476,6 +476,7 @@ KeyMap::Key toKeyMapKey(int glfwKey) {
     case GLFW_KEY_UP:     return KeyMap::Key::Up;
     case GLFW_KEY_DOWN:   return KeyMap::Key::Down;
     case GLFW_KEY_M:      return KeyMap::Key::M;
+    case GLFW_KEY_D:      return KeyMap::Key::D;
     case GLFW_KEY_T:      return KeyMap::Key::T;
     case GLFW_KEY_SLASH:  return KeyMap::Key::Slash;
     case GLFW_KEY_I:      return KeyMap::Key::I;
@@ -558,6 +559,9 @@ bool PlaybackHost::initialize() {
         }
         case KeyIntent::ToggleHelp:
             shortcutHelp_ = !shortcutHelp_;
+            break;
+        case KeyIntent::ToggleDanmaku:
+            if (controller_) controller_->toggleDanmaku();
             break;
         case KeyIntent::ToggleTracks:
             shortcutHelp_ = false;

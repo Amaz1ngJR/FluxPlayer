@@ -35,8 +35,12 @@ struct Padding {
 enum class Align { Start, Center, End, Stretch };
 enum class LayoutMode { VBox, HBox, Absolute };
 
+enum class PlaybackIcon { None, Danmaku, Brightness, Settings, Play, Pause, Stop, Tracks,
+                          Video, Audio, Info, Stats, Download, Cancel, Volume, Muted,
+                          Fullscreen, Restore, More };
+
 enum class DrawType { RectFilled, RectOutline, Text, Line, GradientLine, Panel, GradientPanel,
-                      Input, Slider, Checkbox, CircleDashed, GearIcon, Image,
+                      Input, Slider, Checkbox, CircleDashed, GearIcon, PlaybackTool, Image,
                       RectGradient, RadialGradient,
                       // v2 widgets needed for settings panel migration
                       Combo, NumberInput, Scroll, SelectableList };
@@ -58,6 +62,8 @@ struct BackendEvent {
 /** Backend-neutral drawing command emitted by FluxUI widgets. */
 struct DrawCommand {
     DrawType type = DrawType::RectFilled;
+    PlaybackIcon icon = PlaybackIcon::None;
+    std::string tooltip;
     Rect bounds;
     Vec2 lineEnd;
     SkinColor color;
@@ -282,6 +288,11 @@ public:
 
 class Button final : public Widget {
 public:
+    PlaybackIcon icon = PlaybackIcon::None;
+    double iconValue = 0;
+    bool flat = false;
+    std::string tooltip;
+    bool checked = false;
     std::string text;
     std::string action;
     std::unordered_map<std::string, std::string> payload;

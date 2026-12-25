@@ -13,6 +13,7 @@ KeyIntent intentFor(Key key, bool shift, bool repeat, bool textInput) {
     case Key::Up:     return KeyIntent::VolumeUp;
     case Key::Down:   return KeyIntent::VolumeDown;
     case Key::M:      return KeyIntent::ToggleMute;
+    case Key::D:      return KeyIntent::ToggleDanmaku;
     case Key::T:      return KeyIntent::ToggleTracks;
     case Key::Slash:  return shift ? KeyIntent::ToggleHelp : KeyIntent::None;
     case Key::F:      return KeyIntent::ToggleFullscreen;
