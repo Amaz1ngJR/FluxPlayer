@@ -375,6 +375,7 @@ bool DemuxWorker::processSeekRequest() {
             LOG_INFO("HLS target: start=" + std::to_string(segmentStart) + " offset=" + std::to_string(offset) +
                      " segmentSeconds=" + std::to_string(segment == index.segments.end() ? 0 : segment->duration));
             auto openTarget = [&] {
+                candidate->setTrackOverrides(ports_.demuxer_->getAudioStreamIndex(), ports_.demuxer_->getSubtitleStreamIndex());
                 return candidate->open(playlist, source.headers, index.duration, source.httpCookies,
                                        source.cctvProtection, &seekGeneration_, generation, true,
                                        ports_.demuxer_->usedConfiguredProxy()) &&
@@ -473,6 +474,7 @@ bool DemuxWorker::processSeekRequest() {
         auto candidate = std::make_unique<Demuxer>(&pipeline_.shouldQuit_);
         const auto reopenStarted = steadyNowNs();
         auto openCandidate = [&](bool fastProbe) {
+            candidate->setTrackOverrides(ports_.demuxer_->getAudioStreamIndex(), ports_.demuxer_->getSubtitleStreamIndex());
             return candidate->open(sourceSession_.videoUrl, sourceSession_.headers, sourceSession_.duration,
                                    sourceSession_.httpCookies, sourceSession_.cctvProtection,
                                    &seekGeneration_, generation, fastProbe, ports_.demuxer_->usedConfiguredProxy()) &&
@@ -550,6 +552,7 @@ bool DemuxWorker::processSeekRequest() {
                 tryIndex(refreshed, refreshedIndex, true);
             }
             auto candidate = std::make_unique<Demuxer>(&pipeline_.shouldQuit_);
+            candidate->setTrackOverrides(ports_.demuxer_->getAudioStreamIndex(), ports_.demuxer_->getSubtitleStreamIndex());
             if (!seekOk && !pipeline_.shouldQuit_.load() && seekGeneration_.load() == generation &&
                 candidate->open(refreshed.videoUrl, refreshed.headers, refreshed.duration, refreshed.httpCookies,
                                 refreshed.cctvProtection, &seekGeneration_, generation, hlsVod) &&

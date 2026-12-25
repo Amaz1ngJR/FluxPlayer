@@ -17,6 +17,7 @@ class VideoFramePreviewer;
 
 // 前向声明
 class Player;
+class ExternalSubtitle;
 class Window;
 class SubtitleManager;
 class Downloader;
@@ -58,6 +59,8 @@ public:
     void destroy();
     void render();
     void processInput();
+    void toggleTracks();
+    bool dismissOverlay();
 
     void setMediaInfo(const std::string& filename);
 
@@ -108,8 +111,7 @@ public:
     /**
      * @brief 启用 / 停用字幕渲染（运行时开关）
      *
-     * 注意：此开关只影响 UI 侧是否绘制字幕，解码线程是否工作由 Config
-     * 在打开媒体时一次性决定；要彻底停止解码需重新打开媒体。
+     * 此开关只影响显示，不改变当前轨道。
      */
     void setSubtitleEnabled(bool enabled);
     bool isSubtitleEnabled() const { return subtitleEnabled_; }
@@ -248,6 +250,16 @@ private:
 
     // ==================== 字幕状态 ====================
     bool subtitleEnabled_;       ///< 是否启用字幕渲染
+    bool showTracks_ = false;
+    bool useExternal_ = false;
+    bool awaitingTrack_ = false;
+    int requestedSubtitle_ = -1;
+    float subtitleDelay_ = 0.0f;
+    int subtitleBottomOffset_ = 0;
+    std::unique_ptr<ExternalSubtitle> externalSubtitle_;
+    std::string externalName_, pendingSubtitleFile_, subtitleError_;
+    void renderTracks();
+    void loadSubtitle(const std::string& path, bool automatic);
 
     // ==================== 皮肤状态 ====================
     /// 已应用皮肤代号；与 SkinManager::currentGeneration() 比较以决定是否重应用样式

@@ -129,6 +129,7 @@ struct SuperResolutionScreen::Impl {
     std::string path, error, mode = "source", device = "auto", externalModel;
     int scale = 4, customWidth = 1280, customHeight = 720;
     bool transcodeAudio = false;
+    bool hardwareEncode = true;
     unsigned texture = 0;
     uint64_t previewGeneration = 0;
     VideoSuperResolutionExporter exporter;
@@ -141,7 +142,7 @@ struct SuperResolutionScreen::Impl {
         if(ImGui::Begin("Offline SR / Full diagnostics",&showDetails)) {
             const auto task=exporter.status();
             const std::string details="Stage: "+task.stage+"\nPreflight: "+task.audioPreflight+
-                "\n"+task.audioRepairs+"\nDecoder: "+task.decoder+"\nColor: "+task.color+"\nError: "+task.error+"\nOperation: "+error+
+                "\n"+task.audioRepairs+"\nDecoder: "+task.decoder+"\nEncoder: "+task.encoder+"\nColor: "+task.color+"\nError: "+task.error+"\nOperation: "+error+
                 "\nModel: "+modelPath()+"\nModel source: "+(externalModel.empty()?"builtin":"external")+
                 "\nNative scale: "+(scale>0?std::to_string(scale)+"x":"auto-detect at export")+"\nTemporary: "+task.temporary+"\nOutput: "+task.output;
             if(ImGui::Button("COPY ALL"))ImGui::SetClipboardText(details.c_str());
@@ -273,6 +274,7 @@ struct SuperResolutionScreen::Impl {
             {"autoDeviceLabel", "Auto (CPU)"},
 #endif
             {"outputName", transcodeAudio?"FluxPlayer_SR_<timestamp>_<task-id>.mp4":"FluxPlayer_SR_<timestamp>_<task-id>.(mp4/mkv)"},
+            {"hardwareEncode", hardwareEncode?"true":"false"},
             {"audioMode", transcodeAudio?"aac":"copy"},
             {"geometry",source.geometry},
             {"status", runtimeReady ? (task.color.empty() ? "Missing tags inferred as SDR; HDR/WCG converted to BT.709 SDR when supported. Extra tracks/subtitles/chapters are not copied." : task.color) : "Compatible runtime is not installed for this platform."},
@@ -336,6 +338,7 @@ struct SuperResolutionScreen::Impl {
             job.nativeOutput=mode=="native";
             job.preserveSourceSar=mode=="source"||mode=="native";
             job.transcodeAudio=transcodeAudio;
+            job.hardwareEncode=hardwareEncode;
             taskModel=externalModel;
             error.clear();editingResult=false;exporter.start(job);return;
         }
@@ -387,6 +390,7 @@ struct SuperResolutionScreen::Impl {
         } else if (action == "srSetResolution") {
             if (v == "source" || v == "native" || v == "720p" || v == "1080p" || v == "4k" || v == "custom") mode = v;
         } else if (action == "srSetDevice" && (v == "auto" || v == "cpu")) device = v;
+        else if (action == "srSetHardwareEncode" && (v == "true" || v == "false")) hardwareEncode=v=="true";
         else if (action == "srSetAudio" && (v == "copy" || v == "aac")) transcodeAudio=v=="aac";
         else if (action == "srSetWidth" || action == "srSetHeight" || action == "widgetChanged") {
             auto key = payload.find("key");

@@ -38,6 +38,7 @@ struct PreviewFrame {
     std::vector<uint8_t> rgba;   ///< width*height*4 字节，RGBA8888
     bool    ok = false;          ///< 解码是否成功（失败时 UI 显示占位框）
     uint64_t generation = 0;     ///< 对应的请求代号
+    bool hardwareDecoded = false; ///< 实际选中的帧来自硬件表面
 };
 
 /**

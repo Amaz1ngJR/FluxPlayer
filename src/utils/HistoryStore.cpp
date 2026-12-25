@@ -79,6 +79,7 @@ json entryToJson(const HistoryEntry& e) {
         {"lastPlayedAt", e.lastPlayedAt},
         {"duration",     e.duration},
         {"lastPosition", e.lastPosition},
+        {"fileStamp",    e.fileStamp},
         {"uploader",     e.uploader},
         {"platform",     e.platform},
     };
@@ -94,6 +95,7 @@ HistoryEntry entryFromJson(const json& j) {
     if (j.contains("lastPlayedAt") && j["lastPlayedAt"].is_number())  e.lastPlayedAt = j["lastPlayedAt"].get<int64_t>();
     if (j.contains("duration")     && j["duration"].is_number())      e.duration = j["duration"].get<double>();
     if (j.contains("lastPosition") && j["lastPosition"].is_number())  e.lastPosition = j["lastPosition"].get<double>();
+    if (j.contains("fileStamp") && j["fileStamp"].is_string()) e.fileStamp = j["fileStamp"].get<std::string>();
     if (j.contains("uploader")     && j["uploader"].is_string())     e.uploader = j["uploader"].get<std::string>();
     if (j.contains("platform")     && j["platform"].is_string())     e.platform = j["platform"].get<std::string>();
     // id 缺失时由 path 补算，保证后续删除/去重可用
@@ -198,8 +200,8 @@ bool HistoryStore::record(const HistoryEntry& entry, std::string* error) {
     auto it = std::find_if(entries.begin(), entries.end(),
                            [&](const HistoryEntry& x) { return x.id == e.id; });
     if (it != entries.end()) {
-        // 新记录通常不带 lastPosition（开播时位置为 0），保留旧的播放进度
-        if (e.lastPosition == 0.0 && it->lastPosition > 0.0) {
+        // 已检查文件标记的本地记录中，0 表示明确从头播放，不能再带回旧进度。
+        if (e.fileStamp.empty() && it->fileStamp.empty() && e.lastPosition == 0.0 && it->lastPosition > 0.0) {
             e.lastPosition = it->lastPosition;
         }
         entries.erase(it);

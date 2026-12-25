@@ -8,6 +8,7 @@
 #include "FluxPlayer/utils/Config.h"
 #include "FluxPlayer/utils/HardwareInfo.h"
 #include "FluxPlayer/utils/Logger.h"
+#include "FluxPlayer/utils/ResumePolicy.h"
 
 #include <glad/glad.h>
 #include <GLFW/glfw3.h>
@@ -17,7 +18,6 @@
 #include <tinyfiledialogs.h>
 
 #include <algorithm>
-#include <cstdio>
 #include <utility>
 
 namespace FluxPlayer {
@@ -205,13 +205,20 @@ HomeScreen::provideLuaData(const std::string& name) const {
     }
     if (name != "history") return rows;
 
+    const bool chinese = Config::getInstance().read(&Config::Settings::uiLanguage) == "zh-CN";
     rows.reserve(history_.size());
     for (const auto& entry : history_) {
+        const bool resumable = ResumePolicy::eligible(entry);
+        const auto duration = ResumePolicy::formatTime(entry.duration);
+        const auto position = ResumePolicy::formatTime(entry.lastPosition);
         rows.push_back({
             {"id", entry.id},
             {"path", entry.path},
             {"title", entry.title},
-            {"duration", formatDuration(entry.duration)},
+            {"duration", duration},
+            {"lastPosition", std::to_string(entry.lastPosition)},
+            {"progress", resumable ? std::to_string(entry.lastPosition / entry.duration) : "0"},
+            {"progressText", resumable ? (chinese ? "已看 " : "Watched ") + position + " / " + duration : duration},
             {"source", entry.platform.empty()
                 ? (entry.sourceType == HistorySourceType::LocalFile ? "local" : "stream")
                 : entry.platform},
@@ -263,18 +270,6 @@ void HomeScreen::handleLuaAction(
     } else if (action != "widgetChanged") {
         LOG_WARN("Lua skin rejected unknown action: " + action);
     }
-}
-
-std::string HomeScreen::formatDuration(double seconds) const {
-    if (seconds <= 0.0) return "--:--";
-    const int total = static_cast<int>(seconds);
-    const int hours = total / 3600;
-    const int minutes = (total % 3600) / 60;
-    const int secs = total % 60;
-    char buffer[32];
-    if (hours > 0) std::snprintf(buffer, sizeof(buffer), "%d:%02d:%02d", hours, minutes, secs);
-    else std::snprintf(buffer, sizeof(buffer), "%d:%02d", minutes, secs);
-    return buffer;
 }
 
 } // namespace FluxPlayer

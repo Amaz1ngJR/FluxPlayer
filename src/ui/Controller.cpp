@@ -12,6 +12,8 @@
 #include "FluxPlayer/ui/Toast.h"
 #include "FluxPlayer/ui/SettingsSchema.h"
 #include "FluxPlayer/ui/UiLanguage.h"
+#include "FluxPlayer/ui/PlaybackHost.h"
+#include "FluxPlayer/subtitle/ExternalSubtitle.h"
 #include "FluxPlayer/subtitle/SubtitleManager.h"
 #include "FluxPlayer/utils/Logger.h"
 #include "FluxPlayer/utils/Config.h"
@@ -189,6 +191,7 @@ void Controller::destroy() {
     }
 
     LOG_INFO("Destroying ImGui...");
+    if (!filename_.empty()) window_.setSubtitleDropCallback({});
 
     // 共享 UiContext 模式：后端 / 上下文归 UiContext 管，仅清状态
     if (!adoptedContext_) {
@@ -263,7 +266,7 @@ void Controller::processInput() {
         }
         bool shouldShow = mouseInWindow && (now - lastMouseMoveTime_ < autoHide);
         // 正在拖动进度条时保持显示
-        if (ImGui::IsAnyItemActive() || io.MouseDown[0] || showSettingsMenu_) {
+        if (ImGui::IsAnyItemActive() || io.MouseDown[0] || showSettingsMenu_ || showTracks_) {
             shouldShow = true;
         }
         visible_ = shouldShow;
@@ -286,7 +289,7 @@ void Controller::render() {
 
     // ESC 关闭设置面板：main 的对话框版本在窗口末尾处理，Lua 版由宿主统一兜住，
     // 皮肤不必自己监听键盘（键盘事件也不在 Lua 的能力范围内）。
-    if (showSettingsMenu_ && ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+    if (settingsOnly_ && showSettingsMenu_ && ImGui::IsKeyPressed(ImGuiKey_Escape)) {
         showSettingsMenu_ = false;
         settingsModalWasOpen_ = false;
     }
@@ -298,11 +301,12 @@ void Controller::render() {
     // 设置面板显示时，下面的 player surface 要「可见但不可点」，否则点击会穿透到
     // 视频控件上。但 settings 自身必须保持可交互——所以按 surface 单独禁用，
     // 不能用全局开关（那会把设置面板一起冻住，表现为点哪儿都没反应）。
+    const bool helpOpen = !settingsOnly_ && PlaybackHost::renderShortcutHelp(player_);
     if (luaBackend_) {
-        const bool playerInput = !showSettingsMenu_;
+        const bool playerInput = !showSettingsMenu_ && !showTracks_ && !helpOpen;
         luaBackend_->setSurfaceInputEnabled("player", playerInput);
         luaBackend_->setSurfaceInputEnabled("subtitle", playerInput);
-        luaBackend_->setInputEnabled(true);
+        luaBackend_->setInputEnabled(!helpOpen);
         // 只在状态翻转那一帧打日志：设置面板打开后如果 player 仍可点，就会穿透到
         // 视频控件；反过来如果 settings 被冻住，这个开关就是罪魁。
         if (playerInput != lastPlayerInputState_) {
@@ -310,6 +314,19 @@ void Controller::render() {
             LOG_INFO(std::string("Controller: settings=") + (showSettingsMenu_ ? "open" : "closed") +
                      ", player surface input=" + (playerInput ? "enabled" : "disabled"));
         }
+    }
+
+    if (awaitingTrack_ && !player_.switchingTracks()) {
+        awaitingTrack_ = false;
+        if (requestedSubtitle_ >= 0 && requestedSubtitle_ == player_.selectedTracks().subtitleIndex) {
+            useExternal_ = false;
+            subtitleEnabled_ = true;
+        }
+        setMediaInfo(filename_);
+    }
+    if (!pendingSubtitleFile_.empty()) {
+        loadSubtitle(pendingSubtitleFile_, false);
+        pendingSubtitleFile_.clear();
     }
 
     // Subtitle geometry is skin-owned and remains visible when the dock auto-hides.
@@ -389,6 +406,7 @@ void Controller::render() {
         renderLuaPlayer();
     }
     if (showSettingsMenu_) renderSettings();
+    if (showTracks_ && !helpOpen) renderTracks();
     renderToasts();
 
     // 所有 surface 的渲染（及其内部的动作回调）都已返回，luaMutex_ 已释放，
@@ -543,7 +561,11 @@ std::string optionsText(const SettingEntry& entry, bool chinese) {
 std::vector<std::unordered_map<std::string, std::string>>
 Controller::provideLuaData(const std::string& name) const {
     if (name == "subtitle") {
-        return {{{"text", subtitleEnabled_ ? player_.getSubtitleText() : ""},
+        std::string text;
+        if (subtitleEnabled_) text = useExternal_ && externalSubtitle_
+            ? externalSubtitle_->textAt(player_.getCurrentTime() - subtitleDelay_)
+            : player_.getSubtitleText(subtitleDelay_);
+        return {{{"text", text}, {"bottomOffset", std::to_string(subtitleBottomOffset_)},
                  {"fontScale", std::to_string(Config::getInstance().read(&Config::Settings::subtitleFontScale))},
                  {"controlsVisible", visible_ ? "true" : "false"}}};
     }
@@ -764,6 +786,8 @@ void Controller::handleLuaAction(
         else player_.startAudioRecording();
     } else if (action == "toggleMediaInfo") {
         showMediaInfo_ = !showMediaInfo_;
+    } else if (action == "toggleTracks") {
+        toggleTracks();
     } else if (action == "toggleStats") {
         showStats_ = !showStats_;
     } else if (action == "setQuality") {
@@ -968,14 +992,141 @@ void Controller::updateGopProbe() {
     }
 }
 
+void Controller::toggleTracks() {
+    if (showSettingsMenu_ || settingsOnly_) return;
+    showTracks_ = !showTracks_;
+    if (showTracks_) visible_ = true;
+}
+
+bool Controller::dismissOverlay() {
+    if (showTracks_) showTracks_ = false;
+    else if (showSettingsMenu_) showSettingsMenu_ = settingsModalWasOpen_ = false;
+    else if (showBrightnessSlider_) showBrightnessSlider_ = false;
+    else if (SkinManager::instance().dismissPlaybackMenu()) return true;
+    else if (showMediaInfo_) showMediaInfo_ = false;
+    else if (showStats_) showStats_ = false;
+    else return false;
+    return true;
+}
+
+void Controller::loadSubtitle(const std::string& path, bool automatic) {
+    auto candidate = std::make_unique<ExternalSubtitle>();
+    if (!candidate->load(path)) {
+        subtitleError_ = isChineseUi() ? "无法读取字幕，请使用本地 SRT、ASS、SSA 或 VTT 文件。"
+                                      : "Cannot read subtitle. Choose a local SRT, ASS, SSA or VTT file.";
+        if (!automatic) showTracks_ = visible_ = true;
+        return;
+    }
+    subtitleError_.clear();
+    externalName_ = std::filesystem::u8path(path).filename().u8string();
+    externalSubtitle_ = std::move(candidate);
+    if (!automatic || (!player_.hasSubtitleStream() && loadTrackPreferences(filename_).subtitleIndex != kTrackOff)) {
+        useExternal_ = true;
+        if (!automatic) subtitleEnabled_ = true;
+    }
+}
+
+void Controller::renderTracks() {
+    const bool zh = isChineseUi();
+    const auto size = ImGui::GetIO().DisplaySize;
+    ImGui::SetNextWindowPos({size.x * 0.5f, size.y * 0.5f}, ImGuiCond_Appearing, {0.5f, 0.5f});
+    ImGui::SetNextWindowSize({std::min(490.f, size.x), std::min(440.f, size.y)}, ImGuiCond_Appearing);
+    if (!ImGui::Begin(zh ? "音轨与字幕###Tracks" : "Tracks & subtitles###Tracks", &showTracks_,
+                      ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings)) {
+        ImGui::End();
+        return;
+    }
+    const auto selected = player_.selectedTracks();
+    ImGui::BeginDisabled(player_.switchingTracks());
+    for (const auto type : {TrackType::Audio, TrackType::Subtitle}) {
+        const bool audio = type == TrackType::Audio;
+        ImGui::TextUnformatted(audio ? (zh ? "音轨" : "Audio") : (zh ? "字幕" : "Subtitles"));
+        ImGui::Separator();
+        if (!audio) {
+            if (ImGui::RadioButton(zh ? "关闭字幕" : "Off", !subtitleEnabled_ || (!useExternal_ && selected.subtitleIndex < 0))) {
+                subtitleEnabled_ = false;
+                useExternal_ = false;
+                if (player_.localMedia()) saveTrackPreferences(filename_, selected.audioIndex, kTrackOff);
+            }
+            if (externalSubtitle_ && ImGui::RadioButton(externalName_.c_str(), subtitleEnabled_ && useExternal_)) {
+                useExternal_ = subtitleEnabled_ = true;
+            }
+        }
+        for (const auto& track : player_.tracks()) {
+            if (track.type != type) continue;
+            std::string label = "#" + std::to_string(track.index) + "  " + track.language + "  " + track.title + "  " + track.codec;
+            if (track.channels) label += "  " + std::to_string(track.channels) + " ch";
+            if (track.isDefault) label += zh ? "  默认" : "  Default";
+            if (track.forced) label += zh ? "  强制" : "  Forced";
+            if (!track.supported) label += zh ? "  不支持" : "  Unsupported";
+            const bool current = track.index == (audio ? selected.audioIndex : selected.subtitleIndex);
+            ImGui::PushID(track.index);
+            ImGui::BeginDisabled(!track.supported);
+            if (ImGui::RadioButton(label.c_str(), current && (audio || (subtitleEnabled_ && !useExternal_)))) {
+                if (!current) {
+                    auto next = selected;
+                    if (audio) {
+                        next.audioIndex = track.index;
+                        if (!subtitleEnabled_) next.subtitleIndex = kTrackOff;
+                    }
+                    else next.subtitleIndex = track.index;
+                    requestedSubtitle_ = audio ? -1 : track.index;
+                    awaitingTrack_ = player_.requestTrackSwitch(next);
+                } else if (!audio) {
+                    useExternal_ = false;
+                    subtitleEnabled_ = true;
+                    if (player_.localMedia()) saveTrackPreferences(filename_, selected.audioIndex, selected.subtitleIndex);
+                }
+            }
+            ImGui::EndDisabled();
+            ImGui::PopID();
+        }
+        ImGui::Spacing();
+    }
+    if (ImGui::Button(zh ? "加载外挂字幕…" : "Load subtitles...")) {
+        const char* patterns[] = {"*.srt", "*.ass", "*.ssa", "*.vtt"};
+        if (const char* path = tinyfd_openFileDialog("Subtitles", "", 4, patterns, "Subtitles", 0))
+            pendingSubtitleFile_ = path;
+    }
+    ImGui::EndDisabled();
+    ImGui::TextWrapped("%s", zh ? "也可拖入字幕。延迟为正时字幕稍后显示。" : "Drop subtitle files here. Positive delay displays later.");
+    ImGui::SliderFloat(zh ? "字幕延迟" : "Delay", &subtitleDelay_, -10.f, 10.f, "%+.2f s");
+    ImGui::SliderInt(zh ? "底部边距" : "Bottom offset", &subtitleBottomOffset_, 0, 160, "%d px");
+    if (ImGui::Button(zh ? "重置延迟与边距" : "Reset timing and offset")) {
+        subtitleDelay_ = 0;
+        subtitleBottomOffset_ = 0;
+    }
+    if (player_.switchingTracks()) ImGui::TextUnformatted(zh ? "正在切换…" : "Switching...");
+    else if (!player_.trackError().empty()) ImGui::TextWrapped("%s", player_.trackError().c_str());
+    if (!subtitleError_.empty()) ImGui::TextWrapped("%s", subtitleError_.c_str());
+    ImGui::End();
+}
+
 void Controller::setMediaInfo(const std::string& filename) {
+    if (filename_ != filename) {
+        filename_ = filename;
+        window_.setSubtitleDropCallback([this](const std::string& path) { pendingSubtitleFile_ = path; });
+        useExternal_ = false;
+        externalSubtitle_.reset();
+        if (player_.localMedia()) {
+            const auto sidecar = ExternalSubtitle::findSidecar(filename);
+            if (!sidecar.empty()) loadSubtitle(sidecar, true);
+        }
+        const auto& tracks = player_.tracks();
+        if (std::any_of(tracks.begin(), tracks.end(), [](const TrackInfo& t) {
+                return t.type == TrackType::Subtitle && !t.supported;
+            })) {
+            if (auto* toasts = player_.getToastManager())
+                toasts->show({ToastType::Warning, isChineseUi() ? "部分字幕不支持" : "Unsupported subtitles",
+                              isChineseUi() ? "按 T 选择文字轨或加载外挂字幕" : "Press T for text tracks or external subtitles"});
+        }
+    }
     cancelGopProbe();
     gopProbeRequested_ = false;
     const MediaInfo* media = player_.getMediaInfo();
     const auto video = media ? media->getVideoStreamInfo() : StreamInfo{};
-    const auto audio = media ? media->getAudioStreamInfo() : StreamInfo{};
+    const auto audio = media ? media->getAudioStreamInfo(player_.selectedAudioOrdinal()) : StreamInfo{};
     pendingLuaSeekProgress_ = -1.0;
-    filename_ = filename;
     videoWidth_ = video.width;
     videoHeight_ = video.height;
     duration_ = player_.getDuration();

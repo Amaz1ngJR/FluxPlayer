@@ -1,6 +1,7 @@
 #include "TestHarness.h"
 #include "../../src/utils/BrowserMediaCatalog.h"
 #include "../../src/utils/BrowserPreviewDecode.h"
+#include "../../src/utils/PreviewDecoder.h"
 extern "C" {
 #include <libavformat/avformat.h>
 }
@@ -95,6 +96,31 @@ TEST(BrowserCards_BoundedPixelsAndNavigation) {
     CHECK(!catalog.receive(details(0).dump()));
 }
 
+TEST(PreviewDecoder_DisabledGloballyForAllPreviewModes) {
+    using namespace FluxPlayer;
+    auto& config = Config::getInstance();
+    const bool saved = config.read(&Config::Settings::hwaccel);
+    config.set(&Config::Settings::hwaccel, false);
+    AVCodecParameters par{};
+    par.codec_type = AVMEDIA_TYPE_VIDEO;
+    par.codec_id = AV_CODEC_ID_H264;
+    par.width = 640;
+    par.height = 360;
+    for (auto mode : {PreviewDecoder::Mode::Browser, PreviewDecoder::Mode::Keyframe,
+                      PreviewDecoder::Mode::Accurate}) {
+        PreviewDecoder decoder;
+        auto* ctx = decoder.open(&par, mode);
+        CHECK(ctx && !ctx->hw_device_ctx);
+        CHECK(!decoder.retrySoftware());
+        if (ctx && mode == PreviewDecoder::Mode::Browser) {
+            CHECK(ctx->thread_count == 1);
+            CHECK(ctx->max_pixels == 4096 * 2304);
+        }
+        if (ctx && mode == PreviewDecoder::Mode::Keyframe) CHECK(ctx->flags & AV_CODEC_FLAG_LOW_DELAY);
+    }
+    config.set(&Config::Settings::hwaccel, saved);
+}
+
 TEST(BrowserCards_PreviewRejectsNestedInputsAndCancellation) {
     using namespace FluxPlayer;
     const std::string playlist = "#EXTM3U\n#EXTINF:5,\nfile:///invalid.ts\n#EXT-X-ENDLIST\n";
@@ -151,6 +177,7 @@ TEST(BrowserCards_DecodesStaticFrameWithTailIndex) {
         FluxPlayer::PreviewInfo info;
         auto rgba = FluxPlayer::decodeBrowserPreview(bytes,{},&info);
         CHECK(info.width == 64 && info.height == 36);
+        CHECK(!info.hardwareDecoded); // raw RGB has no hardware decoder
         CHECK(rgba.size() == 112*63*4);
         if (rgba.size() == 112*63*4) {
             const size_t center = (31*112+56)*4;

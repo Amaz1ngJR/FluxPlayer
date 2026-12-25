@@ -241,6 +241,33 @@ local function render_home()
     local width, height = ui.getWindowSize()
     local url = state.get("url") or ""
 
+    if state.get("showHistory") == "true" then
+        local history = ui.getData("history") or {}
+        local w = math.min(width - 40, 640)
+        local x = (width - w) / 2
+        local rowH = math.min(62, (height - 90) / math.max(1, #history))
+        local children = {
+            ui.button { text = ui.tr("BACK"), action = "setUiState", payload = { key = "showHistory", value = "false" },
+                theme = "secondary", absolute = true, x = x, y = 20, width = 90, height = 36 },
+            ui.text { content = ui.tr(#history > 0 and "WATCH HISTORY" or "No history yet"), color = "textPrimary",
+                absolute = true, x = x + 110, y = 26, width = w - 110, height = 26 }
+        }
+        for i, entry in ipairs(history) do
+            local y = 72 + (i - 1) * rowH
+            children[#children + 1] = ui.button { text = entry.title or entry.path, action = "replayHistory",
+                payload = { path = entry.path }, theme = "secondary", absolute = true, ellipsis = true,
+                x = x, y = y, width = w, height = rowH * 0.54 }
+            children[#children + 1] = ui.text { content = entry.progressText or entry.duration, color = "textMuted",
+                absolute = true, x = x, y = y + rowH * 0.54, width = w, size = 12, height = rowH * 0.36 }
+            local progress = tonumber(entry.progress) or 0
+            if progress > 0 then
+                children[#children + 1] = ui.rect { color = "accentPrimary", absolute = true,
+                    x = x, y = y + rowH - 4, width = w * progress, height = 2 }
+            end
+        end
+        return ui.container { layout = "absolute", width = width, height = height, table.unpack(children) }
+    end
+
     return ui.container {
         layout = "vbox",
         align = "center",
@@ -262,7 +289,8 @@ local function render_home()
             align = "center",
             height = 26
         },
-        ui.spacer { height = 24 },
+        ui.button { text = ui.tr("WATCH HISTORY"), action = "setUiState", payload = { key = "showHistory", value = "true" },
+            theme = "secondary", width = math.min(360, width - 80), height = 36, align = "center" },
         ui.button {
             text = ui.tr("OPEN LOCAL FILE"),
             action = "openLocalFile",
@@ -450,7 +478,9 @@ local function render_super_resolution()
     text(ui.tr("AI enhancement, then resize. Beyond the intermediate size, extra scaling is interpolation."),560,502,820,"textMuted",13)
     button(d.autoDeviceLabel or ui.tr("Auto"),"srSetDevice","auto",560,550,400,d.device=="auto")
     button(ui.tr("CPU (slow)"),"srSetDevice","cpu",980,550,400,d.device=="cpu")
-    text(ui.tr("Auto MP4/MKV / H.264 libx264 / CRF 18 / Software encoding"),560,610,820,"textMuted",13)
+    add("checkbox",560,604,230,24,{id="srHardwareEncode",action="srSetHardwareEncode",
+        text=ui.tr("Hardware Encoding"),value=d.hardwareEncode=="true"})
+    text(ui.tr(d.hardwareEncode=="true" and "H.264 / Fall back to libx264 if unavailable" or "H.264 / libx264 / CRF 18"),816,609,564,"textMuted",13)
     button(ui.tr("Keep original / Auto MP4 or MKV"),"srSetAudio","copy",560,642,400,d.audioMode~="aac")
     button(ui.tr("Convert to AAC / MP4"),"srSetAudio","aac",980,642,400,d.audioMode=="aac")
     text(ui.tr("Output folder / Shared with Merge Videos: ")..(d.outputDir or ""),40,708,1340)
@@ -507,7 +537,7 @@ local function render_player()
             x = 16, y = dockY + 10, width = seekW, height = 18, absolute = true },
         ui.text { content = player.seeking == "true" and ui.tr("Seeking...")
                 or preview >= 0 and sr_duration(preview*(tonumber(player.duration) or 0)) or "", color = "textPrimary",
-            x = 230, y = dockY + 43, width = math.max(0, width - 370), height = 24, absolute = true },
+            x = 230, y = dockY + 43, width = math.max(0, width - 490), height = 24, absolute = true },
         ui.button { text = ui.tr(player.state == "playing" and "PAUSE" or "PLAY"), action = "togglePlayback",
             theme = "primary", x = 20, y = dockY + 38, width = 100, height = 34, absolute = true },
         ui.button { text = ui.tr("STOP"), action = "stop", theme = "secondary",
@@ -518,6 +548,10 @@ local function render_player()
             x = math.max(16, math.min(width-16-pw, previewX-pw/2)),
             y = dockY-ph-8, width = pw, height = ph } or nil
     }
+    if width >= 480 then
+        nodes[#nodes+1] = ui.button { text = ui.tr("Tracks [T]"), action = "toggleTracks", theme = "secondary",
+            x = width - 250, y = dockY + 38, width = 110, height = 34, absolute = true }
+    end
     for _, node in ipairs(foreground) do nodes[#nodes+1] = node end
     return ui.container { layout = "absolute", width = width, height = height, table.unpack(nodes) }
 end
@@ -537,6 +571,11 @@ local function render_merge()
         ui.button { text = ui.tr("BACK"), action = "mergeBack", theme = "secondary",
             x = width - 180, y = height - 64, width = 140, height = 38, absolute = true },
     }
+    if status.phase == "editing" then
+        children[#children + 1] = ui.checkbox { id = "hardwareEncode", action = "mergeOption",
+            text = ui.tr("Hardware Encoding"), value = (status.hardwareEncode == "true"),
+            x = width - 240, y = 42, width = 200, height = 24, absolute = true }
+    end
     local y = 100
     for i, clip in ipairs(clips) do
         if i > 10 then break end
@@ -599,7 +638,7 @@ local function render_settings()
     local panelH = math.min(640, height * 0.88)
     local px, py = (width - panelW) / 2, (height - panelH) / 2
 
-    local groupNames = { "general", "playback", "picture", "subtitle", "capture", "proxy", "panels", "logging", "appearance" }
+    local groupNames = { "general", "playback", "picture", "subtitle", "proxy", "capture", "panels", "logging", "appearance" }
     local current = state.get("settingsGroup") or "playback"
     local known = false
     for _, name in ipairs(groupNames) do if name == current then known = true end end
@@ -617,25 +656,51 @@ local function render_settings()
             x = px + panelW - 52, y = py + 16, width = 28, height = 22, absolute = true },
     }
 
-    -- 横向分组按钮：窄窗口下比左侧导航更省空间
-    local tabY = py + 56
-    local tabW = (panelW - 48) / #groupNames
+    -- 窄窗口分两行，保留完整的外观入口。
+    local compact = panelW - 48 < #groupNames * 86
+    local columns = compact and math.ceil(#groupNames / 2) or #groupNames
+    local tabY = py + (compact and 48 or 56)
     for i, name in ipairs(groupNames) do
-        local tx = px + 24 + (i - 1) * tabW
+        local line = math.floor((i - 1) / columns)
+        local tabW = (panelW - 48) / math.min(columns, #groupNames - line * columns)
+        local tx = px + 24 + ((i - 1) % columns) * tabW
         children[#children + 1] = ui.button {
             text = ui.tr(string.upper(name)), action = "setUiState",
             payload = { key = "settingsGroup", value = name },
             theme = name == current and "primary" or "secondary",
-            x = tx, y = tabY, width = tabW - 4, height = 28, absolute = true }
+            x = tx, y = tabY + line * 32, width = tabW - 4, height = 28, absolute = true }
     end
 
-    local listY = tabY + 44
-    local listH = panelH - (listY - py) - 60
+    local listY = tabY + (compact and 68 or 44)
+    local listH = math.max(1, panelH - (listY - py) - (compact and 40 or 60))
     local scrollKey = "settingsScroll_" .. current
 
     local visible = {}
     for _, row in ipairs(rows) do
         if row.group == current then visible[#visible + 1] = row end
+    end
+
+    -- skinId 在设置表中是字符串。候选列表和实际生效的皮肤由 SkinManager 提供。
+    local activeSkin, skinOptions = nil, {}
+    if current == "appearance" then
+        for _, skin in ipairs(ui.getData("skins") or {}) do
+            if skin.current == "true" then
+                activeSkin = skin
+            else
+                skinOptions[#skinOptions + 1] = { value = skin.id, label = skin.label or skin.id }
+            end
+        end
+        local failed = activeSkin and (activeSkin.error or "") ~= ""
+        local status = ui.tr("NO SKIN STATUS")
+        if failed then
+            status = ui.tr("INVALID - USING PREVIOUS SKIN")
+        elseif activeSkin then
+            local fmt = activeSkin.hotReload == "true" and "WATCHING / %s / GEN %s" or "APPLIED / %s / GEN %s"
+            status = string.format(ui.tr(fmt), activeSkin.displayName or activeSkin.id, activeSkin.generation or "0")
+        end
+        children[#children + 1] = ui.text { content = status, color = failed and "stateError" or "textMuted",
+            size = 12, ellipsis = true, x = px + 24, y = py + panelH - (compact and 32 or 40),
+            width = panelW - 48, height = 20, absolute = true }
     end
 
     -- section 标题也要占高度（对应旧版页内的小节分隔）
@@ -649,6 +714,7 @@ local function render_settings()
             contentH = contentH + 30
         end
         local h = (row.type == "bool") and 34 or 52
+        if row.key == "skinId" then h = h + 40 end
         if (row.hint or "") ~= "" then
             local hintW=math.max(80,panelW-((row.type=="bool") and 88 or 48))
             hintH[i]=math.max(16,math.ceil(#row.hint*11/hintW)*16)
@@ -707,6 +773,19 @@ local function render_settings()
                     children[#children + 1] = ui.button { text = row.label or row.key, action = "configChanged",
                         payload = { key = row.key, value = "1" }, theme = "secondary",
                         x = px + 24, y = ctrlY, width = math.min(controlW, 240), height = 30, absolute = true }
+                elseif row.key == "skinId" then
+                    local skinW = math.min(panelW - 48, 540)
+                    children[#children + 1] = ui.combo { id = row.key, action = "configChanged",
+                        value = activeSkin and activeSkin.id or row.value, options = skinOptions,
+                        x = px + 24, y = ctrlY, width = skinW, height = 30, absolute = true }
+                    local actions = { {"RELOAD NOW", "skinReload"}, {"RESTORE DEFAULT", "skinRestoreDefault"},
+                                      {"OPEN FOLDER", "openSkinsFolder"} }
+                    local buttonW = (skinW - 16) / 3
+                    for j, item in ipairs(actions) do
+                        children[#children + 1] = ui.button { text = ui.tr(item[1]), action = item[2],
+                            theme = "secondary", x = px + 24 + (j - 1) * (buttonW + 8), y = ctrlY + 40,
+                            width = buttonW, height = 30, absolute = true }
+                    end
                 elseif row.type == "option" then
                     children[#children + 1] = ui.combo { id = row.key, action = "configChanged",
                         value = row.value, options = optionsFromRow(row),
@@ -750,6 +829,12 @@ local function render_settings()
         y = y + h + 8
     end
 
+    if maxScroll > 0 then
+        local thumbH = math.min(listH, math.max(24, listH * listH / contentH))
+        children[#children + 1] = ui.rect { color = "accentPrimary", opacity = 0.7, rounding = 2,
+            x = px + panelW - 14, y = listY + (listH - thumbH) * offset / maxScroll,
+            width = 3, height = thumbH, absolute = true }
+    end
     return ui.container { layout = "absolute", width = width, height = height, table.unpack(children) }
 end
 
@@ -774,7 +859,7 @@ skin.surfaces.subtitle.render = function()
         local boxW=width*0.85
         local boxH=size*1.25+12
         local x=(width-boxW)/2
-        local y=height-(data.controlsVisible=="true" and 104 or 24)-boxH
+        local y=height-(data.controlsVisible=="true" and 104 or 24)-boxH-(tonumber(data.bottomOffset) or 0)
         children[#children+1]=ui.rect{color="bgVoid",opacity=0.55,x=x,y=y,width=boxW,height=boxH,absolute=true}
         children[#children+1]=ui.text{content=data.text,color="textPrimary",size=size,baseline=size,
             textAlign="center",ellipsis=true,x=x,y=y+6,width=boxW,height=size*1.25,absolute=true}

@@ -21,8 +21,8 @@ namespace FluxPlayer {
  */
 class Window {
 public:
-    /** @brief 键盘事件回调类型，参数为 GLFW 按键码和动作（按下/释放/重复） */
-    using KeyCallback = std::function<void(int key, int action)>;
+    /** @brief GLFW 按键码、动作（按下/释放/重复）与修饰键 */
+    using KeyCallback = std::function<void(int key, int action, int mods)>;
 
     /** @brief 窗口尺寸变化回调类型，参数为新的宽度和高度（像素） */
     using ResizeCallback = std::function<void(int width, int height)>;
@@ -65,9 +65,12 @@ public:
 
     /**
      * @brief 设置键盘事件回调函数
-     * @param callback 回调函数，接收 GLFW 按键码和动作
+     * @param callback 回调函数，接收 GLFW 按键码、动作和修饰键
      */
     void setKeyCallback(KeyCallback callback);
+
+    /// 播放期间接管文件拖放；传空回调恢复原来的窗口处理器。
+    void setSubtitleDropCallback(std::function<void(const std::string&)> cb);
 
     /**
      * @brief 设置窗口尺寸变化回调函数
@@ -130,6 +133,7 @@ public:
 private:
     /** @brief GLFW 键盘事件的静态回调包装，通过用户指针转发到 Window 实例 */
     static void keyCallbackWrapper(GLFWwindow* window, int key, int scancode, int action, int mods);
+    static void subtitleDropWrapper(GLFWwindow* window, int count, const char** paths);
 
     /** @brief GLFW 帧缓冲尺寸变化的静态回调包装，同时更新 OpenGL 视口 */
     static void framebufferSizeCallbackWrapper(GLFWwindow* window, int width, int height);
@@ -146,6 +150,8 @@ private:
     int m_aspectDenominator = 0;
 
     KeyCallback m_keyCallback;      ///< 用户设置的键盘事件回调
+    std::function<void(const std::string&)> m_subtitleDropCallback;
+    void (*m_previousDropCallback)(GLFWwindow*, int, const char**) = nullptr;
     ResizeCallback m_resizeCallback;///< 用户设置的窗口尺寸变化回调
 };
 

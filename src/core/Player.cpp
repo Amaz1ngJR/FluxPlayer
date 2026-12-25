@@ -70,6 +70,22 @@ extern "C" {
 
 namespace FluxPlayer {
 
+struct Player::TrackCandidate {
+    std::atomic<bool> cancel{false}, done{false};
+    uint64_t generation = 0;
+    double position = 0;
+    TrackSelection selection;
+    std::unique_ptr<Demuxer> input;
+    std::unique_ptr<AudioDecoder> audio;
+    std::unique_ptr<SubtitleDecoder> subtitle;
+    std::thread worker;
+
+    ~TrackCandidate() {
+        cancel.store(true);
+        if (worker.joinable()) worker.join();
+    }
+};
+
 // done release/acquire 发布结果；只有 join 后主线程才接管资源。
 // cancel 的存储地址不随 unique_ptr 移动，候选必须先关读端再 join 写端。
 struct Player::QualityCandidate {
@@ -883,6 +899,7 @@ bool Player::tick() {
 #endif
         // 定位把队列清空后 demux 可能已经读过 EOF：此时“两路都空”不代表播放结束，
         // 必须等新位置的帧到达。否则越界拖到末尾再拖回中间会被当成自然 EOF 退出。
+        reachedEnd_ = !inputReadFailure_.load();
         shouldQuit_.store(true);
         return false;
     }
@@ -1078,6 +1095,15 @@ double Player::getBufferedDuration(double current) const {
 }
 
 void Player::snapshotMediaInfo(AVFormatContext* fmt) {
+    seekable_ = fmt && (lastExtractedInfo_.isDash || !(fmt->ctx_flags & AVFMTCTX_UNSEEKABLE));
+    tracks_.clear();
+    selectedTracks_ = {};
+    if (session_.demuxer_) {
+        tracks_ = session_.demuxer_->tracks();
+        const auto* params = session_.demuxer_->getVideoCodecParams();
+        videoCodecId_ = params ? params->codec_id : 0;
+        selectedTracks_ = {session_.demuxer_->getAudioStreamIndex(), session_.demuxer_->getSubtitleStreamIndex()};
+    }
     mediaInfo_ = std::make_unique<MediaInfo>();
     if (!mediaInfo_->extractFromContext(fmt)) mediaInfo_.reset();
 }
@@ -1134,6 +1160,7 @@ void Player::setPlaybackSpeed(double speed) {
 }
 
 void Player::startWorkerThreads() {
+    reachedEnd_ = false;
     rebaseLiveVideo_ = false;
     firstFrameSerial_.store(-1);
     firstFrameSignaled_.store(false);
@@ -1251,8 +1278,8 @@ bool Player::isPlaying() const {
     return stateManager_->isPlaying();
 }
 
-std::string Player::getSubtitleText() {
-    return session_.subtitleManager_ ? session_.subtitleManager_->getCurrentText(getCurrentTime()) : std::string{};
+std::string Player::getSubtitleText(double delay) {
+    return session_.subtitleManager_ ? session_.subtitleManager_->getCurrentText(getCurrentTime() - delay) : std::string{};
 }
 
 bool Player::isPaused() const {
@@ -1269,6 +1296,9 @@ void Player::triggerError(const std::string& errorMsg) {
 
 void Player::cleanup() {
     LOG_INFO("Cleaning up player resources");
+    trackCandidate_.reset();
+    tracks_.clear();
+    trackError_.clear();
     cancelQualityCandidate(true);
 
     // 停止所有线程。generation 必须保持单调，只能递增，不能在复用 Player 时归零；
@@ -1372,7 +1402,20 @@ void Player::logRecordingWriteLatencyIfEnabled() {
 }
 
 
-bool Player::initAudioOutput() {
+std::unique_ptr<AudioOutput> Player::prepareAudioOutput(AudioDecoder& decoder) {
+    AudioOutput::AudioFormat format;
+    format.sampleRate = decoder.getSampleRate();
+    format.channels = decoder.getChannels();
+    format.bitsPerSample = 16;
+    if (format.sampleRate <= 0 || format.channels <= 0) return {};
+    auto output = std::make_unique<AudioOutput>();
+    if (!output->init(format, [this](uint8_t* buffer, size_t size) {
+            return audioOutputCallback(buffer, size);
+        })) return {};
+    return output;
+}
+
+bool Player::initAudioOutput(std::unique_ptr<AudioOutput> prepared) {
     // 仅在 Worker 启动前（或旧回调及 Worker 已退出后）确定最终播放拓扑。
     session_.audioOutput_.reset();
     audioSampleRate_ = audioChannels_ = 0;
@@ -1382,14 +1425,7 @@ bool Player::initAudioOutput() {
         AudioOutput::AudioFormat format;
         format.sampleRate = session_.audioDecoder_->getSampleRate();
         format.channels = session_.audioDecoder_->getChannels();
-        format.bitsPerSample = 16;
-        // 无效格式不能交给平台缓冲区尺寸计算（可能出现除零）。
-        if (format.sampleRate > 0 && format.channels > 0) {
-            session_.audioOutput_ = std::make_unique<AudioOutput>();
-            if (!session_.audioOutput_->init(format, [this](uint8_t* buffer, size_t size) {
-                    return audioOutputCallback(buffer, size);
-                })) session_.audioOutput_.reset();
-        }
+        session_.audioOutput_ = prepared ? std::move(prepared) : prepareAudioOutput(*session_.audioDecoder_);
         if (session_.audioOutput_) {
             const size_t frames = session_.audioOutput_->bufferCapacity() / (format.channels * sizeof(int16_t));
             audioCoverageStarts_.resize(frames);
@@ -1540,10 +1576,9 @@ bool Player::initDecoders() {
         }
     }
 
-    // 初始化字幕解码器（仅当媒体含字幕流且配置启用时）
+    // 保留已选字幕的解码能力，显示开关由 Controller 控制，运行时无需重开文件。
     // 字幕初始化失败不影响音视频播放，仅置空 session_.subtitleDecoder_ 使渲染层不再工作
-    if (session_.demuxer_->getSubtitleStreamIndex() >= 0 &&
-        Config::getInstance().read(&Config::Settings::subtitleEnabled)) {
+    if (session_.demuxer_->getSubtitleStreamIndex() >= 0) {
         AVCodecParameters* subParams = session_.demuxer_->getSubtitleCodecParams();
         AVStream* subStream = session_.demuxer_->getSubtitleStream();
 
@@ -1819,6 +1854,7 @@ void Player::pumpCommands() {
         cmd->execute(*this);
     }
     commandsRemainingInBatch_ = 0;
+    pollTrackCandidate();
     pollQualityCandidate();
     checkSeekProgress();
     const int failedSerial = failedDashSeekSerial_.exchange(-1);
@@ -2346,6 +2382,150 @@ void Player::switchQualityInternal(const std::string& formatId, double seekTime,
         qualitySwitch_.pending = false;
         qualitySwitch_.error = error.what();
     }
+}
+
+int Player::selectedAudioOrdinal() const {
+    int ordinal = 0;
+    for (const auto& track : tracks_) {
+        if (track.type != TrackType::Audio) continue;
+        if (track.index == selectedTracks_.audioIndex) return ordinal;
+        ++ordinal;
+    }
+    return -1;
+}
+
+bool Player::requestTrackSwitch(TrackSelection selection) {
+    trackError_.clear();
+    if (trackCandidate_ || qualitySwitch_.pending || isVideoRecording() || isAudioRecording() ||
+        (!isPlaying() && !isPaused()) || seekState_.pending()) {
+        trackError_ = "Finish recording or wait for the current operation.";
+        return false;
+    }
+    if (!canSeekMedia() || lastExtractedInfo_.isDash || duration_ <= 0 ||
+        liveReopenPath_.empty() || !selectTracks(tracks_, selection, {}, {})) {
+        trackError_ = "Track switching requires a seekable, single input.";
+        return false;
+    }
+    auto candidate = std::make_unique<TrackCandidate>();
+    candidate->selection = selection;
+    candidate->position = getCurrentTime();
+    candidate->generation = seekState_.generation();
+    // 捕获打开参数的副本。后台只处理新输入，不能读取活跃 demux 的流表。
+    candidate->worker = std::thread([task = candidate.get(), path = liveReopenPath_, headers = liveReopenHeaders_,
+                                     duration = liveReopenDuration_, cookies = liveReopenCookies_,
+                                     protection = liveReopenCctvProtection_]() {
+        auto prepare = [&]() {
+            auto input = std::make_unique<Demuxer>(&task->cancel);
+            input->setTrackOverrides(task->selection.audioIndex, task->selection.subtitleIndex);
+            if (!input->open(path, headers, duration, cookies, protection) || input->isLiveStream()) return;
+            if (auto* stream = input->getAudioStream()) {
+                task->audio = std::make_unique<AudioDecoder>();
+                if (!task->audio->init(stream->codecpar, stream->time_base)) return;
+            }
+            if (auto* stream = input->getSubtitleStream()) {
+                task->subtitle = std::make_unique<SubtitleDecoder>();
+                if (!task->subtitle->init(stream->codecpar, stream->time_base)) return;
+            }
+            if (!input->seek(static_cast<int64_t>(task->position * AV_TIME_BASE))) return;
+            task->input = std::move(input);
+        };
+        prepare();
+        task->done.store(true, std::memory_order_release);
+    });
+    trackCandidate_ = std::move(candidate);
+    return true;
+}
+
+void Player::pollTrackCandidate() {
+    if (!trackCandidate_) return;
+    if (shouldQuit_.load() || qualitySwitch_.pending || isVideoRecording() || isAudioRecording() ||
+        trackCandidate_->generation != seekState_.generation() || (!isPlaying() && !isPaused())) {
+        trackCandidate_->cancel.store(true);
+    }
+    if (!trackCandidate_->done.load(std::memory_order_acquire)) return;
+    auto task = std::move(trackCandidate_);
+    task->worker.join();
+    if (task->cancel.load()) {
+        trackError_ = "Track change cancelled by another operation.";
+        return;
+    }
+    auto& input = task->input;
+    if (!input || input->getAudioStreamIndex() != task->selection.audioIndex ||
+        input->getSubtitleStreamIndex() != task->selection.subtitleIndex ||
+        (input->getVideoStreamIndex() >= 0) != hasVideoStream_ ||
+        (hasVideoStream_ && (input->getVideoCodecParams()->codec_id != videoCodecId_ ||
+                            input->getWidth() != videoWidth_ || input->getHeight() != videoHeight_)) ||
+        std::abs(input->getDuration() / 1e6 - duration_) > 1.0) {
+        trackError_ = "Cannot open or seek the requested track. Original track retained.";
+        return;
+    }
+    // 相同 PCM 格式复用设备（部分后端独占设备）。新格式必须先成功打开才能提交。
+    const bool changeOutput = task->audio && (!hasAudioStream_ || task->audio->getSampleRate() != audioSampleRate_ ||
+                                               task->audio->getChannels() != audioChannels_);
+    std::unique_ptr<AudioOutput> output;
+    if (changeOutput) {
+        output = prepareAudioOutput(*task->audio);
+        if (!output) {
+            trackError_ = "Audio device rejected this format. Original track retained.";
+            return;
+        }
+    }
+    const auto position = getCurrentTime();
+    const bool paused = isPaused();
+    session_.clockController_->avSync()->pause();
+    audioDeviceFlushReady_.store(false);
+    audioPausedForSeek_.store(true);
+    if (session_.audioOutput_) {
+        if (changeOutput) session_.audioOutput_->stop();
+        else if (!session_.audioOutput_->pauseAndFlush()) {
+            trackError_ = "Audio device reset failed.";
+            handleAudioOutputFailure();
+            return;
+        }
+    }
+    joinWorkerThreads(true);
+    input->bindStopFlag(&shouldQuit_);
+    if (session_.videoDecoder_) session_.videoDecoder_->flush();
+    prevVideoFrame_ = nullptr;
+    session_.audioDecoder_ = std::move(task->audio);
+    session_.subtitleDecoder_ = std::move(task->subtitle);
+    session_.subtitleManager_ = session_.subtitleDecoder_ ? std::make_unique<SubtitleManager>() : nullptr;
+    session_.demuxer_ = std::move(input);
+    if (changeOutput) {
+        if (!hasAudioStream_) {
+            session_.queueManager_->reset();
+            session_.queueManager_->configure(hasVideoStream_, true, 4, 10);
+            if (hasVideoStream_) session_.queueManager_->videoPacketQueue()->setTimeBase(session_.demuxer_->getVideoStream()->time_base);
+        }
+        initAudioOutput(std::move(output));
+        session_.ptsNormalizer_->setHasAudioStream(true);
+    }
+    if (hasAudioStream_) session_.queueManager_->audioPacketQueue()->setTimeBase(session_.demuxer_->getAudioStream()->time_base);
+    snapshotMediaInfo(session_.demuxer_->getFormatContext());
+    // 候选在请求时刻已定位；旧轨在准备期间继续播放，按提交时的最新时钟裁剪预滚。
+    session_.clockController_->resetSeekState();
+    session_.clockController_->avSync()->seekTo(position);
+    session_.clockController_->startSeekToTarget(position);
+    const auto now = steadyNowNs();
+    lastRenderedPTS_.store(position);
+    lastEnqueuedVideoPTS_.store(0);
+    currentAudioFramePTS_.store(position);
+    samplesPlayedInFrame_.store(0);
+    audioCoverageCount_ = audioSubmittedFrames_ = 0;
+    pendingAudioToken_ = {};
+    audioCatchupTargetPTS_.store(-1.0);
+    allowAudioClockRebase_.store(false);
+    audioPausedForSeek_.store(hasAudioStream_);
+    audioDeviceFlushReady_.store(true);
+    seekFirstFrameStartNs_.store(hasVideoStream_ ? now : 0);
+    audioSeekId_ = seekState_.begin(position, hasVideoStream_, hasAudioStream_, now, now);
+    seekState_.markDemuxReady(audioSeekId_);
+    shouldQuit_.store(false);
+    startWorkerThreads();
+    if (paused) session_.demuxWorker_->pausePlayback();
+    else session_.clockController_->avSync()->resume();
+    if (isLocalFile_ && !saveTrackPreferences(filePath_, selectedTracks_.audioIndex, selectedTracks_.subtitleIndex))
+        trackError_ = "Track changed, but the preference could not be saved.";
 }
 
 void Player::pollQualityCandidate() {

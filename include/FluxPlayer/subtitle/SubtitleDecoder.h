@@ -68,13 +68,16 @@ public:
      *   1. 参数与空包防御
      *   2. 调用 avcodec_decode_subtitle2，RAII 确保 avsubtitle_free
      *   3. 遍历 rects：取 SUBTITLE_ASS / SUBTITLE_TEXT 的文本字段
-     *   4. 通过 stripASSOverrides 清理控制标签
+     *   4. 仅对 ASS 清理事件头和控制标签
      *   5. 计算 startPTS / endPTS（end_display_time 为 0 时给 5 秒默认显示）
      *
      * @param packet 待解码的字幕 AVPacket（不会被拷贝，也不会被 free）
      * @return 解码得到的文本条目列表；无有效结果时返回空 vector
      */
     std::vector<Item> decode(AVPacket* packet);
+
+    /** 纯文本原样保留，ASS 转为纯文本，位图和未知类型返回空串。 */
+    static std::string textForRect(const AVSubtitleRect& rect);
 
     /**
      * @brief 刷新解码器缓冲区
@@ -93,7 +96,7 @@ private:
      * @brief 清理 ASS/SSA 控制标签，返回适合显示的纯文本
      *
      * 处理要点：
-     *   - 若字符串以 "Dialogue:" 开头（FFmpeg 4.x 行为），跳过前 9 个逗号字段
+     *   - Dialogue 行跳过 9 个字段，FFmpeg ASS 事件跳过 8 个字段
      *   - `{\\xxx}` 包裹的 override 标签被整段跳过（容错：无 `}` 时跳到行尾）
      *   - `\\N` / `\\n` 转 `\n`；`\\h` 转空格
      *   - 尾部空白 trim；过长文本截断为 4 KB（防御恶意字幕）

@@ -1,5 +1,6 @@
 <svg width="1440" height="900" viewBox="0 0 1440 900" fill="none" xmlns="http://www.w3.org/2000/svg">
-  <!-- Runtime-aligned Player surface: optional HUD panels and 88px bottom dock. -->
+  <title>FluxPlayer · Playback with subtitles</title>
+  <desc>Tracks [T] opens audio and subtitle selection. The subtitle is shown at 1.4x with the playback controls visible.</desc>
   <defs>
     <linearGradient id="video" x1="0" y1="0" x2="1" y2="1">
       <stop stop-color="#080B12"/>
@@ -81,8 +82,8 @@
   </g>
 
   <!-- Subtitle surface above the visible dock. -->
-  <rect x="413" y="762" width="614" height="28" rx="3" fill="#030511" fill-opacity=".55"/>
-  <text x="720" y="781" text-anchor="middle" font-family="Arial, sans-serif" font-size="15" fill="#EAF8FF">Current subtitle remains clear above player controls.</text>
+  <rect x="290.2" y="753.75" width="859.6" height="36.25" rx="3" fill="#030511" fill-opacity=".55"/>
+  <text x="720" y="779.75" text-anchor="middle" font-family="Arial, sans-serif" font-size="21" fill="#EAF8FF">The last train crosses the river at midnight.</text>
 
   <!-- Bottom dock: y=812, height=88; control row y=855, height=38, bottom inset=7.
        Runtime uses logical pixels, scales down to fit, never enlarges above this reference.
@@ -120,6 +121,10 @@
   </g>
 
   <!-- Center playback controls. -->
+  <g id="tracks-button" font-family="Consolas, monospace" font-size="10">
+    <rect x="511" y="855" width="65" height="38" rx="3" fill="#00E8FF" fill-opacity=".04" stroke="#00E8FF" stroke-opacity=".68"/>
+    <text x="543.5" y="878" text-anchor="middle" fill="#00E8FF">Tracks [T]</text>
+  </g>
   <g font-family="Consolas, monospace" font-size="12">
     <rect x="580" y="855" width="80" height="38" rx="3" stroke="#00E8FF" stroke-opacity=".68"/>
     <path d="M616 866V882M624 866V882" stroke="#00E8FF" stroke-width="3"/>

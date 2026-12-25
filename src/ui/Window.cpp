@@ -184,6 +184,7 @@ bool Window::init(bool scaleToMonitor) {
 void Window::destroy() {
     if (m_window) {
         LOG_DEBUG("Destroying GLFW window");
+        setSubtitleDropCallback({});
         glfwDestroyWindow(m_window);
         m_window = nullptr;
         m_aspectNumerator = 0;
@@ -209,6 +210,28 @@ void Window::swapBuffers() {
 
 void Window::setKeyCallback(KeyCallback callback) {
     m_keyCallback = callback;
+}
+
+void Window::setSubtitleDropCallback(std::function<void(const std::string&)> cb) {
+    if (!m_window) return;
+    if (cb && !m_subtitleDropCallback) {
+        m_previousDropCallback = glfwSetDropCallback(m_window, subtitleDropWrapper);
+    } else if (!cb && m_subtitleDropCallback) {
+        auto current = glfwSetDropCallback(m_window, m_previousDropCallback);
+        // 另一界面若已经接管窗口，不覆盖它的回调。
+        if (current != subtitleDropWrapper) glfwSetDropCallback(m_window, current);
+        m_previousDropCallback = nullptr;
+    }
+    m_subtitleDropCallback = std::move(cb);
+}
+
+void Window::subtitleDropWrapper(GLFWwindow* window, int count, const char** paths) {
+    auto* self = static_cast<Window*>(glfwGetWindowUserPointer(window));
+    if (!self) return;
+    auto callback = self->m_subtitleDropCallback;
+    if (callback) {
+        for (int i = 0; i < count; ++i) callback(paths[i]);
+    }
 }
 
 void Window::setResizeCallback(ResizeCallback callback) {
@@ -281,7 +304,7 @@ void Window::keyCallbackWrapper(GLFWwindow* window, int key, int scancode, int a
     if (self && self->m_keyCallback) {
         // 调用用户设置的回调函数
         LOG_DEBUG("Key event: key=" + std::to_string(key) + ", action=" + std::to_string(action));
-        self->m_keyCallback(key, action);
+        self->m_keyCallback(key, action, mods);
     }
 }
 

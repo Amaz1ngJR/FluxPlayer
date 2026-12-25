@@ -16,6 +16,7 @@ extern "C" {
 #include <libavutil/avstring.h>
 #include <libavutil/opt.h>
 #include <libavutil/base64.h>
+#include <libavcodec/codec_desc.h>
 }
 #include "FluxPlayer/utils/FrameRateUtils.h"
 #include "FluxPlayer/utils/StreamUtils.h"
@@ -24,6 +25,7 @@ extern "C" {
 #include "FluxPlayer/utils/Config.h"
 #include "FluxPlayer/core/TimeUtils.h"
 #include <cerrno>
+#include <utility>
 #include <vector>
 #ifdef _WIN32
 #include <windows.h>
@@ -423,7 +425,7 @@ bool Demuxer::openInternal(const std::string& filename,
                            bool useConfiguredProxy,
                            const std::string& httpCookies,
                            CctvProtectionMode cctvProtection,
-                           bool fastHlsSeekProbe) {
+                           bool fastHlsSeekProbe, TrackSelection overrides) {
     if (!prepareInput()) return false;
     if (!preparePipeInput(filename)) { close(); return false; }
     const bool inlineHls = filename.rfind("data:application/vnd.apple.mpegurl;base64,", 0) == 0;
@@ -572,7 +574,7 @@ bool Demuxer::openInternal(const std::string& filename,
     }
     if (knownDuration > 0.0)
         m_formatCtx->duration = static_cast<int64_t>(knownDuration * AV_TIME_BASE);
-    if (!findStreams()) {
+    if (!findStreams(overrides, filename)) {
         close();
         return false;
     }
@@ -700,11 +702,36 @@ AVDictionary* Demuxer::configureNetworkOptions(const std::string& filename,
     return options;
 }
 
-/**
- * 遍历所有流，挑选首条视频/音频/字幕流并填充索引
- * @return 至少找到一条音频或视频流时返回 true
- */
-bool Demuxer::findStreams() {
+static TrackInfo describeTrack(const AVStream& stream, int index) {
+    const auto& params = *stream.codecpar;
+    TrackInfo track;
+    track.index = index;
+    track.type = params.codec_type == AVMEDIA_TYPE_AUDIO ? TrackType::Audio : TrackType::Subtitle;
+    track.codec = avcodec_get_name(params.codec_id);
+    if (auto* language = av_dict_get(stream.metadata, "language", nullptr, 0))
+        track.language = language->value;
+    if (auto* title = av_dict_get(stream.metadata, "title", nullptr, 0))
+        track.title = title->value;
+    track.isDefault = (stream.disposition & AV_DISPOSITION_DEFAULT) != 0;
+    track.forced = (stream.disposition & AV_DISPOSITION_FORCED) != 0;
+    track.commentary = (stream.disposition & AV_DISPOSITION_COMMENT) != 0 ||
+        av_stristr(track.title.c_str(), "commentary") || track.title.find("评论") != std::string::npos;
+    track.supported = avcodec_find_decoder(params.codec_id) != nullptr;
+    if (track.type == TrackType::Audio) {
+#if LIBAVCODEC_VERSION_MAJOR >= 59
+        track.channels = params.ch_layout.nb_channels;
+#else
+        track.channels = params.channels;
+#endif
+    } else {
+        // 当前字幕渲染链只接收文本；图形字幕仍需列出供 UI 提示。
+        const auto* descriptor = avcodec_descriptor_get(params.codec_id);
+        track.supported = track.supported && descriptor && (descriptor->props & AV_CODEC_PROP_TEXT_SUB);
+    }
+    return track;
+}
+
+bool Demuxer::findStreams(TrackSelection overrides, const std::string& filename) {
     LOG_DEBUG("Searching for video and audio streams...");
 
     for (unsigned int i = 0; i < m_formatCtx->nb_streams; i++) {
@@ -735,18 +762,23 @@ bool Demuxer::findStreams() {
             m_videoStreamIndex = i;
             LOG_INFO("Found video stream at index " + std::to_string(i) +
                     " - Codec: " + std::string(avcodec_get_name(stream->codecpar->codec_id)));
-        } else if (codecType == AVMEDIA_TYPE_AUDIO && m_audioStreamIndex == -1) {
-            m_audioStreamIndex = i;
-            LOG_INFO("Found audio stream at index " + std::to_string(i) +
-                    " - Codec: " + std::string(avcodec_get_name(stream->codecpar->codec_id)));
-        } else if (codecType == AVMEDIA_TYPE_SUBTITLE && m_subtitleStreamIndex == -1) {
-            // 仅识别第一条字幕流，多语言字幕轨选择留待阶段二
-            m_subtitleStreamIndex = i;
-            LOG_INFO("Found subtitle stream at index " + std::to_string(i) +
-                    " - Codec: " + std::string(avcodec_get_name(stream->codecpar->codec_id)));
+        } else if (codecType == AVMEDIA_TYPE_AUDIO || codecType == AVMEDIA_TYPE_SUBTITLE) {
+            tracks_.push_back(describeTrack(*stream, static_cast<int>(i)));
         }
     }
 
+    TrackSelection saved;
+    if (overrides.audioIndex == kTrackAuto || overrides.subtitleIndex == kTrackAuto)
+        saved = loadTrackPreferences(filename);
+    const auto selected = selectTracks(tracks_, overrides, saved,
+        Config::getInstance().read(&Config::Settings::uiLanguage));
+    if (!selected) {
+        LOG_WARN("Unavailable track selection: audio=" + std::to_string(overrides.audioIndex) +
+                 ", subtitle=" + std::to_string(overrides.subtitleIndex));
+        return false;
+    }
+    m_audioStreamIndex = selected->audioIndex;
+    m_subtitleStreamIndex = selected->subtitleIndex;
     if (m_videoStreamIndex == -1 && m_audioStreamIndex == -1) {
         LOG_ERROR("No video or audio stream found in file");
         return false;
@@ -815,6 +847,7 @@ void Demuxer::close() {
         avio_context_free(&pipeIo_);
     }
     closePipeReader();
+    tracks_.clear();
     m_videoStreamIndex = -1;
     m_audioStreamIndex = -1;
     m_subtitleStreamIndex = -1;
@@ -1139,11 +1172,12 @@ bool Demuxer::primeHlsSeek(double target, double expectedStart,
 }
 
 bool Demuxer::openDash(const DashMerger& merger, double knownDuration) {
+    const auto overrides = std::exchange(pendingTracks_, TrackSelection{});
     if (!prepareInput()) return false;
     // 只持有独立轨道快照，不打开协议，也不共享生产线程的 FFmpeg 上下文。
     dashPackets_ = merger.packets();
     const bool copied = dashPackets_ && merger.copyTracks(m_formatCtx);
-    if (finishIo(copied ? 0 : AVERROR_INVALIDDATA) < 0 || !findStreams() ||
+    if (finishIo(copied ? 0 : AVERROR_INVALIDDATA) < 0 || !findStreams(overrides) ||
         m_videoStreamIndex < 0 || m_audioStreamIndex < 0) {
         close();
         return false;
@@ -1168,7 +1202,9 @@ bool Demuxer::open(const std::string& filename,
         std::atomic<int64_t>& deadline;
         ~GenerationScope() { value.store(nullptr, std::memory_order_release); deadline.store(0); }
     } generationScope{seekGeneration_, deadlineNs_};
-    if (openInternal(filename, httpHeaders, knownDuration, preferConfiguredProxy, httpCookies, cctvProtection, fastHlsSeekProbe)) return true;
+    const auto overrides = std::exchange(pendingTracks_, TrackSelection{});
+    if (openInternal(filename, httpHeaders, knownDuration, preferConfiguredProxy, httpCookies,
+                     cctvProtection, fastHlsSeekProbe, overrides)) return true;
 
     if (isCancelled() || isSuperseded()) return false; // 取消/过期目标不得触发代理回退。
     const auto& cfg = Config::getInstance().get();
@@ -1176,7 +1212,8 @@ bool Demuxer::open(const std::string& filename,
         LOG_WARN(preferConfiguredProxy ? "HTTP open via proxy failed, retrying direct once" :
                                         "HTTP direct open failed, retrying proxy once");
         close();
-        return openInternal(filename, httpHeaders, knownDuration, !preferConfiguredProxy, httpCookies, cctvProtection, fastHlsSeekProbe);
+        return openInternal(filename, httpHeaders, knownDuration, !preferConfiguredProxy, httpCookies,
+                            cctvProtection, fastHlsSeekProbe, overrides);
     }
     return false;
 }

@@ -3,6 +3,7 @@
 #include "RecordMetrics.h"
 #endif
 #include <filesystem>
+#include <fstream>
 #include "FluxPlayer/core/StateManager.h"
 #include "FluxPlayer/core/Player.h"
 #ifdef FLUX_SEEK_PROBE
@@ -18,6 +19,8 @@
 #include "FluxPlayer/ui/Window.h"
 #include "FluxPlayer/ui/Controller.h"
 #include "FluxPlayer/ui/PlaybackShortcuts.h"
+#include "FluxPlayer/ui/UiLanguage.h"
+#include <imgui.h>
 #include "FluxPlayer/renderer/GLRenderer.h"
 #include "FluxPlayer/decoder/Demuxer.h"
 #include "FluxPlayer/decoder/VideoDecoder.h"
@@ -27,6 +30,7 @@
 #include "FluxPlayer/utils/Logger.h"
 #include "FluxPlayer/utils/Timer.h"
 #include "FluxPlayer/utils/Config.h"
+#include "FluxPlayer/utils/AtomicFile.h"
 #include "FluxPlayer/utils/HardwareInfo.h"
 #include "FluxPlayer/utils/PathUtils.h"
 #include "FluxPlayer/ui/Toast.h"
@@ -50,6 +54,76 @@ extern "C" {
 
 namespace FluxPlayer {
 
+namespace {
+std::string shortcutPath() {
+    return Config::getAppDataDir() + "/shortcut-step.txt";
+}
+} // namespace
+
+void PlaybackHost::showSeekWarning() {
+    seekWarningUntil_ = glfwGetTime() + 2.0;
+}
+
+bool PlaybackHost::renderShortcutHelp(Player& player) {
+    auto* host = player.host_.get();
+    if (!host) return false;
+    const bool warning = glfwGetTime() < host->seekWarningUntil_;
+    if (!host->shortcutHelp_ && !warning) return false;
+    const bool zh = isChineseUi();
+    const auto size = ImGui::GetIO().DisplaySize;
+    if (warning) {
+        ImGui::SetNextWindowPos({size.x * 0.5f, size.y * 0.15f}, ImGuiCond_Always, {0.5f, 0.0f});
+        if (ImGui::Begin("##SeekUnavailable", nullptr, ImGuiWindowFlags_NoDecoration |
+                         ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoSavedSettings |
+                         ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoFocusOnAppearing)) {
+            ImGui::TextUnformatted(zh ? "当前媒体不支持跳转" : "Seeking unavailable for this media");
+        }
+        ImGui::End();
+    }
+    if (!host->shortcutHelp_) return false;
+    ImGui::SetNextWindowPos({size.x * 0.5f, size.y * 0.5f}, ImGuiCond_Appearing, {0.5f, 0.5f});
+    ImGui::SetNextWindowSizeConstraints({0, 0}, size);
+    if (ImGui::Begin(zh ? "快捷键###PlaybackHelp" : "Shortcuts###PlaybackHelp", &host->shortcutHelp_,
+                     ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings |
+                     ImGuiWindowFlags_NoCollapse)) {
+        if (!host->canSeekByKey()) {
+            ImGui::TextUnformatted(host->isLiveSource() ? (zh ? "直播：不支持跳转" : "Live: no seeking")
+                                                        : (zh ? "当前媒体不支持跳转" : "Seeking unavailable"));
+        } else {
+            ImGui::TextUnformatted(zh ? "点播  左 / 右" : "VOD  Left / Right");
+            ImGui::SameLine();
+            int step = host->shortcutStep_;
+            ImGui::RadioButton("5 s", &step, KeyMap::kDefaultStep);
+            ImGui::SameLine();
+            ImGui::RadioButton("16 s", &step, 16);
+            if (step != host->shortcutStep_) {
+                host->shortcutStep_ = step;
+                host->shortcutSaveFailed_ = !writeFileAtomically(shortcutPath(), std::to_string(step) + "\n");
+            }
+            if (host->shortcutSaveFailed_)
+                ImGui::TextUnformatted(zh ? "保存失败，仅本次生效" : "Save failed; session only");
+            ImGui::Text(zh ? "Shift + 左 / 右  %d 秒" : "Shift + Left / Right  %d s", KeyMap::kLargeStep);
+        }
+        ImGui::Separator();
+        ImGui::TextUnformatted(zh ? "Space  播放 / 暂停    F  全屏\n"
+                                    "上 / 下  音量    M  静音\n"
+                                    "T  轨道与字幕    P  截图\n"
+                                    "I  媒体信息    S  统计\n"
+                                    "H  控制栏    ?  快捷键\n"
+                                    "Esc  关闭浮层 / 退出全屏 / 结束播放"
+                                  : "Space  Play / pause    F  Fullscreen\n"
+                                    "Up / Down  Volume    M  Mute\n"
+                                    "T  Tracks & subtitles    P  Screenshot\n"
+                                    "I  Media info    S  Stats\n"
+                                    "H  Controls    ?  Shortcuts\n"
+                                    "Esc  Close overlay / leave fullscreen / end playback");
+    }
+    ImGui::End();
+    return true;
+}
+
+bool PlaybackHost::isLiveSource() const { return player_.isLiveStream_; }
+bool PlaybackHost::canSeekByKey() const { return player_.canSeekMedia(); }
 
 PlaybackHost::PlaybackHost(Player& player) : player_(player) {
     toastManager_ = std::make_unique<ToastManager>();
@@ -225,6 +299,9 @@ void PlaybackHost::drive() {
                 }
             }
             window_->pollEvents();
+            if (auto target = seekBatch_.takeDue(glfwGetTime()); target && !player_.shouldQuit_.load()) {
+                if (!canSeekByKey() || !player_.seek(*target)) showSeekWarning();
+            }
 
             // 更新 FPS
             fpsCounter.update();
@@ -396,6 +473,11 @@ KeyMap::Key toKeyMapKey(int glfwKey) {
     case GLFW_KEY_SPACE:  return KeyMap::Key::Space;
     case GLFW_KEY_LEFT:   return KeyMap::Key::Left;
     case GLFW_KEY_RIGHT:  return KeyMap::Key::Right;
+    case GLFW_KEY_UP:     return KeyMap::Key::Up;
+    case GLFW_KEY_DOWN:   return KeyMap::Key::Down;
+    case GLFW_KEY_M:      return KeyMap::Key::M;
+    case GLFW_KEY_T:      return KeyMap::Key::T;
+    case GLFW_KEY_SLASH:  return KeyMap::Key::Slash;
     case GLFW_KEY_I:      return KeyMap::Key::I;
     case GLFW_KEY_S:      return KeyMap::Key::S;
     case GLFW_KEY_H:      return KeyMap::Key::H;
@@ -449,14 +531,44 @@ bool PlaybackHost::initialize() {
     // 设置键盘回调
     // 按键只做「意图」映射（见 PlaybackShortcuts）；执行侧留在播放核心，
     // 因为这些动作都要直接操作播放管线或已持有的 UI 对象。
-    window_->setKeyCallback([this](int key, int action) {
-        if (action != GLFW_PRESS) return;
-        const KeyIntent intent = KeyMap::intentFor(toKeyMapKey(key));
+    int configuredStep = KeyMap::kDefaultStep;
+    std::ifstream(shortcutPath()) >> configuredStep;
+    shortcutStep_ = KeyMap::seekStep(configuredStep, false);
+    shortcutHelp_ = shortcutSaveFailed_ = false;
+    seekWarningUntil_ = 0.0;
+    seekBatch_ = {};
+    window_->setKeyCallback([this](int key, int action, int mods) {
+        if (action != GLFW_PRESS && action != GLFW_REPEAT) return;
+        if (mods & (GLFW_MOD_ALT | GLFW_MOD_CONTROL | GLFW_MOD_SUPER)) return;
+        const bool shift = (mods & GLFW_MOD_SHIFT) != 0;
+        const bool typing = ImGui::GetCurrentContext() && ImGui::GetIO().WantTextInput;
+        const KeyIntent intent = KeyMap::intentFor(toKeyMapKey(key), shift, action == GLFW_REPEAT, typing);
         switch (intent) {
         case KeyIntent::None:
             break;
-        case KeyIntent::Quit:
-            player_.quit();
+        case KeyIntent::Back: {
+            const bool dismissed = shortcutHelp_ || (controller_ && controller_->dismissOverlay());
+            shortcutHelp_ = false;
+            switch (KeyMap::backAction(dismissed, window_->isFullscreen())) {
+            case KeyMap::BackAction::Dismissed: break;
+            case KeyMap::BackAction::LeaveFullscreen: window_->setFullscreen(false); break;
+            case KeyMap::BackAction::Quit: player_.quit(); break;
+            }
+            break;
+        }
+        case KeyIntent::ToggleHelp:
+            shortcutHelp_ = !shortcutHelp_;
+            break;
+        case KeyIntent::ToggleTracks:
+            shortcutHelp_ = false;
+            if (controller_) controller_->toggleTracks();
+            break;
+        case KeyIntent::VolumeUp:
+        case KeyIntent::VolumeDown:
+            player_.setVolume(player_.getVolume() + (intent == KeyIntent::VolumeUp ? 0.05f : -0.05f));
+            break;
+        case KeyIntent::ToggleMute:
+            player_.setMute(!player_.isMuted());
             break;
         case KeyIntent::ToggleFullscreen:
             window_->setFullscreen(!window_->isFullscreen());
@@ -467,10 +579,12 @@ bool PlaybackHost::initialize() {
             break;
         case KeyIntent::SeekBackward:
         case KeyIntent::SeekForward: {
-            const double target = KeyMap::seekTargetFor(intent, player_.getCurrentTime(), player_.duration_);
-            LOG_INFO("Seek key: current=" + std::to_string(player_.getCurrentTime()) +
-                     ", target=" + std::to_string(target));
-            player_.seek(target);
+            if (!canSeekByKey()) {
+                showSeekWarning();
+                break;
+            }
+            seekBatch_.add(intent, player_.getCurrentTime(), player_.duration_,
+                           KeyMap::seekStep(shortcutStep_, shift), glfwGetTime());
             break;
         }
         case KeyIntent::ToggleMediaInfo:

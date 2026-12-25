@@ -212,6 +212,9 @@ bool applyIniSetting(Settings& s, const std::string& key, const std::string& val
         if (!parseClampedDouble(value, volume ? kVolumeMin : kSubtitleFontScaleMin,
                                 volume ? kVolumeMax : kSubtitleFontScaleMax, parsed)) return false;
         (volume ? s.volume : s.subtitleFontScale) = static_cast<float>(parsed);
+    } else if (key == "resumeMode") {
+        if (value != "ask" && value != "continue" && value != "restart") return false;
+        s.resumeMode = value;
     } else if (key == "logLevel") {
         if (value != "INFO" && value != "WARN" && value != "DEBUG" && value != "ERROR") return false;
         s.logLevel = value;
@@ -384,7 +387,8 @@ bool Config::save() {
     file << "# skinHotReload: 是否监听激活皮肤目录变更并热加载（true / false）\n";
     file << "skinHotReload=" << (settings_.skinHotReload ? "true" : "false") << "\n\n";
     file << "[Playback]\n";
-    file << "loopPlayback=" << (settings_.loopPlayback ? "true" : "false") << "\n\n";
+    file << "loopPlayback=" << (settings_.loopPlayback ? "true" : "false") << "\n";
+    file << "resumeMode=" << settings_.resumeMode << "\n\n";
     file << "[Screenshot]\n";
     file << "screenshotDir=" << settings_.screenshotDir << "\n";
     file << "screenshotFormat=" << settings_.screenshotFormat << "\n";
@@ -399,7 +403,7 @@ bool Config::save() {
     file << "[Decoder]\n";
     file << "# hwaccel: 是否启用硬件加速解码 (true / false)\n";
     file << "# macOS: VideoToolbox + IOSurface/CGL | Windows: D3D11VA + WGL/OpenGL\n";
-    file << "# 仅在原生零 CPU 拷贝互操作可用时保持硬解，否则自动重建为软件解码\n";
+    file << "# 播放要求零拷贝互操作，否则回退软解。预览、浏览器缩略图、合并转码及离线超分也遵循此开关。\n";
     file << "hwaccel=" << (settings_.hwaccel ? "true" : "false") << "\n\n";
 
     file << "[Subtitle]\n";

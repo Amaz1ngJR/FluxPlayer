@@ -39,6 +39,17 @@ void persist() {
 // 再到下面的表里登记一行即可，绘制代码无需改动。
 
 // ── Playback ──
+const SettingOption kResumeOptions[] = {
+    {"ask", "Ask each time"}, {"continue", "Always resume"}, {"restart", "Always restart"}
+};
+std::string resume_read() { return Config::getInstance().read(&Config::Settings::resumeMode); }
+bool resume_write(const std::string& value) {
+    if (value != "ask" && value != "continue" && value != "restart") return false;
+    Config::getInstance().set(&Config::Settings::resumeMode, value);
+    persist();
+    return true;
+}
+
 std::string loop_read() { return boolText(Config::getInstance().read(&Config::Settings::loopPlayback)); }
 bool loop_write(const std::string& value) {
     bool enabled = false;
@@ -495,6 +506,8 @@ bool pictureReset_write(const std::string& value) {
 const SettingEntry kSettings[] = {
     // ── PLAYBACK ──────────────────────────────────────────────────────────
     {"loopPlayback",      "Loop Playback",         SettingType::Boolean, "playback", "PLAYBACK", 0, 0, 0, false, loop_read,      loop_write,      nullptr},
+    {"resumeMode",        "Resume Playback",       SettingType::Option,  "playback", "PLAYBACK", 0, 0, 0, false,
+                          resume_read, resume_write, nullptr, kResumeOptions, 3, 0.55},
     {"volume",            "Volume",                SettingType::Number,  "playback", "AUDIO", 1.0, kVolumeMin, kVolumeMax, false, volume_read, volume_write, nullptr,
                           nullptr, 0, 0.55},
     // Option 型：候选项由 kSpeedOptions 提供，写入时仍按数值校验
@@ -502,7 +515,7 @@ const SettingEntry kSettings[] = {
                           speed_read, speed_write, nullptr,
                           kSpeedOptions, sizeof(kSpeedOptions)/sizeof(kSpeedOptions[0]), 0.55},
     {"frameInterpolation","Frame Interpolation",   SettingType::Boolean, "playback", "PLAYBACK", 0, 0, 0, false, frameInterp_read, frameInterp_write, "Slow-motion only."},
-    {"hwaccel",           "Hardware Decoding",     SettingType::Boolean, "playback", "PLAYBACK", 0, 0, 0, true,  hwaccel_read,   hwaccel_write,   "Takes effect when you open the next media or start an offline SR task."},
+    {"hwaccel",           "Hardware Decoding",     SettingType::Boolean, "playback", "PLAYBACK", 0, 0, 0, true,  hwaccel_read,   hwaccel_write,   "Applies to new playback, previews, thumbnails, merges and offline SR tasks."},
 
     // ── SUBTITLES（旧版在 GENERAL 页内的小节）───────────────────────────
     {"subtitleEnabled",   "Subtitles",             SettingType::Boolean, "subtitle", "SUBTITLES", 0, 0, 0, false, subtitleEnabled_read, subtitleEnabled_write, nullptr},

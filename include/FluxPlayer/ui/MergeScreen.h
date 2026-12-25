@@ -158,7 +158,7 @@ private:
     int customGopSize_ = 250;                ///< Unified 模式：自定义 GOP（帧）
     MergeOptions::VideoCodec videoCodec_ = MergeOptions::VideoCodec::KeepSource;  ///< Unified 模式：输出视频格式
     MergeOptions::AudioCodec audioCodec_ = MergeOptions::AudioCodec::KeepSource;  ///< Unified 模式：输出音频格式
-    bool enableHardwareAccel_ = true;       ///< 硬件加速开关
+    bool hardwareEncode_ = true;
 
     // —— 预览状态 ——
     unsigned int previewTex_ = 0;           ///< 预览 OpenGL 纹理（0=未创建；存 GLuint，头文件用 unsigned int）

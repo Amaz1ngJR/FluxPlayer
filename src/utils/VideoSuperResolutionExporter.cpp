@@ -272,14 +272,25 @@ struct Pipeline {
         const uint64_t rgbRows=(uint64_t(sourceH)*job.scale+63)/64*64+64;
         canOverlapOutput=pixelBytes+2*(rgbStride*rgbRows+64)<=512ULL*1024*1024;
         if (sourceW != video->codecpar->width || sourceH != video->codecpar->height) throw std::runtime_error("Source dimensions changed during decode");
-        // FFmpeg 4.x VideoToolbox 在 VFR 样本上产生 PTS<DTS；先使用支持源时序的 libx264。
-        // 未经验证的硬件编码器不能在写输出后静默切换。
-        const char* candidates[]={"libx264"};
+        // SR 输出是 CPU RGB，直接转换为编码器接受的内存帧，独立于解码设备。
+        // 在 openOutput 写入文件头前选定编码器，之后不再切换。
+        const char* candidates[]={
+#if defined(__APPLE__)
+            "h264_videotoolbox",
+#elif defined(_WIN32)
+            "h264_nvenc", "h264_qsv", "h264_amf",
+#endif
+            "libx264"
+        };
         for (auto name:candidates) {
+            const bool hardware=std::strcmp(name,"libx264")!=0;
+            if (hardware && !job.hardwareEncode) continue;
+            if (!hardware && job.hardwareEncode)
+                LOG_WARN("Offline SR: no usable hardware H.264 encoder, falling back to libx264");
             const auto* codec=avcodec_find_encoder_by_name(name); if (!codec) continue;
             Codec candidate(avcodec_alloc_context3(codec)); if (!candidate) throw std::bad_alloc();
             candidate->width=job.outputWidth; candidate->height=job.outputHeight;
-            candidate->pix_fmt=AV_PIX_FMT_YUV420P; candidate->time_base=video->time_base;
+            candidate->pix_fmt=hardware?AV_PIX_FMT_NV12:AV_PIX_FMT_YUV420P; candidate->time_base=video->time_base;
             candidate->framerate=video->avg_frame_rate;
             if(candidate->framerate.num<=0||candidate->framerate.den<=0)candidate->framerate={0,1};
             candidate->thread_count=2;
@@ -292,9 +303,25 @@ struct Pipeline {
             candidate->bit_rate=std::clamp<int64_t>(int64_t(job.outputWidth)*job.outputHeight*6,2000000,80000000);
             candidate->flags|=AV_CODEC_FLAG_GLOBAL_HEADER;
             AVDictionary* opts=nullptr;
-            if (std::string(name)=="libx264") { av_dict_set(&opts,"crf","18",0); av_dict_set(&opts,"preset","medium",0); av_dict_set(&opts,"tune","zerolatency",0); }
+            if (!hardware) {
+                av_dict_set(&opts,"crf","18",0);
+                av_dict_set(&opts,"preset","medium",0);
+                av_dict_set(&opts,"tune","zerolatency",0);
+            } else if (std::strcmp(name,"h264_videotoolbox")==0) {
+                av_dict_set(&opts,"allow_sw","0",0);
+            }
             int rc=avcodec_open2(candidate.get(),codec,&opts); av_dict_free(&opts);
-            if (rc<0) continue;
+            if (rc<0) {
+                char message[AV_ERROR_MAX_STRING_SIZE];
+                av_strerror(rc,message,sizeof(message));
+                LOG_WARN(std::string("Offline SR: cannot open ")+name+": "+message);
+                continue;
+            }
+            if (candidate->has_b_frames || av_cmp_q(candidate->time_base,video->time_base)!=0) {
+                LOG_WARN(std::string("Offline SR: encoder cannot preserve source timing: ")+name);
+                continue;
+            }
+            LOG_INFO(std::string("Offline SR encoder: ")+name);
             encode=std::move(candidate); update([&](auto& s){s.encoder=name;}); break;
         }
         if (!encode) throw std::runtime_error("No compatible H.264 encoder");
@@ -388,6 +415,10 @@ struct Pipeline {
             check(rc,"Receive encoded video");
             auto timing = durations.find(packet->pts);
             if (timing == durations.end()) throw std::runtime_error("Encoded video packet has unknown PTS");
+            // 所有候选都禁用 B 帧。确认逐帧顺序后用原 PTS 作为 DTS，
+            // 避免部分硬件编码器按固定帧率推算 DTS，破坏 VFR 时间线。
+            if (timing != durations.begin()) throw std::runtime_error("Unexpected video encoder frame reordering");
+            packet->dts = packet->pts;
             packet->duration = timing->second;
             durations.erase(timing);
             packet->stream_index=outVideo->index;
@@ -495,7 +526,14 @@ struct Pipeline {
         double ratio=std::min(double(target->width)/effectiveW,double(target->height)/sourceH);
         int w=std::max(2,int(effectiveW*ratio)/2*2),h=std::max(2,int(sourceH*ratio)/2*2);
         int x=(target->width-w)/4*2,y=(target->height-h)/4*2;
-        uint8_t* planes[]={target->data[0]+y*target->linesize[0]+x,target->data[1]+(y/2)*target->linesize[1]+x/2,target->data[2]+(y/2)*target->linesize[2]+x/2,nullptr};
+        // NV12 的 UV 交错存放，水平偏移按字节计算，且没有第三个平面。
+        const bool nv12=outputFormat.pix_fmt==AV_PIX_FMT_NV12;
+        uint8_t* planes[]={
+            target->data[0]+y*target->linesize[0]+x,
+            target->data[1]+(y/2)*target->linesize[1]+(nv12?x:x/2),
+            nv12?nullptr:target->data[2]+(y/2)*target->linesize[2]+x/2,
+            nullptr
+        };
         if(!toYuv) {
             toYuv.reset(sws_getContext(sourceW*job.scale,sourceH*job.scale,AV_PIX_FMT_RGB24,w,h,outputFormat.pix_fmt,SWS_LANCZOS,nullptr,nullptr,nullptr));
             if (!toYuv) throw std::runtime_error("Cannot create output converter");

@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="900" viewBox="0 0 1440 900" font-family="Consolas,monospace" font-size="12" fill="#EAF8FF">
+  <title>Settings · Playback · Resume Playback</title>
+  <desc>Playback settings with the three resume options expanded. Ask each time is selected.</desc>
+  <defs>
+    <linearGradient id="scene" x2="1" y2="1"><stop stop-color="#103149"/><stop offset=".55" stop-color="#080E20"/><stop offset="1" stop-color="#311B4C"/></linearGradient>
+    <rect id="nav" width="136" height="34" rx="3" fill="none" stroke="#5A8CBE" stroke-opacity=".22"/>
+    <g id="checked"><rect width="16" height="16" rx="2" fill="#10344A" stroke="#00E8FF"/><path d="M3 8l4 4 6-9" fill="none" stroke="#00E8FF" stroke-width="2"/></g>
+  </defs>
+  <rect width="1440" height="900" fill="url(#scene)"/>
+  <rect width="1440" height="900" fill="#030511" opacity=".68"/>
+  <rect x="260" y="130" width="920" height="640" rx="6" fill="#050A1A" stroke="#247A92"/>
+  <path d="M260 168V136Q260 130 266 130H330M1110 770H1174Q1180 770 1180 764V732" fill="none" stroke="#00E8FF" stroke-width="2"/>
+  <g fill="#00E8FF">
+    <text x="284" y="163" font-size="15" letter-spacing="2">SETTINGS</text>
+    <rect x="1128" y="146" width="28" height="22" rx="3" fill-opacity=".04" stroke="#00E8FF" stroke-opacity=".68"/>
+    <text x="1142" y="161" text-anchor="middle">X</text>
+    <text x="436" y="252" font-size="15">PLAYBACK</text>
+  </g>
+  <g font-size="11" fill="#7792B2">
+    <text x="284" y="194">Live tweaks. Persisted to fluxplayer.ini on change.</text>
+    <text x="436" y="274">Playback behaviour, audio level and hardware decoding.</text>
+  </g>
+  <path d="M284 211H1156M436 290H1142M284 710H1156" stroke="#24405C"/>
+  <g transform="translate(284 230)" text-anchor="middle" font-size="11" fill="#D0E8F8">
+    <use href="#nav"/><text x="68" y="21">GENERAL</text>
+    <rect y="40" width="136" height="34" rx="3" fill="#00E8FF" fill-opacity=".16" stroke="#00E8FF"/><text x="68" y="61" fill="#00E8FF">PLAYBACK</text>
+    <use href="#nav" y="80"/><text x="68" y="101">PICTURE</text>
+    <use href="#nav" y="120"/><text x="68" y="141">SUBTITLE</text>
+    <use href="#nav" y="160"/><text x="68" y="181">PROXY</text>
+    <use href="#nav" y="200"/><text x="68" y="221">CAPTURE</text>
+    <use href="#nav" y="240"/><text x="68" y="261">PANELS</text>
+    <use href="#nav" y="280"/><text x="68" y="301">LOGGING</text>
+    <use href="#nav" y="320"/><text x="68" y="341">APPEARANCE</text>
+  </g>
+  <g font-size="11" fill="#00E8FF"><text x="436" y="307">PLAYBACK</text><text x="436" y="445">AUDIO</text><text x="436" y="537">PLAYBACK</text></g>
+  <path d="M436 314H1142M436 452H1142M436 544H1142" stroke="#24405C"/>
+  <rect x="436" y="327" width="16" height="16" rx="2" fill="#0D1A30" stroke="#53738E"/>
+  <text x="465" y="340">Loop Playback</text>
+  <text x="436" y="388">Resume Playback</text>
+  <text x="436" y="484">Volume</text>
+  <text x="436" y="576">Default Playback Speed</text>
+  <rect x="682" y="557" width="388" height="28" rx="3" fill="#0C2038" stroke="#2A526D"/>
+  <text x="694" y="576">1.0x</text><path d="M1049 569h10l-5 6Z" fill="#00E8FF"/>
+  <use href="#checked" x="436" y="609"/><text x="465" y="622">Frame Interpolation</text>
+  <text x="465" y="640" font-size="11" fill="#7792B2">Slow-motion only.</text>
+  <use href="#checked" x="436" y="664"/><text x="465" y="677">Hardware Decoding</text>
+  <text x="465" y="695" font-size="11" fill="#7792B2">Takes effect when you open the next media or start an offline SR task.</text>
+  <rect x="284" y="720" width="872" height="32" rx="3" fill="#00E8FF" fill-opacity=".10" stroke="#00E8FF" stroke-opacity=".55"/>
+  <circle cx="296" cy="736" r="4" fill="#00E8FF"/>
+  <text x="308" y="740" font-size="11" fill="#00E8FF">WATCHING / cyberpunk-neon / GEN 4</text>
+  <g id="resume-options">
+    <rect x="682" y="369" width="388" height="28" rx="3" fill="#0D2D43" stroke="#00E8FF"/>
+    <text x="694" y="388" fill="#00E8FF">Ask each time</text><path d="M1049 386h10l-5-6Z" fill="#00E8FF"/>
+    <rect x="682" y="400" width="388" height="94" rx="3" fill="#09162A" stroke="#247A92"/>
+    <rect x="686" y="404" width="380" height="28" rx="2" fill="#10344A"/>
+    <text x="695" y="422" fill="#00E8FF">Ask each time</text>
+    <text x="695" y="451">Always resume</text><text x="695" y="480">Always restart</text>
+  </g>
+</svg>

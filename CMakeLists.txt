@@ -2,7 +2,7 @@
 cmake_minimum_required(VERSION 3.16)
 
 # 声明项目名称、版本，启用 C 和 C++ 两种语言
-project(FluxPlayer VERSION 0.10.8 LANGUAGES C CXX)
+project(FluxPlayer VERSION 0.10.9 LANGUAGES C CXX)
 
 # macOS 上需要 Objective-C++ 才能编译 WebLogin_mac.mm（WKWebView 桥接层）
 if(APPLE)
@@ -296,6 +296,12 @@ if(BUILD_TESTING)
         src/utils/BrowserPreviewDecode.cpp
         tests/core/CommandQueueTests.cpp
         tests/core/PlaybackShortcutsTests.cpp
+        tests/core/ResumeTests.cpp
+        tests/core/TrackSelectionTests.cpp
+        tests/core/SubtitleTests.cpp
+        src/decoder/TrackSelection.cpp
+        src/subtitle/SubtitleDecoder.cpp
+        src/subtitle/ExternalSubtitle.cpp
         tests/core/VideoSchedulerTests.cpp
         tests/core/WriteLatencyStatsTests.cpp
         tests/core/RecordingPolicyTests.cpp

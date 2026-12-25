@@ -15,6 +15,7 @@ struct SuperResolutionJob {
     bool hardwareDecode = true;    ///< Snapshot of settings.hwaccel when the task starts.
     bool preserveSourceSar = false; // 保持源/原生尺寸模式；自定义画布使用 SAR=1。
     bool transcodeAudio = false;    ///< 默认无损复制音轨；仅用户明确选择时转换为 AAC。
+    bool hardwareEncode = true;    ///< 独立于解码和推理设备，仅在创建输出前允许回退到 libx264。
 };
 /// 由互斥锁保护后复制给 UI，媒体时长与墙钟用时分别记录。
 struct SuperResolutionStatus {

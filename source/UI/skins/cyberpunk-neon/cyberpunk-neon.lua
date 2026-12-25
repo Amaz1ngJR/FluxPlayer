@@ -496,8 +496,12 @@ local function render_home()
         children[#children + 1] = ui.button { text = "", action = "removeHistory", payload = { id = entry.id or "" },
             theme = "danger", x = X(1300), y = Y(rowY - 2), width = S(22), height = S(24), size = F(11), rounding = 0, absolute = true }
         -- Time and source info on second line (x=918)
-        children[#children + 1] = text((entry.duration or "--:--") .. "  ·  " .. (entry.source or "local"),
+        children[#children + 1] = text((entry.progressText or entry.duration or "--:--") .. "  ·  " .. (entry.source or "local"),
             i <= 3 and "textFieldHint" or "textDisabled", S(10), X(918), Y(rowY + 18), S(370), S(18), "left")
+        local progress = tonumber(entry.progress) or 0
+        if progress > 0 then
+            add_line("accentPrimary", 918, rowY + 40, 918 + 360 * progress, rowY + 40, 2)
+        end
         -- Separator line - using dim color matching SVG's #2A3E54 (line 218, 224, 230)
         add_line("textSeparator", 898, rowY + 48, 1312, rowY + 48, 1)
         rowY = rowY + 52
@@ -703,6 +707,7 @@ local function render_player()
         c.text(ui.tr("ZERO-COPY"), 443, 888, 61, 9, "accentPrimary", "center")
     end
     anchor = (width-S(1440))/2
+    c.button(ui.tr("Tracks [T]"), "toggleTracks", 511,855,65,38,nil,nil,nil,10)
     c.button("", "togglePlayback", 580, 855, 80, 38)
     if p.state == "playing" then
         c.line(616,866,616,882,"accentPrimary",3); c.line(624,866,624,882,"accentPrimary",3)
@@ -1066,9 +1071,9 @@ local function render_merge()
         c.text(status.formatHint,268,625,430,9,"textMuted")
     else c.text(ui.tr("Mixed resolutions may be incompatible with other players."),268,548,430,10,"stateWarning") end
     c.rect(268,638,14,14,"accentPrimary",0.15,false,2); c.rect(268,638,14,14,"accentPrimary",1,true,2,1.5)
-    if status.hardware=="true" then c.line(271,645,275,649,"accentPrimary",2); c.line(275,649,281,640,"accentPrimary",2) end
-    c.text(ui.tr("Hardware Accel"),288,649,410,11,"accentPrimary")
-    c.hit("mergeOption",{key="hardware",value=status.hardware=="true" and "false" or "true"},268,632,180,26)
+    if status.hardwareEncode=="true" then c.line(271,645,275,649,"accentPrimary",2); c.line(275,649,281,640,"accentPrimary",2) end
+    c.text(ui.tr("Hardware Encoding"),288,649,410,11,"accentPrimary")
+    c.hit("mergeOption",{key="hardwareEncode",value=status.hardwareEncode=="true" and "false" or "true"},268,632,180,26)
     c.button(ui.tr("S T A R T  M E R G E"),"mergeStart",268,668,430,44,"accentSecondary",nil,0.12,15)
     c.button(ui.tr("BACK"),"mergeBack",268,720,430,30,"#7792B2")
     c.text(status.error,268,756,430,10,"stateError")
@@ -1112,7 +1117,7 @@ skin.surfaces.subtitle.render = function()
         local boxWidth=math.min(1320,math.max(614,614*fontScale))
         local x=(1440-boxWidth)/2
         local bottom=data.controlsVisible=="true" and 790 or 878
-        local y=bottom-boxHeight
+        local y=bottom-boxHeight-(tonumber(data.bottomOffset) or 0)
         c.rect(x,y,boxWidth,boxHeight,"bgVoid",0.55)
         c.text(data.text,x,y+5+fontSize,boxWidth,fontSize,"textPrimary","center")
     end
@@ -1758,7 +1763,9 @@ local function render_super_resolution()
     c.button(d.autoDeviceLabel or "Auto","srSetDevice",600,526,368,34,"accentSecondary",{value="auto"},d.device=="auto" and .18 or .02)
     c.button("CPU (slow)","srSetDevice",984,526,368,34,"accentSecondary",{value="cpu"},d.device=="cpu" and .18 or .02)
     c.text("Inference: not initialized; runtime not loaded",600,582,752,12)
-    c.text("Auto MP4/MKV / H.264 libx264 / CRF 18 / Software encoding",600,605,752,12)
+    c.add("checkbox",600,591,215,22,{id="srHardwareEncode",action="srSetHardwareEncode",
+        text=ui.tr("Hardware Encoding"),value=d.hardwareEncode=="true"})
+    c.text(ui.tr(d.hardwareEncode=="true" and "H.264 / Fall back to libx264 if unavailable" or "H.264 / libx264 / CRF 18"),836,607,516,12,"textMuted")
     c.button("Keep original audio / Auto MP4 or MKV","srSetAudio",600,622,368,30,"accentSecondary",{value="copy"},d.audioMode~="aac" and .18 or .02)
     c.button("Convert audio to AAC / MP4","srSetAudio",984,622,368,30,"accentSecondary",{value="aac"},d.audioMode=="aac" and .18 or .02)
     c.text("Offline processing may be slow. No promise of lossless restoration or authentic detail.",600,671,752,12,"textMuted")

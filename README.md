@@ -1,126 +1,94 @@
 # FluxPlayer
 
-![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-blue)
-![Language](https://img.shields.io/badge/language-C%2B%2B17%20%7C%20Lua%205.4-orange)
+![平台](https://img.shields.io/badge/平台-macOS%20%7C%20Windows%20%7C%20Linux-blue)
 
 <div align="center">
   <img src="source/pic2.png" width="720" alt="FluxPlayer" />
 </div>
 
+FluxPlayer 是一款面向 macOS、Windows 和 Linux 的桌面播放器。可以直接打开本地视频、音乐和网络流，也可以从上次停止的位置继续观看，切换原声与配音，或加载自己的字幕。
 
-基于 FFmpeg + OpenGL 的跨平台桌面视频播放器：底层用 C++17 实现解码、渲染与业务管线，界面层用 Lua 5.4 皮肤脚本描述。覆盖 macOS / Windows / Linux 三端。从本地文件、纯音频，到 RTSP/RTMP/HTTP/HLS/DASH 网络流，再到 B站、YouTube 等 1000+ 平台的网页视频，都能直接打开播放。
+**刚下载源码？** 直接看 [构建与运行](#构建与运行)，按平台选择 [macOS](#macos-快速启动)、[Windows](#windows-快速启动) 或 [Linux](#linux-快速启动)。已经安装播放器的用户可以从[开始播放](#开始播放)读起。
 
-核心能力包括：OpenGL YUV→RGB GPU 渲染与色彩空间自适应、Windows D3D11VA 与 macOS VideoToolbox 硬件解码及原生 GPU/OpenGL 零 CPU 拷贝互操作、自适应主时钟音视频同步、内嵌字幕解码渲染，以及截图（含 YUV/NV12 原始格式）、图片查看（JPG/PNG/YUV/NV12）、录像录音、多视频合并与片段截取、网页视频下载（断点续传）、画质切换、倍速播放等实用功能。
+[功能特性](#功能特性) · [支持格式](#支持格式) · [跨平台支持](#跨平台支持) · [界面预览](#界面预览)
 
-界面采用「皮肤描述 UI，C++ 提供引擎」的分层设计：Home、播放控制层、Merge、字幕、Toast 和设置面板都由 Lua 皮肤驱动，皮肤单文件同时定义语义 token、布局参数与可执行 Surface。C++ 侧由 **FluxUI** 抽象层把控件描述与具体绘制后端解耦，**SettingsSchema** 注册表以「键名 → 类型 + 读 + 写」的方式驱动设置项的渲染与落地——新增设置项只改注册表，绘制代码不动。
+[开始播放](#开始播放) · [控制按钮](#ui-控制按钮) · [快捷键](#快捷键) · [断点续播](#断点续播) · [音轨与字幕](#音轨与字幕) · [网页视频](#网页视频) · [保存与编辑](#保存与编辑) · [设置](#设置) · [常见问题](#常见问题)
 
-[功能特性](#功能特性) · [构建与运行](#构建与运行) · [核心测试](#核心测试) · [使用方法](#使用方法) · [快捷键](#快捷键) · [支持格式](#支持格式) · [配置文件](#配置文件)
+[环境依赖](#环境依赖) · [构建与运行](#构建与运行) · [核心测试](#核心测试) · [打包环境搭建](#打包环境搭建) · [打包安装包](#打包安装包)
 
-[框架概览](#框架概览) · [项目结构](#项目结构) · [Lua 皮肤系统](#lua-皮肤系统) · [环境依赖](#环境依赖) · [打包安装包](#打包安装包) · [开发文档](#开发文档)
+[配置文件](#配置文件) · [TCP 远程日志](#tcp-远程日志) · [文件日志](#文件日志) · [测试流地址](#测试流地址) · [项目结构](#项目结构) · [Lua 皮肤系统](#lua-皮肤系统) · [开发文档](#开发文档)
+
+![FluxPlayer 首页：左侧打开文件或网址，右侧显示观看历史与已看进度](source/UI/skins/cyberpunk-neon/mockup_home.svg)
 
 ## 功能特性
 
-- 🌏 两套内置皮肤均支持在 **设置 → 外观** 中即时切换简体中文和英文。
+- 🌏 支持简体中文和英文，两套内置皮肤均可在 **设置 → 外观** 中即时切换界面语言。
+- 🎬 支持主流视频格式（MP4、MKV、AVI、FLV、MOV、WebM、MPEG-TS 等），详见[支持格式](#支持格式)。
+- 🎵 支持纯音频播放（MP3、FLAC、WAV、AAC、M4A、OGG 等），自动展示内嵌专辑封面。
+- 📂 支持拖放打开本地视频、音频和图片，也可在启动时直接指定文件路径或网络地址。
+- 🖼️ 支持图片查看（JPG、PNG、YUV I420、NV12）。
+- 🌐 支持网络点播、直播及摄像头视频流（RTSP、RTMP、HTTP/HTTPS、HLS、DASH）。
+- 📡 支持网络自适应缓冲与断流重连，进度条显示已缓存区间。
+- 🌍 支持哔哩哔哩、YouTube 等[网页视频播放](#网页视频)，可通过内置浏览器预览并选择视频流，也可使用已有登录信息自动查找视频。
+- 🎯 支持网页视频画质切换（360P、480P、720P、1080P 等），实际档位由片源提供，切换时尽量保持播放位置和暂停状态。
+- 🔒 支持 HTTP / SOCKS5 网络代理，可分别配置代理地址和端口。
+- ⚡ 支持硬件加速解码（macOS VideoToolbox / Windows D3D11VA），默认开启，兼容设备支持零拷贝播放。
+- 🖥️ 支持 GPU 画面渲染，自动适配 BT.601、BT.709、BT.2020 色彩空间。
+- 🌈 支持 HDR 色调映射（PQ / HLG），改善 HDR 视频在 SDR 显示器上的高光和色彩表现。
+- 📐 支持等比适应、铺满裁切、拉伸和原始像素显示，拖动窗口时可锁定视频宽高比。
+- 🔍 支持 Lanczos3（默认）、Bicubic、Bilinear 三种画面缩放方式，播放中可实时切换。
+- ☀️ 支持播放亮度调节（0.25～2 倍），点击底栏亮度按钮即可展开调节滑条。
+- 🎛️ 支持色温（4000～10000 K）、伽马、饱和度及去色带强度调节。
+- 🔊 支持跨平台音频输出（macOS AudioToolbox / Windows WinMM / Linux ALSA）和音画同步。
+- ⏩ 支持 0.5～16 倍速播放、默认倍速设置、慢放插帧及高倍速智能抽帧，可用档位随设备性能和视频分辨率调整。
+- 🔁 支持单文件循环播放。
+- ⏱️ 支持拖动进度条预览目标位置，暂停时也可跳转；长按左右方向键可连续快进或后退。
+- 🕒 支持观看历史，两套皮肤均可查看最近 10 条记录、已看时长和进度条，点击标题即可重新播放。
+- ▶️ 支持[断点续播](#断点续播)，可选择每次询问、总是继续或总是从头播放，适用于本地音视频及可定位的网络点播。
+- 🎧 支持多音轨切换，按 `T` 查看语言、名称、编码和声道，选择原声或配音，本地文件可记住选轨偏好。
+- 💬 支持内嵌文字字幕（SRT、ASS / SSA、WebVTT、mov_text），可在播放或暂停时切换字幕轨或关闭字幕。
+- 📄 支持[外挂字幕](#音轨与字幕)（SRT、ASS、SSA、VTT），可自动匹配同名文件、拖入播放窗口或手动加载。
+- ⌛ 支持字幕延迟微调（±10 秒）、底部边距、字号和自定义字体设置。
+- ⌨️ 支持[快捷键](#快捷键)帮助（`?`），左右键可选 5 秒或 16 秒步长，按住 `Shift` 跳转 30 秒，`Esc` 逐层关闭浮层、退出全屏和结束播放。
+- 📸 支持截图（`P`），可保存为 PNG、JPEG、YUV I420 或 NV12，支持截图通知、闪光和提示音。
+- 🎥 支持录像，直接保存原始音视频流，无需重新编码。
+- 🎙️ 支持单独录音，按音频格式自动选择 M4A 或 MKA 容器。
+- 📥 支持[网络媒体保存](#下载点播与保存直播)，点播可暂停和恢复，直播停止后保留已录内容，分离的音视频可合并保存。
+- ✂️ 支持[多视频合并与片段截取](#多视频合并与片段截取)，可批量添加、拖动调序、预览入点和出点，同一视频可截取多个片段。
+- 🔎 支持[离线视频超分](#离线视频超分)，可选择内置或外部模型，设置输出分辨率、处理设备及音频保留方式。
+- 📊 支持媒体信息（`I`）和实时播放统计（`S`），可查看帧率、丢帧数、码率、缓冲情况、解码方式、显卡及零拷贝状态。
+- 🎨 内置 Cyberpunk Neon（霓虹）与 Minimal（极简）两套皮肤，支持自定义皮肤、播放中切换和热重载。
+- ⚙️ 支持通过设置面板和 [INI 配置文件](#配置文件)管理播放、画面、字幕、代理、录制及界面偏好。
+- 📝 支持[文件日志](#文件日志)和 [TCP 远程日志](#tcp-远程日志)，可调整日志级别，按日期和文件大小自动分卷。
 
-- 🎬 支持主流视频格式（MP4、MKV、AVI、FLV、MOV 等）
-- 🌐 支持网络流播放（RTSP、RTMP、HTTP、HLS）；Demuxer 已接入停止中断与 open/probe/read/seek 分阶段预算，RTMP 探测使用独立 30 秒预算，保留 FFmpeg 已成功返回的探测结果；OpeningScreen 的输入打开/探测已后台化，画质候选支持 latest-wins 与取消，DASH 管道写端使用可取消的非阻塞等待。
-- 🖥️ OpenGL YUV→RGB GPU 渲染，自适应 BT.601/BT.709/BT.2020 色彩空间 + TV/PC 量化范围；离屏合成管线支持去色带抖动（RGBA16F 中间靶面，不支持时自动退 8-bit）
-- 🖼️ 显示比例模式：fit（等比留黑边，默认）/ fill（等比裁切）/ stretch（拉伸）/ pixel（整数倍 1:1），窗口尺寸与帧缓冲比例不一致时不再非等比拉伸；拖动窗口可按视频比例锁定
-- 🔍 可分离缩放滤波：Lanczos3（默认）/ Bicubic / Bilinear，按缩放比自适应 tap 数，设置面板可实时切换
-- 🌈 HDR 色彩管理：识别 PQ(ST 2084) / HLG 与 BT.2020 原色，线性光下做色域映射与肩部色调映射，高光不再被截成纯白；矩阵与量化范围由 CPU 算好传入，着色器无分支
-  - Windows D3D11VA 与 macOS VideoToolbox 都将 NV12/P010 原始码值交给 YUV 色彩处理，不因 PQ/HLG 标记关闭硬解。
-- 🎛️ 画面调节：色温（4000~10000K）、输出 gamma、保亮度饱和度，默认全为恒等；三项均为默认值时整段跳过，不付额外开销
-- 🔊 跨平台音频输出（macOS AudioToolbox / Windows WinMM / Linux ALSA）；音频初始化失败时有视频则提示并禁用音频播放分支，继续以外部时钟播放，录制保留源音轨；纯音频无法输出则报错，播放进度与相对 Seek 使用音频时钟，不套用视频位置回退。
-- 🔊 Seek 清设备缓存确认成功后才发布新目标；普通暂停保留待播 PCM，不支持保留式暂停的 ALSA 设备明确报错，不隐式 drop。画质安装期 Pause/Resume 归事务串行执行，Worker 只发布恢复意图。音频覆盖区间耗尽后冻结主时钟，包括高倍速欠载。
-- 🎛️ Lua 皮肤驱动的控制界面（播放控制、进度条、音量、媒体信息、统计面板、设置面板）；默认 `cyberpunk-neon` 设置面板按窗口尺寸统一缩放字号、布局和点击区域，全屏与退出全屏保持一致
-- 📂 支持文件拖放打开
-- ⏱️ 音视频同步（自适应主时钟：有音频用音频时钟、无音频退回外部时钟），音频时钟回调间隙实时插值消除阶梯跳变
-- 🚀 FFmpeg 多线程解码；软件 YUV420P 帧跳过不必要的 sws_scale 后直接上传 OpenGL
-- ⚡ 硬件加速解码（macOS VideoToolbox / Windows D3D11VA），默认开启；原生互操作不可用时在播放线程启动前重建为软件解码器
-- 🎯 端到端零 CPU 拷贝渲染：Windows 使用 D3D11 GPU 码值打包 + WGL/OpenGL，macOS 使用 VideoToolbox + IOSurface/CGL，全程不执行 `av_hwframe_transfer_data`
-- 📡 RTSP/RTMP/HLS 实时流 PTS 回绕检测与自动重校准，断流指数退避重试
-- 🌊 网络流自适应缓冲：解耦的 PacketQueue（serial 序号 + 字节/时长背压）+ 环形帧队列（对标 ffplay），本地 4 帧 / 网络 8 帧，预缓冲 5 帧起播
-- ☀️ 播放器亮度控制：底栏亮度按钮位于设置左侧，点击后向上展开垂直滑条（0.25x~2.0x）；亮度在 GPU shader 中应用，软件帧与硬件零拷贝帧均无需 CPU 像素处理
+## 跨平台支持
 
-- 📊 实时统计信息（FPS、丢帧数、码率、队列深度、硬件后端、实际显卡、零拷贝状态与互操作路径）
-- 📝 线程安全日志系统，支持 TCP 远程日志查看，运行时热更新日志级别
-- ⚙️ INI 配置文件，支持热重载
-- 📸 截图功能（PNG / JPEG / YUV(I420) / NV12，快捷键 P）；零拷贝硬件帧不支持截图读取，当前会跳过并记录日志
-- 🖼️ 图片查看（JPG / PNG / YUV I420 / NV12，拖放或文件对话框打开）
-- 🎥 录像功能（纯转封装原始流，无损保留画质，零重编码开销）
-- 🎙️ 录音功能（自动适配 M4A / MKA 容器）
-- 🎬 多视频合并与片段截取（主页 MERGE VIDEOS 入口）：多选/拖放添加、拖拽调序、单项删除；每个片段可设 IN/OUT 截取范围并实时预览入点/出点画面；同一文件可多次添加各取一段；智能模式：全整段且参数一致走流拷贝极速无损，含截取或参数不一致时硬件加速转码 H.264/AAC 帧级精确；Keep Original 沿用各源片段分辨率与 GOP，Unified 可统一采用首片段参数或在同一行自定义分辨率和 GOP；FPS 保持源帧时间戳节奏；输出到录制目录
-- 🔁 循环播放
-- 🕒 观看历史（主页右侧侧栏）：本地视频/音频与网页视频自动记录，点击即重播；LRU 上限 10 条（最近置顶，超限淘汰最久），支持单条删除与一键清空；持久化到 `history.json`，关闭重开仍在
-- ⏩ 播放速度控制（候选档位 0.5x～16.0x，按启动能力检测与当前视频分辨率动态筛选，并非固定上限），音频最近邻重采样变速
-- 🚀 高倍速智能抽帧（≥2x）：本地文件 + 硬件加速时自动启用，按固定间隔保留帧（8x 时每 8 帧保留 1 帧），保持原视频 fps 渲染，避免性能瓶颈；永不丢弃 I 帧，优先丢弃 B 帧，按间隔保留 P 帧
-- 💬 内嵌字幕流解码渲染（SRT / ASS / WebVTT / mov_text），ImGui 底部居中叠加，支持 CJK 字体自动探测
-- 🌍 网页视频播放（B 站、YouTube 等）：支持浏览器捕获和 yt-dlp 提取。DASH 分离轨并行读取，直接交给播放器解码，不需要先合成临时文件。
-- ⏩ 网页点播定位：HLS 可按分片索引跳转；DASH 可复用压缩包、HTTP 连接及已下载区间。具体路径取决于来源、容器和服务器的 Range 支持。
-- 🍪 Cookie 由 `CookieStore` 和 `MediaSource` 统一管理；Lua Home 只提交 `playUrl` action，不直接打开网页或承担网页登录 UI。macOS 登录网页要求用户主动播放媒体，Windows 登录网页在导航前静音；退出时分别销毁 WKWebView 或关闭 WebView2 控制器，拒绝迟到的异步结果，避免隐藏页面继续播放。Windows 静音接口不可用时明确报错；保存已有 Cookie 存储。
-- 📥 网络媒体保存：复用当前播放会话的媒体地址、画质和鉴权，支持分离音视频合并、暂停恢复、地址刷新；VOD 取消删除 `.part`，Live 停止后封口保留，禁止覆盖已有文件。
-- 🎯 画质切换（360P / 480P / 720P / 1080P）：统一命令入口，成功安装后更新画质标签及媒体快照，保持播放/暂停意图；替换前停止旧回调并重建音频格式、字幕和硬件互操作。候选提取/打开失败保留旧管线，替换后的初始化失败明确报错。候选准备已后台化，期间旧流继续播放并响应 Pause/Resume/Seek；新请求取消旧候选，仅主线程安装最新结果。安装及旧 Worker join 可能等待网络 I/O 退出。
-- 🔒 网络代理支持（HTTP/SOCKS5），默认 127.0.0.1:7890，可配置开关
-- 🎨 Lua 驱动的可编程皮肤系统：每个 `<id>.lua` 是完整皮肤实现，同时定义语义 token、布局参数和可执行 Surface（`home` / `player` / `merge` / `subtitle` / `settings` / `toast`）；C++ 经 FluxUI 抽象层只提供沙箱运行时、控件描述与 ImGui/OpenGL 后端，不做 UI 兜底绘制。支持白名单 action、数据提供器、皮肤目录资源解析、运行时热重载和上一有效 VM 回退。内置 `cyberpunk-neon` 与 `minimal-lua` 两套官方皮肤
-- ⚙️ 表驱动的设置项注册表（SettingsSchema）：以「键名 → 类型 + 读 + 写」描述每项设置，新增设置项只改注册表。路径类设置由 Schema 声明 `pathKind`（文件/目录），皮肤据此自动获得对应的 Browse 按钮与系统选择器
+| 功能 | macOS | Windows | Linux |
+| --- | --- | --- | --- |
+| 本地视频、音乐、图片与网络流 | 支持 | 支持 | 支持 |
+| 观看历史、断点续播、选轨、外挂字幕、快捷键 | 支持 | 支持 | 支持 |
+| 硬件视频解码 | VideoToolbox | D3D11VA | 以软件解码为主 |
+| 内置网页捕获与选流 | 支持 | 支持 | 暂不提供内置捕获窗口 |
+| 离线视频超分 | Apple Silicon | Windows x64 | 暂不提供 |
 
-<div align="center">
-  <img src="source/UI/skins/cyberpunk-neon/mockup_home.svg" width="720" alt="播放器主界面预览" />
-  <br/>
-  <img src="source/UI/skins/cyberpunk-neon/mockup_player.svg" width="720" alt="播放器界面预览" />
-  <br/>
-  <img src="source/UI/skins/cyberpunk-neon/mockup_merge.svg" width="720" alt="视频合并界面预览" />
-  <br/>
-  <img src="source/UI/skins/cyberpunk-neon/mockup_merge_merging.svg" width="720" alt="合并进行中界面预览" />
-  <br/>
-  <img src="source/UI/skins/cyberpunk-neon/mockup_super_resolution.svg" width="720" alt="视频超分界面预览" />
-  <br/>
-  <img src="source/UI/skins/cyberpunk-neon/mockup_super_resolution_processing.svg" width="720" alt="超分处理中界面预览" />
-  <br/>
-  <img src="source/UI/skins/cyberpunk-neon/mockup_super_resolution_result.svg" width="720" alt="超分结果界面预览" />
-  <br/>
-  <img src="source/UI/skins/cyberpunk-neon/mockup_skin_settings.svg" width="720" alt="皮肤设置预览" />
-</div>
+> 表中列出各平台提供的功能，不代表所有设备均已实测。硬件解码和可用画质还受显卡、驱动、片源及网站权限影响。
 
 ## 构建与运行
 
-在仓库根目录执行命令，**Xmake 和 CMake 任选其一**。两者默认都将可执行文件输出到 `build/bin/`，不要同时构建到该目录。
-
-| 平台 | 编译环境 | 构建工具 |
-| --- | --- | --- |
-| macOS（Apple Silicon） | Xcode Command Line Tools | Xmake 2.9.x 或 CMake 3.16+ |
-| Windows（x64） | MinGW-w64，确保 `gcc` 和 `g++` 在 `PATH` 中 | Xmake 2.9.x 或 CMake 3.16+ 配合 Ninja |
-
-仓库已包含这两个平台的 FFmpeg 预编译库及 Lua 源码，无需另外安装。Windows 可在 PowerShell 中运行 `.\setup_env.ps1` 初始化 MinGW 和 Xmake 环境。
-
-DASH HTTPS Range 连接池使用 libcurl。macOS 使用系统库；Windows 的 Xmake 构建自动获取静态 libcurl，首次配置需要联网。Windows CMake 构建需先安装与工具链匹配、启用 TLS 的 libcurl 开发包（7.61+，推荐静态 Schannel 版本），必要时用 `-DCURL_ROOT=...` 指定路径。使用动态库时需自行部署对应的 DLL 及依赖。
-
-### 网页视频运行时（macOS / Windows）
-
-仓库已内置解压后的 yt-dlp 目录版。CMake 和 Xmake 按目标平台复制整套运行时，用户无需安装 Python 或系统 yt-dlp。手动分发时，请保留播放器可执行文件旁的 `yt-dlp-runtime/`，不能只复制其中的启动程序。
-
-| 平台 | 仓库来源 | 相对播放器可执行文件的入口 |
-| --- | --- | --- |
-| macOS | `third_party/yt-dlp/macos/` | `yt-dlp-runtime/yt-dlp_macos` |
-| Windows x64 | `third_party/yt-dlp/windows-x64/` | `yt-dlp-runtime/yt-dlp.exe` |
-
-进入 GUI 首页时，后台用离线 `--version` 预热。相同部署已有成功标记时跳过；直接用命令行打开媒体不依赖这一步。若提示运行时缺失，请检查入口、`_internal/base_library.zip` 和 macOS 执行权限，重新构建或安装完整目录。两端不会回退到系统 `PATH`。升级方法见 [yt-dlp 运行时说明](third_party/yt-dlp/README.md)。
-
-### 方式一：Xmake
-
-macOS 和 Windows 使用相同的命令：
+**下载的是源码 ZIP，而不是安装包？** 先解压整个目录，在包含 `CMakeLists.txt`、`xmake.lua` 和 `third_party/` 的文件夹中打开终端。不要只复制 `src/`。如果是通过 Git 获取源码，先执行：
 
 ```sh
-xmake f -m release
-xmake build FluxPlayer
-xmake run FluxPlayer
+git clone https://github.com/Amaz1ngJR/FluxPlayer.git
+cd FluxPlayer
 ```
 
-调试时将 `release` 改为 `debug`，再重新构建。也可以在启动时指定媒体文件：`xmake run FluxPlayer "video.mp4"`。
+以下三组命令**只需选择自己的平台**。默认使用 CMake，习惯 Xmake 的用户可以直接跳到 [Xmake 构建](#方式二xmake)。本机运行无需先制作安装包。
 
-### 方式二：CMake
+### 方式一：CMake
 
-**macOS**
+#### macOS 快速启动
+
+适用于 Apple Silicon Mac。需要 Xcode Command Line Tools 和 CMake 3.16+。没有安装命令行工具时先执行 `xcode-select --install`，等待安装完成。CMake 可从[官网](https://cmake.org/download/)安装，或使用 Homebrew：`brew install cmake`。
 
 ```sh
 cmake -S . -B build/cmake -DCMAKE_BUILD_TYPE=Release
@@ -128,15 +96,77 @@ cmake --build build/cmake --target FluxPlayer --parallel
 ./build/bin/FluxPlayer
 ```
 
-**Windows（PowerShell，MinGW + Ninja）**
+#### Windows 快速启动
+
+Windows x64 推荐使用 **PowerShell + MSYS2 MinGW-w64 + Ninja**。未安装工具时，先按 [Windows 依赖](#windows-依赖) 准备编译器、CMake、Ninja 和 libcurl。以下示例使用 MSYS2 默认安装位置；如果安装在其他目录，请替换第一行。
 
 ```powershell
-cmake -S . -B build/cmake -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++
+$mingw = 'C:\msys64\mingw64'
+$env:Path = "$mingw\bin;$env:Path"
+cmake -S . -B build/cmake -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ "-DCURL_ROOT=$mingw"
 cmake --build build/cmake --target FluxPlayer --parallel
 .\build\bin\FluxPlayer.exe
 ```
 
-调试时将 `Release` 改为 `Debug`，重新配置并构建。运行时可在可执行文件名后追加文件路径或媒体 URL。
+如果使用的 libcurl 安装在其他位置，请将 `CURL_ROOT` 指向它的安装根目录。遇到 `Could NOT find CURL`，先确认安装的是 **MinGW x64 开发包**，而不是只有 `curl.exe` 的命令行程序。也可改用下方的 Xmake 方式自动获取该依赖。
+
+#### Linux 快速启动
+
+先安装 [Linux 依赖](#linux-依赖)。以下命令适用于使用系统 FFmpeg 的 X11 桌面环境；自行安装到其他目录时，请相应修改 `FFMPEG_ROOT`。
+
+```sh
+cmake -S . -B build/cmake -DCMAKE_BUILD_TYPE=Release -DFFMPEG_ROOT=/usr
+cmake --build build/cmake --target FluxPlayer --parallel
+./build/bin/FluxPlayer
+```
+
+### 方式二：Xmake
+
+使用 Xmake 2.9.x。macOS 在仓库根目录执行：
+
+```sh
+xmake f -m release
+xmake build FluxPlayer
+xmake run FluxPlayer
+```
+
+Windows 安装好 MSYS2 MinGW-w64 和 Xmake 后，在仓库根目录的 PowerShell 中运行初始化脚本。脚本会配置 MinGW 工具链；首次配置需要联网获取依赖。
+
+```powershell
+.\setup_env.ps1
+xmake build FluxPlayer
+xmake run FluxPlayer
+```
+
+### 构建成功后怎么用
+
+不带参数启动会打开首页。将视频拖到窗口即可播放。也可以在启动时传入本地文件或网络地址，直接进入播放界面。路径含空格时加引号。
+
+```sh
+# macOS / Linux
+./build/bin/FluxPlayer "./video.mp4"
+
+# 使用 Xmake 启动
+xmake run FluxPlayer "./video.mp4"
+```
+
+```powershell
+# Windows PowerShell
+.\build\bin\FluxPlayer.exe "D:\Videos\My Movie.mkv"
+```
+
+下次启动直接运行 `build/bin/` 里的程序即可，无需重复编译。**不要单独移动可执行文件**，应保留同目录的动态库、字体、皮肤、模型和网页视频运行时。要分发给其他电脑，请使用[打包安装包](#打包安装包)。
+
+### 网页视频运行时（macOS / Windows）
+
+仓库已内置 yt-dlp 目录版，正常构建时会一并复制，不需要另装 Python 或系统版 yt-dlp。
+
+| 平台 | 仓库来源 | 相对播放器可执行文件的入口 |
+| --- | --- | --- |
+| macOS | `third_party/yt-dlp/macos/` | `yt-dlp-runtime/yt-dlp_macos` |
+| Windows x64 | `third_party/yt-dlp/windows-x64/` | `yt-dlp-runtime/yt-dlp.exe` |
+
+若提示缺少运行时，请检查整个 `yt-dlp-runtime/` 目录、`_internal/base_library.zip` 和 macOS 下的执行权限。Windows 内置网页还需要 WebView2 Runtime 和随程序提供的 `WebView2Loader.dll`。
 
 ### 常用构建选项
 
@@ -146,654 +176,800 @@ cmake --build build/cmake --target FluxPlayer --parallel
 | 启用 TCP 远程日志 | `xmake f --tcp_log=y` | `cmake -S . -B build/cmake -DENABLE_TCP_LOG=ON` |
 | 增量构建播放器 | `xmake build FluxPlayer` | `cmake --build build/cmake --target FluxPlayer --parallel` |
 
-上表中的 CMake 命令沿用首次配置的生成器和编译器。更换生成器时请使用新的构建目录。
+重新配置后需要再次构建。CMake 会沿用第一次配置的生成器和编译器；更换工具链时请换一个构建目录。
 
 ### 构建目录约定
 
-CMake 和 xmake 共用 `build/` 根目录，但中间文件严格隔离，最终运行产物统一输出：
-
 ```text
 build/
-├── cmake/                 # CMake 缓存、生成器文件、对象文件和静态库
-├── windows/               # Windows 下 Xmake 的中间文件
-└── bin/                   # 两者共用的 FluxPlayer、动态库和运行时资源
+├── cmake/      # 上述 CMake 命令的缓存和中间文件
+├── windows/    # Windows 初始化脚本配置的 Xmake 中间文件
+└── bin/        # 播放器、动态库、运行时及资源
 ```
 
-`build/bin` 是共享运行目录，后执行的构建会覆盖同名最终产物。CMake 与 xmake
-不会共享中间文件，因此可以在两套构建系统之间切换而不污染增量编译缓存。
+CMake 和 Xmake 的中间文件分开存放，但最终都写入 `build/bin/`。后执行的构建会覆盖同名产物，不要同时使用两套工具构建。
 
 ### 核心测试
 
-两套构建系统都提供 `FluxPlayerCoreTests`，无需打开播放器窗口。完成上面的环境配置后，选择对应方式运行。
+核心测试无需打开播放器窗口或准备媒体文件。完成上面的环境配置后，选择一种方式运行。
 
-**Xmake**
-
-```sh
-xmake build FluxPlayerCoreTests
-xmake run FluxPlayerCoreTests
-```
-
-**CMake**
+**CMake + CTest**（在仓库根目录执行）：
 
 ```sh
 cmake -S . -B build/cmake -DBUILD_TESTING=ON
 cmake --build build/cmake --target FluxPlayerCoreTests --parallel
 cd build/cmake
 ctest --output-on-failure
+cd ../..
 ```
 
-要验证实际媒体播放、跳转或录制，可使用 `FluxPlayerProbe` 和 `FluxPlayerRecordProbe`，详见[集成测试指南](tests/integration/README.md)。
+**Xmake**：
 
-两套构建系统提供相同的主要目标：`FluxPlayer`（播放器）、`FluxPlayerCore`（核心库）、`FluxPlayerCoreTests`（核心测试）、`FluxPlayerProbe`（播放探针）和 `FluxPlayerRecordProbe`（录制探针）。
+```sh
+xmake build FluxPlayerCoreTests
+xmake run FluxPlayerCoreTests
+```
+
+两套构建系统均提供 `FluxPlayer`（播放器）、`FluxPlayerCore`（核心库）、`FluxPlayerCoreTests`（核心测试）、`FluxPlayerProbe`（播放探针）和 `FluxPlayerRecordProbe`（录制探针）。实际播放、定位、选轨和录制验证见[集成测试指南](tests/integration/README.md)与[验证范围](docs/ANALYSIS.md#164-验证范围与建议)。
 
 ## 使用方法
 
-### 启动方式
+### 开始播放
 
-- **无参数启动**：进入由当前 Lua 皮肤定义的 Home 页面。默认 `cyberpunk-neon` 皮肤通过 Lua 创建背景、双层六边形面板、按钮、输入框、观看历史和装饰元素；C++ `HomeScreen` 不再绘制独立的原生 Home UI。
-  - `OPEN LOCAL FILE`：触发 C++ 白名单 action，弹出文件选择对话框打开本地视频 / 音频
-  - 直接把文件拖放到窗口（提示 *or drag & drop a file here*）
-  - `NETWORK URL` 输入框：粘贴网络流地址或网页视频地址后回车 / 点 `OPEN URL`
-  - `MERGE VIDEOS`：进入多视频合并界面（见下文）
-  - 右侧 `WATCH HISTORY` 侧栏：由 Lua 根据 C++ 数据提供器渲染最近观看记录，支持重播、单条删除和清空
-- **带参数启动**：`FluxPlayer <文件路径或URL>` 直接播放，跳过主界面
+| 想做什么 | 操作 |
+| --- | --- |
+| 打开本地视频或音乐 | 把文件拖到首页，或点击「打开本地文件」（Open Local File） |
+| 播放网络流 | 将地址粘贴到「网络地址」（Network URL），按回车或点击 Open URL |
+| 重新观看 | 在「播放历史」中点击标题。霓虹皮肤的历史在首页右侧，极简皮肤从首页的历史按钮进入 |
+| 切换语言或外观 | 点击齿轮 → 外观，切换简体中文、英文或内置皮肤，不用中断播放 |
+| 定位到某个片段 | 按住进度条拖动，查看目标时间，松开后跳转。灰色区段表示已缓存的内容 |
+| 改变播放速度 | 点击底栏的倍速按钮。可用档位随设备和视频分辨率变化，最高支持 16 倍速 |
 
-### 进度条与跳转
-
-播放点播视频时，已播放部分表示当前播放位置，灰色部分表示播放器已确认的缓存。按住进度条拖动可预览目标时间，松开后执行跳转。预览位置与播放位置分开显示，方便比较跳转前后的位置。
-
-直播源如果没有可回看的时间范围，就不能像本地文件一样任意跳转。
+也可以从终端直接打开文件或网址，跳过首页。例如：`FluxPlayer "我的影片.mkv"`。完整的文件扩展名、编码和协议见[支持格式](#支持格式)。
 
 ### 本地文件与纯音频
 
-- 支持的容器 / 编解码见下方「支持格式」。打开后自动建立解码 → 队列 → 渲染 / 音频流水线。
-- 检测到媒体无视频流时自动进入**纯音频模式**：展示内嵌封面（ID3 / M4A ATTACHED_PIC），无封面时显示默认图片。
+打开没有视频画面的音频文件时，播放器自动进入纯音频模式。MP3、FLAC、M4A 等文件如果包含封面，会直接显示封面；没有封面时显示默认图片。暂停、跳转、倍速和断点续播同样可用。
 
-### 网页视频播放
+### 进度条与跳转
 
-在 URL 输入框中直接粘贴 B站、YouTube 等网页地址即可播放：
+进度条分别显示播放位置和已确认的缓存范围。拖动时先查看目标时间，松开后才跳转；暂停时也能定位。网页视频跳到未缓存的区间，可能需要等待片刻。直播或其他不可定位的来源会提示无法跳转。
 
-```
-https://www.bilibili.com/video/BV1xx...
-https://www.youtube.com/watch?v=...
-```
-
-**浏览器捕获播放（默认推荐，macOS / Windows）：** 打开网页地址后，Opening 流程会弹出内置网页窗口。先在网页中点播放，在底部列表选择捕获到的视频流，再点 **播放捕获视频**。此路径直接将媒体 URL、Referer、User-Agent 和浏览器 Cookie 交给 FFmpeg。多个结果可能包含广告或不同画质，需要自行选择。支持常见 HLS（m3u8）、DASH（mpd）、MP4 / WebM；会观察媒体元素、资源加载、fetch / XHR 和 iframe 中的请求，不保证捕获所有网站。`blob:` 地址、单独的音视频分片、DRM 和需要额外私有请求头的资源不能保证直接播放。
-
-**两种播放方式共存：** 点击 **播放捕获视频** 使用当前选择的浏览器媒体流；点击 **完成登录** 保存 Cookie 后由 yt-dlp 提取，无需先捕获到媒体；**使用已有 Cookie 继续** 不覆盖已有凭据，直接使用 yt-dlp。工具随 macOS / Windows 构建和安装包提供。两条路径共享原生播放、画质切换与下载管线，地址刷新沿用当前会话的来源，下载复用当前媒体地址、画质和鉴权。退出登录窗口后销毁网页，不能留在后台播放。
-
-**央视原生播放：** 浏览器负责捕获媒体地址与请求信息，音视频由 FluxPlayer 解码和输出。识别到支持的央视 H.264 `cdrm` 直播或 `h5e` 点播时，捕获结果标记为 **央视原生**。部分主播放列表不带保护标记，后续分片出现标记时会更新捕获结果。
-
-`H264NalTransformer` 在解复用后、解码前处理视频包。当前直播模式按切片选择处理间隔，分别处理 IDR 和非 IDR 切片，保留原始时间戳。处理后的视频沿用播放器的硬解或软解设置，无需切换到网页播放器。重连和跳转会重置处理会话。`enc2`、通用 EME/DRM 及非 H.264 内容不在该模块的支持范围内。
-
-**央视/HLS 清晰度切换：** 浏览器捕获 HLS 后，后台读取真实主清单，将可用档位接入原有清晰度菜单。捕获主清单时默认选择最高可用档；明确捕获某个子清单时保留该档位，并从同次浏览器会话查找包含它的主清单。相同分辨率的不同码率会分别标注；没有分辨率信息时显示清单声明的码率。切换继续使用后台候选准备流程，保留 Cookie、Referer 和央视处理模式；过期地址通过刷新主清单重试，准备失败不替换旧播放。当前央视原生模块只列出 H.264 档位；无法找到主清单或使用外部分离音轨的 HLS 不生成不可靠的清晰度选项。
-
-**B站浏览器捕获：** 登录窗口读取网页已获得的 `__playinfo__` 和播放接口的 fetch/XHR 响应，不额外发起签名接口请求。普通 `.m4s` 分片仍不单独作为视频列出；只有播放数据中完整的视频/音频轨道配对后，才生成 **B站音视频** 选项并交给现有 DASH 合并器。已返回的画质接入原有清晰度菜单，同档位优先 AVC、音频优先 AAC；不会列出只有文字说明、没有实际媒体地址的会员档位。Cookie jar 随两路输入及 Seek 重建传递。地址失效时，后台用同一浏览器登录状态重载原始网页并匹配同一个画质 ID；网页不能自动返回所选档位或需要交互验证时，提示重新打开网页；多段旧式 durl 与其他未识别的播放结构暂不支持原生播放。
-
-**央视模块来源与许可：** 参考了 [VipVideo](https://github.com/iodefog/VipVideo) 的网页播放组织方式；实际 NAL 处理引用 [CCTVVideoDownloader](https://github.com/letr007/CCTVVideoDownloader) 的 C++ 实现，来源、修改范围及 GPL-3.0 许可证位于 `third_party/cctv_h5e/`。该 GPL 代码链接进程序，分发组合后的程序须遵守 GPL-3.0 并提供对应源码；构建和打包会携带第三方许可文件。
-
-**Cookie 支持：** 捕获播放也会读取并保存网页及媒体域名相关 Cookie，播放时通过 FFmpeg Cookie jar 按域名/路径匹配，供分片和重连复用。原有 `CookieStore` 文件仍保留。下载也复用当前会话的 Cookie jar 和请求头；音视频两路、暂停恢复及重连均传递相同鉴权信息。
-
-播放网页视频时，工具栏会出现：
-- **画质按钮**：切换 360P / 480P / 720P / 1080P，切换后自动 seek 到原位置
-- **Download 按钮**：所有网络来源均显示；直接复制当前播放会话的媒体地址、所选画质和鉴权，由 FFmpeg 保存；分离音视频合并为 MKV。地址过期时沿当前来源刷新：浏览器会话优先更新 HLS 主清单，必要时后台重载网页。刷新不能匹配原画质时保持失败状态，续写前还会检查编码与分辨率，避免生成混合画质文件。VOD 显示百分比/速度/大小/ETA，支持暂停/恢复及取消删除；Live 显示 `LIVE SAVE` 和已保存时长，Stop 后写 trailer 并保留文件；当前 packet remux 管线显示 `D:BYPASS E:BYPASS ZC:N/A`
-
-### 多视频合并与片段截取
-
-主界面点击 `MERGE VIDEOS` 进入独立的合成界面，流程如下：
-
-1. **添加片段**：点 `+ ADD` 多选文件，或直接拖放视频到窗口；每个文件作为一个片段加入左侧列表，同一文件可多次添加各取一段。
-2. **调序 / 删除**：拖拽列表项调整合并顺序，行首 `X` 删除单项，`CLEAR` 清空。
-3. **截取范围**：选中片段后，右栏用 `IN` / `OUT` 滑块设定入点 / 出点，旁边实时预览对应帧画面（拖动有 0.1s 防抖，松手立即刷新）；不设范围则使用整段（列表显示 `[full]`）。
-4. **视频参数**：`Keep Original` 保持各片段原分辨率和 GOP；`Unified / First clip` 同时采用首片段分辨率和 GOP；`Unified / Custom` 在同一行指定宽、高和 GOP（1-1000 帧）。不提供 FPS 输入，输出按源帧时间戳保持原始播放节奏。
-5. **开始合并**：底部 `START MERGE`（至少需 2 个片段）。智能选择策略：
-   - 全部整段且参数一致 → **流拷贝**，极速无损
-   - 含截取、参数不一致或选择自定义分辨率/GOP → 转码 **H.264 / AAC**，帧级精确对齐
-6. **输出**：保存到录制目录，文件名形如 `FluxPlayer_Merge_<时间戳>.mp4`；合并完成后可 `MERGE AGAIN` 复用界面，或 `BACK` 返回主界面。
-
-> 部分片段无音频时，输出为纯视频并给出提示。
-
-### 快捷键
-
-| 快捷键 | 功能 |
-|-------|------|
-| `Space` | 播放 / 暂停 |
-| `F` | 全屏切换 |
-| `←` / `→` | 后退 / 前进 16 秒 |
-| `I` | 媒体信息 |
-| `S` | 统计信息（含硬件解码、设备及零拷贝链路） |
-| `H` | 强制切换 UI（默认鼠标移动自动显示/隐藏） |
-| `P` | 截图（保存当前视频帧） |
-| `Esc` | 退出 |
+![播放界面：轨道按钮位于播放键左侧，字幕显示在控制栏上方](source/UI/skins/cyberpunk-neon/mockup_player.svg)
 
 ## UI 控制按钮
 
+以下以霓虹皮肤为例。移动鼠标可以唤出自动隐藏的控制栏，部分按钮只在当前媒体支持时显示。
+
 | 按钮 | 功能 |
-|------|------|
-| ▶ / ⏸ | 播放 / 暂停 |
-| ⏹ | 停止播放 |
-| `Rec V` / `Stop V` | 开始 / 停止录像（录制中按钮变红，显示时长和文件大小） |
-| `Rec A` / `Stop A` | 开始 / 停止录音（录制中按钮变红，显示时长和文件大小） |
-| 🔊 音量滑块 | 拖动调节音量 |
-| ⚙ 设置 | 打开设置面板（8 个分页，见「设置菜单」） |
-| 🎬 画质 | 切换 360P / 480P / 720P / 1080P（仅网页视频） |
-| ⏩ 倍速 | 切换播放速度（0.5x ~ 16.0x），≥2x 时启用智能抽帧 |
-| ⬇ Download | 保存当前网络媒体（本地文件不显示）；VOD 可暂停/取消，Live 为停止并保存，断网自动重连 |
+| --- | --- |
+| ▶ / ⏸ | 开始播放、暂停或继续播放 |
+| ⏹ | 停止当前播放 |
+| `Tracks [T]` | 选择音轨、关闭或切换字幕、加载外挂字幕 |
+| `Rec V` / `Stop V` | 开始或停止录像，录制时显示时长和文件大小 |
+| `Rec A` / `Stop A` | 开始或停止录音 |
+| `Download` / `Live Save` | 保存网络点播或直播；本地文件不显示 |
+| `Info` | 查看文件、时长、分辨率、编码、采样率和声道等信息 |
+| `Stats` | 查看实时帧率、码率、丢帧、缓冲和硬件解码状态 |
+| 画质 / 当前清晰度 | 在来源提供的清晰度之间切换，例如 360P、720P、1080P |
+| 倍速 / 当前速度 | 切换播放速度，选择 `1x` 恢复正常速度 |
+| 亮度 | 点击设置左侧的亮度按钮，拖动竖向滑条；`1x` 为原始亮度 |
+| 齿轮 | 打开[设置菜单](#设置菜单) |
+| 扬声器 / 音量滑块 | 切换静音或拖动调节音量 |
 
-### 设置菜单
+## 断点续播
 
-设置面板由皮肤渲染，左侧为固定导航，右侧按页展示；内容来自 C++ 的 `SettingsSchema` 注册表（见「设置项注册表」），共 8 页：
+打开上次未看完的影片时，默认会询问是否继续。例如上次看到 **32:18**，选择「是」从 32:18 继续，选择「否」从头播放。
 
-| 页 | 设置项 |
-|------|------|
-| GENERAL | Window Width、Window Height、Show Controls On Start |
-| PLAYBACK | Loop Playback、Volume、Default Speed、Frame Interpolation、Hardware Decoding |
-| SUBTITLE | Subtitle Enabled、Font Scale、Custom Font Path |
-| PROXY | Use Proxy、HTTP Proxy、SOCKS5 Proxy |
-| CAPTURE | Record Dir、Screenshot Dir、Format、Sound / Toast / Flash |
-| PANELS | Show Media Info、Show Statistics |
-| LOGGING | Log Level、Write Log To File、Log File Path、TCP Log Port |
-| APPEARANCE | Interface Language / 界面语言、Skin、Hot Reload |
+在 **设置 → 播放 → 断点续播** 中，可以改为「每次询问」「总是继续」或「总是从头播放」。[查看播放设置示意图](source/UI/skins/cyberpunk-neon/mockup_playback_settings.svg)
 
-在两套内置皮肤的 **设置 → 外观** 中均可切换 `English` / `简体中文`；切换即时生效并保存，不影响正在播放的媒体。两种界面语言均使用随应用分发的中文字体显示文件名、标题和字幕。字幕来自媒体内嵌的文本字幕流，可在 **设置 → 字幕** 中调整开关、字体和缩放比例。
+- 播放历史最多保留最近 10 条。播放时约每 30 秒保存进度，暂停和退出时也会保存。
+- 最近播放的内容排在最前面。霓虹皮肤下可点击单条记录右侧的 `×` 删除，也可点击列表底部的「全部清空」。删除历史不会删除媒体文件。
+- 前 10 秒、超过全片 95% 或已自然播放完毕的内容，下次从头开始。
+- 支持本地视频、纯音频和可定位的网络点播。直播、无法定位的来源、已被替换的本地文件，以及无法确认是同一内容的网页视频，不自动续播。
 
-设置项下方会显示其 `hint`（如 "Requires restart."）。路径类项（Record Dir、Screenshot Dir、Log File Path、Custom Font Path）在输入框右侧带 Browse 按钮，点击弹出系统选择器——文件项会套用相应的类型过滤（字体限 `*.ttf *.ttc *.otf`，日志限 `*.log`）。
+## 音轨与字幕
+
+播放时按 **`T`**，或点击底栏的 **轨道 [T]**。可以根据语言、名称、声道和默认标记选择原声、配音或字幕，也可以单独关闭字幕。本地文件会记住选轨偏好。
+
+![音轨与字幕窗口：选择音轨、加载外挂字幕、调整延迟和底部边距](source/UI/skins/cyberpunk-neon/mockup_tracks.svg)
+
+- **加载字幕**：将 `.srt`、`.ass`、`.ssa` 或 `.vtt` 文件拖入播放窗口，或在轨道面板选择「加载外挂字幕」。单个文件最大 8 MiB。
+- **同名匹配**：把 `Midnight_Train.mkv` 和 `Midnight_Train.srt` 放在同一目录。若影片已有内嵌字幕，可按 `T` 改选同名外挂。
+- **字幕早了或晚了**：早出现半秒就把延迟调到 `+0.50 s`，晚出现半秒则调到 `−0.50 s`。可以一键重置延迟和底部边距。字号和字体在 **设置 → 字幕** 中调整。
+- **字幕显示为不支持**：PGS、DVB 等图形字幕暂不能显示，请切换文字轨或添加外挂字幕。ASS 以文字显示，不还原特效和复杂排版。
+
+播放或暂停时均可切轨。录制、跳转或切换画质期间，请等待当前操作结束。直播和音视频分离的 DASH 来源暂不支持播放中换轨。
+
+## 快捷键
+
+按 **`?`**（`Shift` + `/`）查看[快捷键面板](source/UI/skins/cyberpunk-neon/mockup_shortcuts.svg)，也可以在这里把左右键的步长从 5 秒改为 16 秒。
+
+| 快捷键 | 操作 |
+| --- | --- |
+| `Space` | 播放 / 暂停 |
+| `←` / `→` | 后退 / 前进，默认 5 秒 |
+| `Shift` + `←` / `→` | 后退 / 前进 30 秒 |
+| `↑` / `↓` | 增大 / 减小音量 |
+| `M` | 静音 / 取消静音 |
+| `T` | 音轨与字幕 |
+| `F` | 进入 / 退出全屏 |
+| `P` | 截图 |
+| `I` / `S` | 媒体信息 / 播放统计 |
+| `H` | 固定显示控制栏 / 恢复自动隐藏 |
+| `?` | 快捷键帮助和跳转步长 |
+| `Esc` | 每按一次返回一层：先关浮层，再退全屏，最后结束当前播放 |
+
+例如，在全屏下打开轨道面板后，第一次按 `Esc` 关闭轨道面板，第二次退出全屏，第三次结束播放。若还有其他面板打开，每次只关闭一层。输入文字时，播放快捷键不会抢占按键。
+
+## 网页视频
+
+在 macOS 和 Windows 上，可以粘贴哔哩哔哩、YouTube 等网站的视频页面地址。网页是否能播放、有哪些清晰度，取决于网站和当前账号的访问权限。
+
+1. 在首页粘贴网页地址并打开。在弹出的网页中登录（如有需要），点击网页里的播放按钮。
+2. 在底部列表中核对预览和清晰度，选中目标视频，点击「播放捕获视频」。如果出现多个结果，注意区分正片和广告。
+3. 也可以选择「完成登录」或「使用已有 Cookie 继续」，让播放器自动查找视频。播放后，若来源提供多个画质，可从底栏切换。
+
+### 选择视频与清晰度
+
+| 来源 | 使用提示 |
+| --- | --- |
+| 哔哩哔哩 | 在网页中选中要看的分集并开始播放，再从捕获结果中选择正片。部分清晰度需要登录或相应的会员权限 |
+| YouTube | 先在网页里播放目标视频。可选画质可能少于原网页，某些视频无法交给外部播放器播放 |
+| 央视直播与点播 | 部分频道和节目支持原生播放。捕获列表中出现「央视原生」时可选择该项；并非所有频道或节目都支持 |
+| HLS 多画质来源 | 同一分辨率可能有多个码率。网络不稳定时可优先选择较低码率；若来源只有单一画质，则无法切换 |
+
+切换点播画质时，播放器会尽量保留观看位置及播放或暂停状态。新画质准备期间仍可操作原视频。如果直播地址或登录状态已过期，可重新打开网页并选择视频。
+
+**隐私提醒**：登录信息可能保存在本机，播放历史也会保留输入的原始地址。在共享设备上，请避免输入带有账号、密码或临时凭据的链接。清空播放历史不等于退出网站账号。
+
+## 保存与编辑
+
+| 功能 | 使用方法 |
+| --- | --- |
+| 截图 | 按 `P`。可选 PNG、JPEG、YUV 或 NV12。部分硬件解码模式无法直接截图，遇到提示时可关闭硬件解码后重新打开影片 |
+| 录像与录音 | 点击 `Rec V` 或 `Rec A` 开始，再点击 `Stop V` 或 `Stop A` 保存。截图和录制目录可在设置中查看或修改 |
+| 保存网络媒体 | 点击 `Download`。点播支持暂停和恢复，取消会删除未完成文件；直播点击停止后保留已保存部分。请仅保存有权使用的内容 |
+| [合并与截取](source/UI/skins/cyberpunk-neon/mockup_merge.svg) | 首页选择 `Merge Videos`，添加至少两个片段，拖动排序，分别设定 `IN` / `OUT`，再点击 `Start Merge`。同一文件可多次添加。部分片段没有音频时，输出为纯视频 |
+| [离线视频超分](source/UI/skins/cyberpunk-neon/mockup_super_resolution.svg) | 首页选择 `Video Super Resolution`，导入本地视频并选择输出位置。当前支持 Apple Silicon Mac 和 Windows x64。导出前请确认输出设置，额外音轨、字幕和章节不会一并保留 |
+
+### 截图、录像与录音
+
+日常分享建议选择 PNG 或 JPEG。需要查看原始画面数据时，可选择 YUV（I420）或 NV12，截图旁会生成同名 `.txt` 文件，记录宽度、高度和像素格式。截图通知、闪光和提示音可以分别开关。
+
+录像尽量保留片源的原始画质，不会把播放器的菜单和统计面板录进去。只想保留声音时选择 `Rec A`，录音会按音频格式保存为 M4A 或 MKA。停止录制后，等保存完成再关闭播放器。
+
+### 下载点播与保存直播
+
+先选好画质，再点击底栏 `Download`。点播任务显示完成百分比、速度、大小和预计剩余时间。暂停后可继续；**取消会删除未完成的文件**。音视频分离的来源会合并为 MKV。
+
+直播保存时显示 `LIVE SAVE` 和已保存时长，点击停止后保留录制内容，不必等直播结束。网络中断时播放器会尝试重新连接。如果原地址已过期且无法恢复原画质，请重新打开网页并选择视频。
+
+### 多视频合并与片段截取
+
+1. 在首页选择 `MERGE VIDEOS`，点击 `+ ADD` 多选文件，或把视频拖进合并窗口。可以多次添加同一个文件，分别截取想保留的部分。
+2. 拖动列表中的片段调整顺序。点击 `×` 删除单个片段，`CLEAR` 清空列表。
+3. 选中片段，拖动 `IN` 和 `OUT` 设置起止位置，通过预览画面检查剪切点。
+4. 选择保留各片段的原始分辨率、统一为首段规格，或自定义输出宽高和关键帧间隔。转码时，解码沿用「设置 → 播放 → 硬件解码」，合并页的「硬件编码」可独立开关。
+5. 至少添加两个片段后，点击 `START MERGE`。如果整段素材的规格一致，可直接无损合并；涉及截取或规格不一致时，需要重新编码，耗时会增加。
+6. 完成后在录制目录中查找 `FluxPlayer_Merge_时间戳.mp4`。点击 `MERGE AGAIN` 可以继续合并，`BACK` 返回首页。
+
+> 如果部分片段没有音频，播放器会提示并输出纯视频。需要保留声音时，请在开始前确认每个片段都有音轨。
+
+## 离线视频超分
+
+在首页选择 `VIDEO SUPER RESOLUTION`，打开或拖入一个本地视频。与播放时放大窗口不同，离线超分会把增强后的画面保存为新文件。
+
+1. **选择模型与分辨率**：可直接使用内置的 4 倍增强模型，也可选择兼容的外部 ONNX 模型。模型倍率不等于最终文件分辨率，默认输出尺寸与原片一致；需要更大画面时请另选输出分辨率。
+2. **选择处理设备和编码方式**。AI 推理可选自动或 CPU。独立的「硬件编码」默认开启，优先用硬件导出 H.264，初始化失败时自动回退到 libx264。关闭后固定使用 libx264（CRF 18）。解码跟随「设置 → 播放 → 硬件解码」。
+3. **选择音频处理方式**：默认保留原音轨，也可选择转换为 AAC。输出根据兼容性保存为 MP4 或 MKV。额外音轨、字幕和章节不会随文件导出。
+4. **检查结果**：输出位置与录制和合并目录一致，不会覆盖已有文件。若最后保存失败但保留了完整的 `.part.mp4` 或 `.part.mkv`，请按界面提示的路径找回文件。
+
+支持的 HDR 素材会转换为 SDR，导出文件不保留 HDR。Dolby Vision 暂不支持。Windows x64 用户若无法启动超分，请检查是否已安装 Microsoft Visual C++ v14 x64 Redistributable。
 
 ## 支持格式
 
+**文件扩展名和编码不是一回事。** 例如，同为 `.mkv` 的文件可以包含不同的视频、音频和字幕。遇到有画面没声音、字幕不显示或硬件解码未启用时，按 `I` 查看媒体信息，按 `T` 检查可用轨道，按 `S` 查看实际解码方式。
+
+[视频编码](#视频编解码) · [音频编码](#音频编解码) · [纯音频文件](#纯音频文件播放) · [容器](#容器与封装格式) · [网络协议](#网络流协议) · [字幕](#字幕) · [图片](#图片与原始画面)
+
 ### 视频编解码
 
-| 编解码器 | 状态 | 硬件加速 | 说明 |
-|---------|------|---------|------|
-| H.264 / AVC | ✅ 已支持 | ✅ VideoToolbox / D3D11VA | 最广泛使用的视频编码 |
-| H.265 / HEVC | ✅ 已支持 | ✅ VideoToolbox / D3D11VA | 4K/HDR 常用编码 |
-| VP8 | ✅ 已支持 | ❌ 仅软解 | WebM 早期格式 |
-| VP9 | ✅ 已支持 | ❌ 仅软解 | YouTube / WebM 常用 |
-| AV1 | ✅ 已支持 | ❌ 仅软解 | 新一代编码，取决于 FFmpeg 编译选项 |
-| MPEG-2 | ✅ 已支持 | ❌ 仅软解 | DVD / TS 格式 |
-| MPEG-4 Part 2 | ✅ 已支持 | ❌ 仅软解 | 旧版 AVI 常见 |
+| 视频编码 | 播放支持 | 硬件加速与常见用途 |
+| --- | --- | --- |
+| H.264 / AVC | 支持 | macOS、Windows 可用硬件解码；常见于 MP4、直播和摄像头录像 |
+| H.265 / HEVC | 支持 | macOS、Windows 可用硬件解码；常见于 4K、HDR 视频 |
+| VP8 | 支持 | 软件解码，常见于较早的 WebM 视频 |
+| VP9 | 支持 | 软件解码，常见于 YouTube 和 WebM |
+| AV1 | 视安装版本而定 | 软件解码，常见于新一代网络视频 |
+| MPEG-2 | 支持 | 软件解码，常见于 DVD 和电视节目录像 |
+| MPEG-4 Part 2 | 支持 | 软件解码，常见于较早的 AVI 文件 |
 
 ### 音频编解码
 
-| 编解码器 | 状态 | 说明 |
-|---------|------|------|
-| AAC | ✅ 已支持 | MP4/M4A 默认音频编码 |
-| MP3 | ✅ 已支持 | 最广泛的有损音频格式 |
-| FLAC | ✅ 已支持 | 无损音频格式 |
-| Opus | ✅ 已支持 | WebM / 网络语音 |
-| Vorbis (OGG) | ✅ 已支持 | 开源有损格式 |
-| PCM / WAV | ✅ 已支持 | 无压缩原始音频 |
-| AC3 / E-AC3 | ✅ 已支持 | 影视环绕声，取决于 FFmpeg 编译选项 |
-| DTS | ⚠️ 部分支持 | 需 FFmpeg 编译时包含 libdca，常规构建不含 |
-| WMA | ✅ 已支持 | Windows Media Audio |
+| 音频编码 | 播放支持 | 常见用途 |
+| --- | --- | --- |
+| AAC | 支持 | MP4、M4A、网络视频 |
+| MP3 | 支持 | 音乐、有声书、播客 |
+| FLAC | 支持 | 无损音乐 |
+| Opus | 支持 | WebM、Ogg、网络语音 |
+| Vorbis | 支持 | Ogg、WebM |
+| PCM | 支持 | WAV、AIFF 等未压缩音频 |
+| AC-3 / E-AC-3 | 视安装版本而定 | 电影、电视节目的多声道音轨 |
+| DTS | 部分支持 | 部分影片可改选 AAC 等其他音轨 |
+| WMA | 支持 | Windows Media Audio |
 
 ### 纯音频文件播放
 
-| 格式 | 状态 | 说明 |
-|------|------|------|
-| MP3 (.mp3) | ✅ 已支持 | 自动提取 ID3 内嵌封面展示 |
-| FLAC (.flac) | ✅ 已支持 | 无损音频，支持封面展示 |
-| WAV (.wav) | ✅ 已支持 | PCM 原始音频 |
-| AAC (.aac / .m4a) | ✅ 已支持 | M4A 容器封面展示 |
-| OGG (.ogg) | ✅ 已支持 | Vorbis / Opus 音频 |
-| WMA (.wma) | ✅ 已支持 | Windows Media Audio |
-| AIFF (.aiff) | ✅ 已支持 | Apple 无损格式 |
-| APE (.ape) | ⚠️ 部分支持 | 需 FFmpeg 编译时包含相关解码器 |
+| 文件格式 | 常见扩展名 | 说明 |
+| --- | --- | --- |
+| MP3 | `.mp3` | 支持显示内嵌专辑封面 |
+| FLAC | `.flac` | 无损音频，支持内嵌封面 |
+| WAV | `.wav` | 常见于录音及未压缩音频 |
+| AAC / M4A | `.aac`、`.m4a` | M4A 支持内嵌封面 |
+| Ogg | `.ogg` | 常见音轨为 Vorbis 或 Opus |
+| WMA | `.wma` | Windows Media 音频 |
+| AIFF | `.aiff` | 常见于未压缩音频 |
+| APE | `.ape` | 部分支持，取决于安装版本 |
+| Matroska Audio | `.mka` | 可包含多条音轨 |
 
-> 纯音频模式：检测到无视频流时自动进入，显示内嵌封面图（ID3 ATTACHED_PIC），无封面时显示默认图片。
+### 容器与封装格式
 
-### 容器 / 封装格式
-
-| 格式 | 扩展名 | 状态 | 说明 |
-|------|--------|------|------|
-| MP4 | .mp4 / .m4v | ✅ 已支持 | 最通用的视频容器 |
-| MKV | .mkv / .mka | ✅ 已支持 | 支持多轨道、字幕 |
-| AVI | .avi | ✅ 已支持 | 经典 Windows 格式 |
-| MOV | .mov | ✅ 已支持 | Apple QuickTime |
-| FLV | .flv | ✅ 已支持 | 标准 FLV；macOS 增加旧式 H.265、Enhanced FLV H.265/AV1/VP9 及私有 Opus |
-| WebM | .webm | ✅ 已支持 | VP8/VP9 + Opus/Vorbis |
-| MPEG-TS | .ts / .mts | ✅ 已支持 | 广播传输流 |
-| 3GP | .3gp | ✅ 已支持 | 移动端视频 |
-| WMV | .wmv | ✅ 已支持 | Windows Media Video |
+| 格式 | 常见扩展名 | 说明 |
+| --- | --- | --- |
+| MP4 | `.mp4`、`.m4v` | 通用视频，可包含文字字幕 |
+| Matroska | `.mkv`、`.mka` | 常用于多音轨、多字幕影片及音频文件 |
+| AVI | `.avi` | 经典 Windows 视频格式 |
+| MOV | `.mov` | Apple QuickTime 视频 |
+| FLV | `.flv` | 标准 FLV；macOS 另支持部分 H.265 和增强型 FLV 片源 |
+| WebM | `.webm` | 常见组合为 VP8、VP9 配合 Opus、Vorbis |
+| MPEG-TS | `.ts`、`.mts` | 广播电视、摄像机录像 |
+| 3GP | `.3gp` | 早期移动设备视频 |
+| Windows Media | `.wmv` | Windows Media 视频 |
 
 ### 网络流协议
 
-| 协议 | 状态 | 说明 |
-|------|------|------|
-| RTSP | ✅ 已支持 | 实时流，TCP 传输，5 秒连接超时，1MB 接收缓冲，256KB 探测 / 500ms 分析快速起播 |
-| RTMP | ✅ 已支持 | 直播模式（rtmp_live=live），禁用 seek |
-| HTTP / HTTPS | ✅ 已支持 | 有限 duration 的直链按 VOD，支持 Range seek、断流重连及 seek 音频门控；512KB 探测 / 2s 分析 |
-| HLS (m3u8) | ✅ 已支持 | HTTP Live Streaming，支持画质选择、断流重连 |
-| DASH | ✅ 已支持 | 已解析为独立音视频 URL 时由 `DashMerger` 交错投递压缩包；直接输入 `.mpd` 的能力取决于 FFmpeg |
-| RTP | ⚠️ 基础支持 | 可识别协议头，无专用优化参数 |
-| SRT | ❌ 未支持 | Secure Reliable Transport |
-| WebRTC | ❌ 未支持 | 实时通信协议 |
+| 协议或来源 | 支持情况 | 使用说明 |
+| --- | --- | --- |
+| RTSP | 支持 | 常用于摄像头、监控和实时视频流 |
+| RTMP | 支持 | 按直播播放，不支持任意跳转 |
+| HTTP / HTTPS | 支持 | 可直接打开媒体链接；跳转和续播取决于服务器及媒体本身 |
+| HLS（`.m3u8`） | 支持 | 直播和点播；有多个画质时可选择清晰度 |
+| DASH | 支持已识别的音视频分离来源 | 可播放网页中识别的分离音视频；直接打开 `.mpd` 的能力取决于安装版本 |
+| RTP | 基础支持 | 部分来源可播放 |
+| SRT 传输协议 | 暂不支持 | 与下方的 `.srt` 字幕文件无关 |
+| WebRTC | 暂不支持 | 不支持直接打开实时通话流 |
 
 ### 字幕
 
-| 格式 | 状态 | 说明 |
-|------|------|------|
-| SRT (SubRip) | ✅ 已支持 | 内嵌字幕流 |
-| ASS / SSA | ✅ 已支持 | 内嵌字幕流，自动清理控制标签 |
-| WebVTT | ✅ 已支持 | 内嵌字幕流 |
-| mov_text | ✅ 已支持 | MP4 内嵌字幕 |
-| 外挂字幕文件 | ❌ 未支持 | 不加载外部 .srt / .ass 文件 |
-| 多字幕轨切换 | ❌ 未支持 | 当前仅解码第一条字幕流 |
+| 字幕格式 | 内嵌字幕 | 外挂文件 | 说明 |
+| --- | --- | --- | --- |
+| SubRip | 支持 | `.srt` | 常用文字字幕 |
+| ASS / SSA | 支持 | `.ass`、`.ssa` | 显示正文和换行，不还原特效与复杂样式 |
+| WebVTT | 支持 | `.vtt` | 常见于网页视频 |
+| mov_text | 支持 | 不适用 | MP4 内嵌文字字幕 |
+| PGS / DVB | 暂不显示 | 不支持 | 图形字幕，请改选文字轨或加载外挂文件 |
+
+多条内嵌文字字幕可按 `T` 选择。外挂文件支持同名匹配、拖入和手动选择，详见[音轨与字幕](#音轨与字幕)。
+
+### 图片与原始画面
+
+| 格式 | 查看 | 截图保存 | 适用场景 |
+| --- | --- | --- | --- |
+| JPEG / JPG | 支持 | 支持 | 体积较小，方便分享 |
+| PNG | 支持 | 支持 | 无损截图，适合文字和画面细节 |
+| YUV（I420） | 支持 | 支持 | 原始画面，查看时需要正确的宽高和像素格式 |
+| NV12 | 支持 | 支持 | 原始画面，可参考截图旁的同名说明文件 |
+
+## 设置
+
+### 设置菜单
+
+从首页或播放底栏点击齿轮。两套皮肤都可以在播放过程中调整设置。
+
+| 设置页 | 可以调整的内容 |
+| --- | --- |
+| 常规 | 启动窗口大小、控制栏显示 |
+| 播放 | 循环播放、断点续播、音量、默认倍速、慢放插帧、硬件解码 |
+| 画面 | 画面比例、缩放、色彩和 HDR 显示 |
+| 字幕 | 显示开关、字号和字体 |
+| 代理 | 网络代理开关及地址 |
+| 录制与截图 | 保存目录、截图格式、提示与闪光效果 |
+| 面板 | 媒体信息和播放统计 |
+| 日志 | 日志级别和保存位置 |
+| 外观 | 界面语言和皮肤 |
+
+## 配置文件
+
+### 配置文件与保存目录
+
+优先通过设置面板修改选项。需要备份设置或查找已保存的文件时，可以打开以下默认目录：
+
+| 平台 | 默认目录 |
+| --- | --- |
+| macOS | `~/Library/Caches/FluxPlayer/` |
+| Windows | `%LOCALAPPDATA%\FluxPlayer\` |
+| Linux | `~/.cache/FluxPlayer/`，自定义缓存位置时以系统设置为准 |
+
+`fluxplayer.ini` 保存常用设置，`Screenshot` 存放截图，`Record` 存放录像、录音、合并和超分结果。若已修改保存位置，以「设置 → 录制与截图」为准。重要文件建议另存到个人媒体目录，避免清理系统缓存时误删。
+
+### 配置示例
+
+首次运行后，在上表所列目录中查找 `fluxplayer.ini`。Windows 可在资源管理器地址栏输入 `%LOCALAPPDATA%\FluxPlayer`，macOS 可在访达中按 `⌘ + Shift + G`，输入 `~/Library/Caches/FluxPlayer/`。手动修改前建议退出播放器并备份原文件。
+
+下面列出各配置分组、默认值和常用取值。完整示例见 [fluxplayer.ini.sample](fluxplayer.ini.sample)。已有配置建议只修改需要的项目，不要覆盖自己的保存路径和代理地址。
+
+```ini
+[Audio]
+# 音量：0.0～1.0
+volume=1.0
+
+[Log]
+# 日志级别、TCP 端口、文件日志开关及基础路径；路径留空使用默认目录
+logLevel=INFO
+tcpLogPort=9999
+logFileEnabled=false
+logFilePath=
+
+[Window]
+# 启动时的窗口宽、高（像素）
+windowWidth=960
+windowHeight=600
+
+[UI]
+# 启动时显示控制栏、媒体信息和播放统计
+uiVisible=true
+showMediaInfo=false
+showStats=false
+# 内置皮肤：cyberpunk-neon / minimal-lua；语言：en / zh-CN
+skinId=cyberpunk-neon
+uiLanguage=en
+skinHotReload=true
+
+[Playback]
+# 循环播放；续播模式：ask 每次询问 / continue 总是继续 / restart 总是从头
+loopPlayback=false
+resumeMode=ask
+
+[Speed]
+# 默认倍速：0.5 / 0.75 / 1.0 / 1.25 / 1.5 / 2.0 / 4.0 / 8.0 / 16.0
+# 实际可选档位受设备性能和视频分辨率限制
+playbackSpeed=1.0
+frameInterpolation=true
+
+[Screenshot]
+# 可改成自定义目录；截图格式：png / jpg / yuv / nv12
+screenshotDir=Screenshot
+screenshotFormat=png
+# 截图通知、闪光和提示音
+screenshotToast=true
+screenshotFlash=true
+screenshotSound=true
+
+[Record]
+# 录像、录音、合并视频及离线超分的保存目录
+recordDir=Record
+
+[Decoder]
+# 硬件解码，对新打开的媒体、新生成的预览和浏览器缩略图、新启动的合并及离线超分任务生效
+hwaccel=true
+
+[Subtitle]
+# 字幕开关、字号缩放（1.0～2.5）；自定义字体路径留空使用默认字体
+subtitleEnabled=true
+subtitleFontScale=1.4
+subtitleFontPath=
+
+[Proxy]
+# 使用本地代理时请核对实际监听地址和端口；不需要代理时可关闭
+proxyEnabled=true
+httpProxy=http://127.0.0.1:7890
+socksProxy=socks5://127.0.0.1:7890
+
+[Picture]
+# 画质档位：off / standard / high / custom
+picturePreset=standard
+# 显示比例：fit 等比适应 / fill 铺满裁切 / stretch 拉伸 / pixel 像素显示
+aspectMode=fit
+# 缩放滤波：bilinear / bicubic / lanczos3
+pictureScaler=lanczos3
+lockAspectOnResize=true
+# HDR 色调映射及目标峰值亮度（80～400 尼特）
+hdrToneMap=true
+targetPeakNits=200
+# 色温 4000～10000 K；伽马 1.8～2.8；饱和度与去色带强度 0～2
+colorTemperature=6500
+pictureGamma=2.2
+pictureSaturation=1.0
+pictureDither=1.0
+```
+
+**其他本地数据**：`history.json` 保存观看历史和进度，`tracks/` 保存本地文件的选轨偏好，`shortcut-step.txt` 保存快捷键面板中选择的短跳秒数。只备份 `fluxplayer.ini` 不会包含这些数据。播放历史可能包含完整网络地址，请勿直接公开分享。
+
+## TCP 远程日志
+
+需要在另一台设备查看实时日志时，选择以下一种构建方式启用 TCP 日志。只在可信网络中使用，不要把日志端口暴露到公网。
+
+```sh
+# Xmake
+xmake f --tcp_log=y && xmake build FluxPlayer
+
+# 或 CMake
+cmake -S . -B build/cmake -DENABLE_TCP_LOG=ON
+cmake --build build/cmake --target FluxPlayer --parallel
+```
+
+启动播放器，在查看日志的设备上用 `nc` 连接播放器所在电脑。例如，播放器 IP 为 `192.168.1.20`，端口使用默认值 `9999`：
+
+```sh
+nc 192.168.1.20 9999
+```
+
+在「设置 → 日志」修改 TCP 端口后需重启播放器。若连接失败，请检查当前安装版本是否启用了 TCP 日志、两台设备是否互通，以及防火墙是否允许该端口。
+
+## 文件日志
+
+在「设置 → 日志」开启写入文件，或在配置文件的 `[Log]` 分组中设置：
+
+```ini
+logFileEnabled=true
+```
+
+默认日志文件按本地日期命名，序号从 `0` 开始：
+
+| 平台 | 默认文件路径 |
+| --- | --- |
+| macOS | `~/Library/Caches/FluxPlayer/fluxplayer-YYYY-MM-DD.0.log` |
+| Windows | `%LOCALAPPDATA%\FluxPlayer\fluxplayer-YYYY-MM-DD.0.log` |
+| Linux | `~/.cache/FluxPlayer/fluxplayer-YYYY-MM-DD.0.log` |
+
+`logFilePath` 填写基础路径，不需要手动填写日期。例如 `/logs/player.log` 会生成 `/logs/player-YYYY-MM-DD.0.log`。父目录自动创建，请选择有写入权限的位置。日志为纯文本，不包含终端颜色码。
+
+- **按天保存**：跨天后的第一条日志写入新日期文件。
+- **按大小分卷**：每个文件上限为 128 MiB，写入后将超出限制时改用 `.1.log`、`.2.log` 等新文件。单条超大日志保持完整，不拆分。
+- **重启继续追加**：优先使用当天最新的未满文件，不覆盖已有内容。
+- **自动清理**：启用文件日志及轮转时，保留今天及前 29 天的日志，同时最多保留 30 个分卷。超过限制后先删除最旧文件。
+- **清理范围**：只清理同目录、同基础文件名及扩展名、日期和序号有效的分卷。无关文件、目录、符号链接和旧版 `fluxplayer.log` 不会自动删除。
+
+提交问题时，请附上操作步骤、发生时间和相应时段的日志，并先遮盖账号、私人路径、链接中的凭据等敏感信息。
+
+### Windows 控制台日志
+
+- 从 PowerShell、cmd 或 Windows Terminal 启动时，日志显示在启动终端中。
+- 从资源管理器双击启动时，不会额外弹出控制台窗口。
+- 文件日志不依赖控制台；双击启动也可通过 `logFileEnabled=true` 记录日志。
+
+## 测试流地址
+
+将下列地址粘贴到首页的网络地址栏。公开测试流可能因网络、地区或服务变更而失效，建议先用本地文件和本地推流排除网络因素。
+
+### HTTP 点播
+
+在只包含测试素材的目录中放置 `test.mp4`，运行以下命令，在同一台电脑上打开 `http://127.0.0.1:8000/test.mp4`。这个例子用于验证 HTTP 打开和播放，任意跳转还取决于服务器是否支持分段读取。
+
+```sh
+python3 -m http.server 8000 --bind 127.0.0.1
+```
+
+### RTMP
+
+| 说明 | 地址 |
+| --- | --- |
+| Al Sharqiya 电视台（原公开测试地址，可用性未验证） | `rtmp://ns8.indexforce.com/home/mystream` |
+
+### HLS 直播与点播
+
+| 说明 | 地址 |
+| --- | --- |
+| Apple HLS 测试流（HEVC） | `https://devstreaming-cdn.apple.com/videos/streaming/examples/bipbop_adv_example_hevc/master.m3u8` |
+| Apple HLS 测试流（H.264） | `https://devstreaming-cdn.apple.com/videos/streaming/examples/bipbop_4x3/bipbop_4x3_variant.m3u8` |
+
+### 本地推流测试
+
+准备 [MediaMTX](https://github.com/bluenviron/mediamtx)、可从终端调用的 FFmpeg 和有权使用的本地测试文件。播放器内置的解码库不等于 `ffmpeg` 命令行工具。
+
+1. 在第一个终端启动 MediaMTX：
+
+   ```sh
+   ./mediamtx
+   ```
+
+2. 在第二个终端选择一种协议，循环推送本地视频：
+
+   ```sh
+   # RTSP
+   ffmpeg -re -stream_loop -1 -i test.mp4 -c copy -f rtsp rtsp://localhost:8554/stream
+
+   # 或 RTMP，建议使用 H.264 + AAC 素材
+   ffmpeg -re -stream_loop -1 -i test.mp4 -c copy -f flv rtmp://localhost:1935/stream
+   ```
+
+3. 在播放器中打开对应的 `rtsp://localhost:8554/stream` 或 `rtmp://localhost:1935/stream`。测试结束后，在两个终端分别按 `Ctrl+C` 停止推流和服务。
+
+## 界面预览
+
+以下为霓虹皮肤的界面示意图，点击图片可查看大图。实际按钮和可用选项随媒体类型及设备变化。
+
+| 打开媒体 | 播放与设置 |
+| --- | --- |
+| [![首页与观看历史](source/UI/skins/cyberpunk-neon/mockup_home.svg)](source/UI/skins/cyberpunk-neon/mockup_home.svg) | [![播放控制栏与字幕](source/UI/skins/cyberpunk-neon/mockup_player.svg)](source/UI/skins/cyberpunk-neon/mockup_player.svg) |
+| [![正在打开媒体](source/UI/skins/cyberpunk-neon/mockup_opening.svg)](source/UI/skins/cyberpunk-neon/mockup_opening.svg) | [![断点续播设置](source/UI/skins/cyberpunk-neon/mockup_playback_settings.svg)](source/UI/skins/cyberpunk-neon/mockup_playback_settings.svg) |
+| [![音轨与字幕](source/UI/skins/cyberpunk-neon/mockup_tracks.svg)](source/UI/skins/cyberpunk-neon/mockup_tracks.svg) | [![快捷键与跳转步长](source/UI/skins/cyberpunk-neon/mockup_shortcuts.svg)](source/UI/skins/cyberpunk-neon/mockup_shortcuts.svg) |
+
+<details>
+<summary>展开查看合并、超分和设置面板</summary>
+
+| 工具 | 预览 |
+| --- | --- |
+| 片段选择与排序 | ![合并视频](source/UI/skins/cyberpunk-neon/mockup_merge.svg) |
+| 合并进度 | ![合并中](source/UI/skins/cyberpunk-neon/mockup_merge_merging.svg) |
+| 超分设置 | ![离线超分](source/UI/skins/cyberpunk-neon/mockup_super_resolution.svg) |
+| 超分进度 | ![超分处理中](source/UI/skins/cyberpunk-neon/mockup_super_resolution_processing.svg) |
+| 导出结果 | ![超分完成](source/UI/skins/cyberpunk-neon/mockup_super_resolution_result.svg) |
+| 日志设置 | ![设置面板](source/UI/skins/cyberpunk-neon/mockup_skin_settings.svg) |
+
+</details>
 
 ## 框架概览
 
-Lua 皮肤负责界面布局，C++ 负责交互、播放控制和媒体处理。以打开视频为例，界面将操作交给 `Player`，播放核心协调解封装、解码和音画同步，最终将视频送到窗口、音频送到播放设备。
+FluxPlayer 使用 FFmpeg 播放本地和网络媒体，使用 OpenGL 显示画面。两套内置皮肤共享播放、录制、下载与导出功能。只想编译运行的读者请直接看[构建与运行](#构建与运行)；需要了解播放器内部如何工作，请看[架构分析](docs/ANALYSIS.md)。
 
 ## 技术栈
+
 | 组件 | 技术 |
-|------|------|
-| 语言 | C++17 / Lua 5.4.8（仓库内置静态链接，无系统依赖） |
-| 视频解码 | FFmpeg（macOS 和 Windows 均使用各自平台的预编译库），支持硬件加速 |
-| 图形渲染 | OpenGL 3.3+ |
-| 窗口管理 | GLFW 3.3.8 |
-| UI | Lua Surface + FluxUI DrawCommand + Dear ImGui 后端 |
-| 数学库 | GLM |
-| 构建系统 | xmake / CMake |
-
-## 跨平台支持
-
-| 平台 | 窗口系统 | 音频后端 | 状态 |
-|------|---------|---------|------|
-| macOS | Cocoa (GLFW) | AudioToolbox | ✅ 已支持，VideoToolbox + IOSurface/CGL 零 CPU 拷贝 |
-| Windows | Win32 (GLFW) | WinMM | ✅ 已支持，D3D11VA + WGL/OpenGL 零 CPU 拷贝 |
-| Linux | X11 (GLFW) | ALSA | ✅ 已支持 |
-
-## 项目结构
-
-```
-FluxPlayer/
-├── src/                  # 源代码
-│   ├── main.cpp
-│   ├── audio/            # 音频输出 (AudioOutput)
-│   ├── core/             # 播放控制与调度（Player、CommandQueue、SeekCoordinator、VideoScheduler、AVSync）
-│   │                     # 读包、解码与录制（DemuxWorker、DecodeWorker、PacketQueue、FrameQueue、RecordingService）
-│   ├── decoder/          # 解码器 (Demuxer, VideoDecoder, AudioDecoder, Frame)
-│   ├── recorder/         # 录制器 (Recorder)
-│   ├── renderer/         # OpenGL 渲染、硬件帧互操作与画质处理（GLRenderer、HardwareFrameInterop、VideoPipeline）
-│   ├── subtitle/         # 内嵌文本字幕解码与管理（SubtitleDecoder、SubtitleManager）
-│   ├── video/            # 视频后处理 (FrameInterpolator 帧插值)
-│   ├── ui/               # 窗口、播放主循环和交互（Window、PlaybackHost、PlaybackShortcuts、Controller、UiLanguage）
-│   │   ├── FluxUI/       # 后端无关的 Widget 树 / DrawCommand（FluxUI.cpp）与 ImGui 渲染后端（ImGuiBackend.cpp）
-│   │   ├── LuaSkinLoader.cpp   # 读取 <id>.lua 静态 token → SkinSnapshot
-│   │   ├── LuaSkinRuntime.cpp  # Lua 沙箱 VM、Surface 执行、事件分发、数据注入
-│   │   ├── SkinManager.cpp     # 候选发现、热重载、原子快照交换
-│   │   ├── SettingsSchema.cpp  # 设置项注册表：键名 → 类型 + 读 + 写（驱动设置面板）
-│   │   └── SkinRenderer.cpp    # 非 Lua 页面仍使用的通用 ImGui helper
-│   └── utils/            # 网页捕获与媒体处理（BrowserCapture、H264NalTransformer、Downloader、VideoMerger）及通用工具
-├── include/FluxPlayer/   # 模块头文件，含播放会话 PlaybackSession 和工作线程接口 WorkerPorts
-├── source/UI/skins/      # Lua 皮肤包；每个目录以 <id>.lua 作为入口，SVG/PNG 为预览或皮肤资源
-├── assets/shaders/       # GLSL 着色器
-├── docs/                 # 架构纵览（ANALYSIS.md）与专题技术文档
-├── tests/
-│   ├── core/             # 核心单元测试
-│   ├── integration/      # 播放与录制回归探针
-│   └── media/            # 本地测试素材生成脚本
-├── third_party/          # FFmpeg (Win/Mac)、GLFW、GLAD、ImGui、Lua、cctv_h5e 等
-├── scripts/              # 构建辅助脚本
-├── CMakeLists.txt
-└── xmake.lua
-```
+| --- | --- |
+| 语言 | C++17、Lua 5.4.8 |
+| 音视频 | FFmpeg，macOS 和 Windows 使用各自平台的预编译库 |
+| 硬件解码 | macOS VideoToolbox、Windows D3D11VA |
+| 图形与窗口 | OpenGL 3.3+、GLFW、GLAD、GLM |
+| 界面与皮肤 | Lua、FluxUI、Dear ImGui |
+| 音频输出 | macOS AudioToolbox、Windows WinMM、Linux ALSA |
+| 网页视频 | 内置浏览器、yt-dlp、libcurl |
+| 离线超分 | ONNX Runtime、Real-ESRGAN |
+| 构建与分发 | Xmake、CMake、macOS DMG、Windows Inno Setup |
 
 ## 总体架构图
 
-### 图一：播放控制与命令队列
-
-暂停、恢复、跳转等操作通过 `Player` 提交到 `CommandQueue`。主线程中的 `PlaybackHost` 每轮调用 `Player::tick()`，在渲染前由 `pumpCommands()` 取出并串行执行待处理命令。
-
 ```mermaid
-flowchart TB
-    UI["Controller · 界面操作"] --> API["Player 播放控制接口"]
-    Keys["PlaybackShortcuts · 快捷键"] --> API
-    API -->|post| Queue[(CommandQueue)]
-
-    subgraph Main["主线程 · 播放循环"]
-        Host["PlaybackHost"] --> Tick["Player::tick()"]
-        Tick --> Pump["pumpCommands()"]
-        Pump --> State["StateManager<br/>播放状态"]
-        Pump --> Clock["ClockController<br/>时钟与倍速"]
-        Pump --> Seek["SeekCoordinator<br/>跳转协调"]
-        Pump --> Record["RecordingService<br/>录制控制"]
-    end
-    Queue -->|drain| Pump
-    Seek -.->|请求定位| Demux["DemuxWorker"]
+flowchart LR
+    Files[本地视频与音乐] --> Player[播放与定位]
+    Web[网页视频] --> Select[预览与选择画质]
+    Select --> Player
+    Stream[网络点播与直播] --> Player
+    Player --> Picture[画面与字幕]
+    Player --> Sound[音频输出]
+    Player --> Capture[截图、录像与录音]
+    Player <--> History[观看历史与续播]
+    Select --> Save[网络媒体保存]
+    Stream --> Save
+    Files --> Tools[片段合并与离线超分]
+    Tools --> Export[导出新文件]
 ```
 
-### 图二：媒体输入、解码与输出
+## 技术要点
 
-`DemuxWorker` 将压缩包分发到独立的音视频队列，两个 `DecodeWorker` 分别解码。主线程调度并渲染视频帧，平台音频回调消费音频帧。实线表示媒体数据流，虚线表示时钟与同步信息。
+| 场景 | 播放器的处理方式 | 如何查看或调整 |
+| --- | --- | --- |
+| 硬件加速 | 优先使用可用的硬件解码，兼容设备可减少画面在显存和内存之间的复制 | 按 `S` 核对实际解码方式和零拷贝状态，不能只看设置开关 |
+| 画面显示 | 保持画面比例，按片源处理色彩和 HDR 高光；缩放时可在清晰度和性能之间取舍 | 设置 → 画面；想看完整画面选「适应」，不介意裁边可选「铺满」 |
+| 音画同步 | 有可用音频时以声音进度为准；无音频的视频仍可独立播放 | 按 `I` 检查音频信息，按 `T` 更换音轨 |
+| 暂停与定位 | 暂停时也可拖动进度条查看目标画面，无需先恢复播放 | 短距离回听用方向键，长距离定位用进度条 |
+| 高倍速播放 | 根据设备和片源分辨率提供可用档位，必要时减少显示帧数以跟上进度 | 若画面不够连贯，降低倍速并按 `S` 查看帧率和丢帧 |
+| 网络流 | 点播可利用已有缓存加快跳转，直播遇到暂时断流会尝试重连 | 长时间缓冲时可切换低码率来源，并检查网络与代理设置 |
 
-```mermaid
-flowchart TB
-    Source["本地文件 / 网络流"] --> Input
-    Browser["浏览器捕获 / yt-dlp 提取"] --> Session["ExtractedStream · 画质与鉴权"]
-    Session -->|单路或 HLS| Input
-    Session -->|DASH 分离轨| Dash["DashMerger · 双轨并行读取"]
-    Dash --> Packets["DashPacketSource · 有界压缩包队列"]
-    Packets --> Input
+播放控制、解码线程、音画同步和定位流程的详细架构图见 [docs/ANALYSIS.md](docs/ANALYSIS.md)。
 
-    subgraph Demux["解复用线程 · DemuxWorker"]
-        Input["Demuxer · 常规解复用或 DASH 直读"] --> Split["音视频分发"]
-    end
-    Split -->|视频包| VQ[(PacketQueue)]
-    Split -->|音频包| AQ[(PacketQueue)]
-    Split -->|录制时复制压缩包| Recorder["RecordingService → Recorder"]
+## 项目结构
 
-    subgraph Video["视频解码线程 · DecodeWorker"]
-        VD["VideoDecoder<br/>VideoToolbox / D3D11VA / 软解"]
-    end
-    subgraph Audio["音频解码线程 · DecodeWorker"]
-        AD["AudioDecoder<br/>解码与重采样"]
-    end
-    VQ --> VD --> VF[(视频 FrameQueue)]
-    AQ --> AD --> AF[(音频 FrameQueue)]
-
-    subgraph Main["主线程 · 视频输出"]
-        Schedule["VideoScheduler · 帧调度"] --> Render["PlaybackHost → GLRenderer"]
-    end
-    VF --> Schedule
-    Render --> Display["显示器"]
-    AF --> Output["AudioOutput · 平台音频回调"] --> Speaker["扬声器"]
-    Output -.->|音频时钟| Sync["AVSync · 音视频同步"]
-    Sync -.->|同步参考| Schedule
+```text
+FluxPlayer/
+├── src/                        # 播放器源代码
+│   ├── main.cpp                # 程序入口
+│   ├── audio/                  # 音频输出与变速
+│   ├── core/                   # 播放控制、定位、音画同步与录制管理
+│   ├── decoder/                # 媒体读取、音视频解码和选轨
+│   ├── recorder/               # 录像、录音与文件保存
+│   ├── renderer/               # 画面渲染、硬件加速与画质处理
+│   ├── subtitle/               # 内嵌字幕与外挂字幕
+│   ├── video/                  # 视频后处理
+│   ├── ui/                     # 窗口、首页、播放界面、快捷键、皮肤与设置
+│   │   └── FluxUI/             # 界面控件和绘制工具
+│   └── utils/                  # 网页捕获、下载、合并、超分、配置与日志
+├── include/FluxPlayer/         # 各模块头文件
+├── assets/shaders/             # 画面渲染资源
+├── source/                     # 随播放器发布的资源
+│   ├── UI/skins/               # 内置皮肤、图标与 SVG 视觉稿
+│   ├── models/                 # 离线超分模型
+│   └── onnxruntime/            # 超分运行库与许可说明
+├── docs/                       # 架构分析与各功能专题文档
+├── tests/
+│   ├── core/                   # 核心测试
+│   ├── integration/            # 播放、定位和录制回归测试
+│   └── media/                  # 测试素材生成脚本与说明
+├── third_party/                # FFmpeg、GLFW、ImGui、Lua、yt-dlp 等依赖
+├── scripts/
+│   ├── ffmpeg/                 # FFmpeg 构建、打包与验证工具
+│   ├── package_macos.sh        # macOS 安装包脚本
+│   ├── package_windows.ps1     # Windows 安装包脚本
+│   └── package_windows.iss     # Inno Setup 安装配置
+├── build/bin/                  # 编译后生成的播放器及运行资源
+├── dist/                       # 打包后生成的安装文件
+├── fluxplayer.ini.sample       # 完整配置示例
+├── setup_env.ps1               # Windows MinGW + Xmake 初始化
+├── CMakeLists.txt              # CMake 构建入口
+└── xmake.lua                   # Xmake 构建入口
 ```
-
-跳转时，`PacketQueue` 用 `serial` 区分跳转前后的数据。解码线程检测到序号变化后刷新解码器，避免旧位置的帧进入新的播放序列。
-
-模块职责、线程模型和播放时序见[架构纵览](docs/ANALYSIS.md)；命令队列的设计背景见[控制线程重构方案](docs/v0.6.0命令队列与控制线程架构重构方案.md)。
-
-### 播放控制与媒体处理
-
-播放控制和媒体数据走两条路径。以拖动进度条为例：
-
-1. **接收操作**：`Controller` 或快捷键模块把跳转请求交给 `Player`，通过 `CommandQueue` 排队。
-2. **更新状态**：主线程在 `Player::tick()` 中处理命令，协调播放状态、时钟和跳转目标。
-3. **读取并解码**：`DemuxWorker` 读取媒体包并分发到各轨道队列，`DecodeWorker` 将压缩包解码为音视频帧。
-4. **恢复输出**：`SeekCoordinator` 协调定位完成条件，视频调度和音频输出依据播放时钟恢复播放。
 
 ## Lua 皮肤系统
 
-仓库提供两套可参考的皮肤：[cyberpunk-neon](source/UI/skins/cyberpunk-neon/) 和 [minimal-lua](source/UI/skins/minimal-lua/)。开发新皮肤时，可先从 `minimal-lua` 查看控件如何读取状态和响应输入。
-
-FluxPlayer 采用「Lua 描述皮肤，C++ 提供引擎」的分层设计：Lua 文件负责各 Surface 的结构、布局、颜色、响应式计算和绘制命令；C++ 负责 Lua 沙箱、Widget 树解析、布局、输入命中、业务 action、数据提供以及 ImGui/OpenGL 绘制后端。
-
-已接入的 Surface：`home`、`player`、`merge`、`subtitle`、`settings`、`toast`；`opening` / `hud` / `popup` 目前只提供 token。Opening 过渡页与 INFO / STATS 面板保留 C++ 原生绘制，消费皮肤 token。
-
-C++ 不再有任何 UI 兜底绘制：皮肤没实现某个 Surface，对应界面就不出现，而不是回退到一套与皮肤无关的界面。这条取舍是有意的——UI 的唯一来源是皮肤，回退界面会让「改皮肤」和「改功能」两件事纠缠在一起。唯一的例外是 `toast`：皮肤未实现时回退 C++ ImGui 版本，两者共用同一份动画状态，不会双份渲染。
-
-这样调整任一界面的皮肤通常只需修改一个 Lua 文件，不需要重复实现页面 C++ 代码。
+在「设置 → 外观」中选择 [Cyberpunk Neon](source/UI/skins/cyberpunk-neon/) 或 [Minimal](source/UI/skins/minimal-lua/)。切换时不必重新打开当前媒体。
 
 ### 皮肤入口与资源
 
-皮肤位于 `source/UI/skins/<id>/`。每个目录使用与目录同名的 `<id>.lua` 作为可选择皮肤入口，例如：
+每套皮肤有独立目录，入口文件与目录同名。SVG 是视觉参考图，直接修改 SVG 不会改变运行中的界面。
 
 ```text
 source/UI/skins/
 ├── cyberpunk-neon/
-│   ├── cyberpunk-neon.lua   # 完整皮肤实现
-│   ├── logo.png              # 由 Lua 通过 ui.getAssetPath() 安全解析
-│   └── *.svg                 # 预览或设计参考，不是运行时 UI 入口
+│   ├── cyberpunk-neon.lua
+│   ├── logo.png
+│   └── mockup_*.svg
 └── minimal-lua/
     └── minimal-lua.lua
 ```
 
-皮肤发现只认 `<id>.lua`，且目录名、Lua 文件名和脚本返回的 `id` 三者必须一致。新皮肤必须提供 `<id>.lua`。皮肤资源应放在自己的皮肤目录中，Lua 不应依赖进程当前工作目录拼接相对路径。
-
-### 渲染链（Home / Player / Merge / Settings / Subtitle / Toast）
-
-```text
-页面宿主（HomeScreen / Controller / MergeScreen，窗口循环与业务桥接）
-  → SkinManager（选择、快照、热重载）
-  → LuaSkinRuntime（沙箱执行 Lua）
-  → FluxUI（Widget 树与 DrawCommand）
-  → ImGuiBackend（ImGui DrawList / OpenGL）
-```
-
-内置皮肤提供 `home`、`player`、`merge`、`subtitle`、`settings`、`toast` 六个可执行 Surface：
-
-- `HomeScreen` 处理文件拖放、文件选择、播放/设置/合并 action，以及硬件信息和观看历史数据。
-- `Controller` 把播放状态、进度、音量、倍速、录制和下载状态提供给 Lua，并处理播放/暂停、停止、Seek、音量、静音、倍速、音视频录制、下载/暂停/取消、信息面板和设置 action。进度滑块传入 0～1 的归一化进度，Seek 按 100ms 合并派发并保留最后一次拖动值；直接 `seek` action 仍以秒为单位。原生与 Lua 下载入口复用同一实现。`ui.getData("player")` 的 `maxSpeed` 每帧读取硬件能力与当前视频分辨率对应的上限（测速完成后采用实测结果）；Lua 倍速菜单仅显示不超过该上限的档位，展开面板高度随选项数量变化。`setSpeed` / `cycleSpeed` action 同样校验最新上限，不能绕过限制。首页和直接打开文件的播放器入口均会触发同一后台能力检测（不会重复启动）；测速期间使用已有硬件估算，完成后自动采用实测结果，无需重启或重新展开菜单。SVG 的倍速展开态为动态模板，省略号代表按实际能力生成的档位，不规定 4x 或 16x 上限。
-- `Controller` 同时承载 `settings` Surface：皮肤负责遮罩、分页与控件摆放，C++ 通过 `SettingsSchema` 提供行数据并完成类型校验与落盘。设置面板打开时，底层 Lua 播放 UI 保持可见但停止接收输入。
-- `Controller` 还承载 `subtitle` 与 `toast` Surface：字幕叠加由皮肤绘制；`toast` 未实现时回退 C++ ImGui 版本，两者共用 `ToastManager` 的动画状态。
-- `MergeScreen` 把阶段、合并进度、片段列表、输出选项和预览纹理提供给 Lua；默认皮肤使用双栏片段列表/IN-OUT 编辑器，支持每页 3 个片段、页内拖拽排序、预览、重置、复制片段以及输出分辨率/GOP 设置。C++ 负责片段校验、预览解码和实际合并，添加/编辑/开始 action 按当前阶段校验。
-- 皮肤未实现某个 Surface 时该界面不出现（唯一例外是 `toast` 回退 C++ 版本），不退回与皮肤无关的一套界面。
-
-#### Player 底栏与设计稿尺寸
-
-`mockup_player.svg` 使用 **1440×900** 参考坐标，默认皮肤按 `min(1, 窗口逻辑宽度/1440, 窗口逻辑高度/900)` 等比缩小，**大窗口不再放大底栏、按钮和时间字号**。左侧下载/硬件状态组贴左、播放组居中、右侧工具组贴右，进度条伸展至右侧时间列；背景和顶部光带铺满宽度，原生 Surface 不额外裁掉两侧边缘。这里的尺寸为逻辑像素，不是 Retina framebuffer 像素。
-
-| 部位 | 参考尺寸/位置 |
-| --- | --- |
-| 底栏 | y=812，高 88，贴底 |
-| 进度条 | x=8、y=819，1224×16 |
-| 时间 | 参考 x=1240..1432，宽 192，12px 等宽 mono 字体，基线 y=831；实际距右 8，格式 HH:MM:SS / HH:MM:SS |
-| 按钮行 | y=855，高 38，距底部 7 |
-| 字幕 | 使用与底栏一致的缩放，保持上方间距 |
-
-INFO / STATS 面板使用独立 `mono` 等宽字体角色、12px 基准字号及 SVG 显式基线；优先加载 Consolas，未安装时回退系统等宽字体并记录路径，不再沿用默认正文字体。
-
-SVG 的时间文字位于画布内，实际字体来自运行时字体资源。布局定义保留在 Lua 中，不向 C++ 添加 Player 专用视觉布局。
-
-C++ 不再决定这些 Surface 的主布局与视觉样式；具体如何展示数据由 Lua 决定。
-
-### Lua API 概览
-
-皮肤脚本可使用以下 21 个组件构造器（全部位于 `ui` 表）：
-
-| 类别 | 构造器 |
-| --- | --- |
-| 布局 | `ui.container`、`ui.spacer`、`ui.scroll` |
-| 内容 | `ui.text`、`ui.button`、`ui.input`、`ui.slider`、`ui.checkbox` |
-| 表单 | `ui.combo`、`ui.numberInput`、`ui.selectableList` |
-| 装饰 | `ui.rect`、`ui.line`、`ui.panel`、`ui.circleDashed`、`ui.gearIcon`、`ui.image` |
-| 渐变 | `ui.gradientLine`、`ui.gradientPanel`、`ui.rectGradient`、`ui.radialGradient` |
-
-容器支持 `layout = "vbox" | "hbox" | "absolute"`。绝对定位需要两件事配合：容器设 `layout = "absolute"`，子元素设 `absolute = true` 并用 `x` / `y` 指定相对容器的偏移。VBox / HBox 会按 `measure()` 结果分配主轴空间，把剩余空间均分给没有显式尺寸的弹性子元素。
-
-运行时服务包括：
-
-- `ui.getWindowSize()`：获取当前窗口逻辑尺寸
-- `ui.getTime()`：获取皮肤启动以来的秒数，用于动画
-- `ui.getAssetPath(relativePath)`：解析皮肤目录内的资源，越界或文件不存在时返回 `nil`
-- `ui.getSkin()`：读取当前皮肤的有限颜色（`accentPrimary`、`accentSecondary`、`textPrimary`、`textMuted`）和字号（`typography.titlePx`、`typography.bodyPx`）
-- `ui.getData(name)`：读取 C++ 数据提供器返回的行数据，见下表
-- `ui.tr(source)`：在渲染时翻译内置英文文案；没有译文时返回原文。控件 ID、设置值及媒体数据不要作为翻译键。
-- `ui.getInput()`：读取本帧输入快照，返回 `{ x, y, down, clicked }`
-- `state.get(key)` / `state.set(key, value)`：保存 Lua 皮肤状态
-- `events.emit(action, payload)`：向 C++ 发送白名单业务 action
-- `app.version`：编译期写入的版本号字符串
-
-数据提供器（`ui.getData(name)`）：
-
-| Provider | 归属 | 内容 |
-| --- | --- | --- |
-| `player` | Controller | 播放状态、进度、音量、倍速、录制与下载状态 |
-| `subtitle` | Controller | 当前字幕文本与控件可见性 |
-| `qualities` | Controller | 可用画质列表 |
-| `mediaInfo` | Controller | 文件名、平台、上传者、播放量、分辨率、编解码、GOP 等 |
-| `statistics` | Controller | FPS、丢帧、码率、队列深度、硬件后端与零拷贝状态 |
-| `toasts` | Controller | 通知浮层条目（Lua 未实现 `toast` Surface 时回退 C++ 版本） |
-| `settings` | Controller | 设置项注册表快照（见「设置项注册表」） |
-| `skins` | Controller | 当前皮肤状态 + 可选皮肤列表 |
-| `hardware` | HomeScreen | 硬件解码能力与设备信息 |
-| `history` | HomeScreen | 观看历史记录 |
-| `error` | HomeScreen | 主页错误提示（仅在有错误时返回） |
-| `merge` | MergeScreen | 合并阶段、进度、输出选项与预览状态 |
-| `mergeClips` | MergeScreen | 片段列表及其 IN/OUT、有效性与预览信息 |
-
-
-**action 白名单**（未知 action 记日志并忽略）：
-
-| Surface | action |
-| --- | --- |
-| Home | `openLocalFile`、`openSettings`、`openMerge`、`playUrl`、`replayHistory`、`clearHistory`、`removeHistory` |
-| Player | `togglePlayback`、`stop`、`seek`、`setVolume`、`toggleMute`、`download`、`toggleDownloadPause`、`cancelDownload`、`toggleVideoRecording`、`toggleAudioRecording`、`toggleMediaInfo`、`toggleStats`、`setQuality`、`setSpeed`、`cycleSpeed`、`openSettings`、`widgetChanged` |
-| Settings | `configChanged`、`browsePath`、`closeSettings`、`skinReload`、`skinRestoreDefault`、`openSkinsFolder` |
-| Merge | `widgetChanged`、`mergeOption`、`mergeReset`、`mergeDuplicate`、`mergeMove`、`mergeAddFiles`、`mergeBack`、`mergeStart`、`mergeCancel`、`mergeClear`、`mergeSelect`、`mergeRemove`、`mergeAgain` |
-
-Merge 的编辑类 action 仅在 `Editing` 阶段生效，`mergeStart` 等按当前阶段校验。
-
-`browsePath` 由 Schema 的 `pathKind` 驱动（见「设置项注册表」）：C++ 按该项是文件还是目录弹对应选择器，皮肤只发 `{ key }`。`browseFolder` 是仅弹目录选择器的旧动作，保留以兼容尚未迁移的皮肤。
-
-`gradientPanel` 支持 `cutLeft`、`cutRight`、`cutY` 表达非对称切角，也支持 `fill = false` 绘制仅描边的完整轮廓；不传这些新参数时仍兼容原有统一 `cut` 调用。按钮支持 `backgroundOpacity`、`hoverBackgroundOpacity` 和 `hoverTextColor`，可由皮肤独立控制悬停状态。`ui.text` 的 `baseline` 指定相对文本框顶部的逻辑像素偏移，省略时保持垂直居中。
-
-`color` / `theme` 既接受语义角色名（`accentPrimary`、`textMuted`、`bgPanel`、`lineSubtle`、`danger` 等），也接受 `#RRGGBB` / `#RRGGBBAA` 字面量；角色名未匹配时回退默认背景色。
+安装自定义皮肤时，将整个皮肤文件夹放入[配置目录](#配置文件)下的 `skins/`，例如 `skins/my-theme/my-theme.lua`。目录名、入口文件名和皮肤 ID 需一致。出现同名皮肤时，优先使用用户目录，其次是当前工作目录的 `source/UI/skins/`，最后是随程序发布的内置皮肤。
 
 ### 安全与热重载
 
-Lua 脚本运行在受限沙箱中，实际限制为：单脚本 256 KB、VM 内存 16 MB、Widget 深度 32 层、单容器 1000 个子节点、单次执行 10 万条 VM 指令；单资源 4 MB、整个皮肤目录 16 MB。沙箱只加载 `base`、`table`、`string`、`math`、`utf8`、`coroutine` 六个标准库，`io`、`os`、`debug`、`package`、`require`、`dofile`、`loadfile`、`load`、`ffi`、`collectgarbage` 全部置空，文件、网络、进程等宿主能力不直接暴露给皮肤。
-
-皮肤文件修改后由 `SkinManager` 以纳秒级 mtime + 防抖（默认 160ms，可由 `motion.reloadDebounceMs` 覆盖）热重载：新脚本在独立 VM 中解析校验，成功才原子替换快照与执行 VM，脚本失败时保留上一份有效 Lua VM，避免临时编辑错误导致当前 UI 立即失效。
-
-> 完整 API、字段含义与接口限制见 [`docs/v0.8.5 Lua皮肤系统技术方案.md`](docs/v0.8.5%20Lua皮肤系统技术方案.md)；皮肤目录规范见 [`source/UI/README.md`](source/UI/README.md)。
-
-### 设置项注册表
-
-设置面板的内容不由皮肤硬编码，而来自 C++ 的 `SettingsSchema` 注册表——每项设置登记为「键名 → 类型 + 读 + 写 + 元信息」一行：
-
-```cpp
-{"tcpLogPort", "TCP Log Port", SettingType::Integer, "logging", "LOGGING",
- 9999, 1, 65535, true, tcpLogPort_read, tcpLogPort_write, "Requires restart.",
- nullptr, 0, 0.62, PathKind::File, "*.log", "Select Log File"},
-```
-
-皮肤用 `ui.getData("settings")` 拿到这张表的快照（`key` / `label` / `type` / `group` / `section` / `value` / `min` / `max` / `restart` / `hint` / `options` / `ratio` / `pathKind`），据此渲染控件；用户改动后统一发 `configChanged { key, value }`，由注册表的 `write` 完成解析、校验与落盘。**新增设置项只改这张表，绘制代码不动。**
-
-几个约定：
-
-- **类型校验在 C++**：`value` 一律是字符串，越界或非法值会被 `write` 拒绝并记日志，皮肤不需要自己保证合法性（但仍应在本地夹一次以避免闪烁）。
-- **`ratio`** 是控件宽度占内容区宽度的比例，让字段随面板缩放而非写死像素；为 `0` 时按 `0.75` 处理。
-- **`pathKind`**（`none` / `file` / `dir`）由 C++ 下发，皮肤据此决定是否在输入框右侧画 Browse 按钮，并发送 `browsePath { key }`。C++ 按 `pathKind` 弹对应的系统选择器（目录用 `tinyfd_selectFolderDialog`，文件用 `tinyfd_openFileDialog` 并套用 `fileFilter`）。这样皮肤不需要硬编码「哪些 key 是路径、是文件还是目录」。
-
-数字输入框（`type = "int"`）采用**失焦或回车提交**，而非每次按键提交。这一点是有意为之：即时提交会在用户输入 `9999` 的过程中依次把 `9`、`99`、`999` 写进配置并落盘，一旦中途中断就会永久留下一个残值。
+只安装可信来源的皮肤。开启「设置 → 外观 → 热重载」后，保存当前皮肤的修改即可预览，不会重置播放进度。若加载失败，播放器会保留上一份有效界面，可查看外观页状态栏中的错误，修正后点击 `RELOAD NOW`。详细目录规范见 [皮肤使用说明](source/UI/README.md)。
 
 ## 环境依赖
 
-- C++17 编译器（GCC 8+ / Clang 10+ / MSVC 2019+）
-- OpenGL 3.3+
-- FFmpeg 已在 macOS 和 Windows 上自包含，无需系统安装
-- Lua 5.4.8 已内置于 `third_party/lua/`，作为皮肤脚本沙箱运行时静态链接，无需系统安装 Lua
+下列依赖用于**从源码构建**。使用已打包的播放器不需要安装编译器、CMake、Xmake 或 Lua。
 
-macOS 和 Windows 使用相同版本的 FFmpeg 源码，分别编译为各自平台的动态库。请勿混用头文件、导入库或动态库。重新构建依赖请参考 [FFmpeg 构建与维护](scripts/ffmpeg/README.md)。
+- 支持 C++17 的编译器，建议 GCC 8+ 或 Clang 10+，以及支持 OpenGL 3.3 或更高版本的显卡和驱动。
+- [CMake 3.16+](https://cmake.org/download/) 或 [Xmake 2.9.x](https://xmake.io/)，日常编译任选一种。制作安装包使用 CMake。
+- 仓库已内置 Lua 5.4.8、GLFW、GLAD、Dear ImGui 等依赖，无需单独安装 Lua。
+- macOS 和 Windows 各自提供 FFmpeg 预编译库，不要在平台之间混用头文件、导入库或动态库。需要自行构建时参考 [FFmpeg 构建与维护](scripts/ffmpeg/README.md)。
 
-### macOS
+### macOS 依赖
 
-FFmpeg 7 已集成在 `third_party/ffmpeg/macos-arm64/` 中，无需额外安装。源码与 Windows 固定到同一提交 `5a1f107b4c78318f318897900acad1b6c6aa3f9d`，各平台仍分别编译 dylib/DLL。
+仓库提供 Apple Silicon 版本的 FFmpeg，位于 `third_party/ffmpeg/macos-arm64/`。网络功能使用系统 libcurl。安装 Xcode Command Line Tools 后，另行安装 CMake 或 Xmake。
 
-### Windows
-
-项目 Windows FFmpeg 已集成在 `third_party/ffmpeg/windows-x64/` 中，版本标识为 `n7.1.3-43-g5a1f107b4c-20261205`（头文件与 DLL 一致），无需额外安装。两平台资源归于同一个 FFmpeg 目录，但各自保留 include/lib/bin，不能交叉覆盖。
-
-使用 xmake 构建时，需要 MinGW-w64 编译器，运行 `setup_env.ps1` 初始化构建环境：
-
-```powershell
-# 初始化 MinGW + xmake 环境
-.\setup_env.ps1
+```sh
+xcode-select --install
+# 已安装命令行工具时，检查本机工具版本
+clang++ --version
+cmake --version
 ```
 
-初始化脚本会把 xmake 构建根目录配置为 `build/windows`；主程序和运行时依赖仍按
-`xmake.lua` 的约定输出到共享的 `build/bin`。
+如果使用 Homebrew，可按需选择 `brew install cmake` 或 `brew install xmake`。Intel Mac 不能直接使用仓库中的 ARM64 动态库。下一步：[macOS 快速启动](#macos-快速启动)。
 
-如果检测 xmake 时出现 `not found main script: .../.xmake0/.../core/_xmake_main.lua`，
-说明 `xmake.exe` 已找到，但单文件 bundle 的临时运行脚本缓存不完整，并非 PATH 问题。
-关闭其他 xmake 进程后，将报错所指的版本缓存目录重命名，再运行初始化脚本让 bundle
-重新解出缓存。例如报错版本为 `2.9.9+dev.a6af349ad` 时：
+### Windows 依赖
+
+Windows x64 的 FFmpeg 位于 `third_party/ffmpeg/windows-x64/`，无需额外安装。推荐使用 [MSYS2](https://www.msys2.org/) 的 **MINGW64** 工具链，避免混用 MSYS、UCRT64 和 MinGW64 的库。
+
+1. 安装 MSYS2，默认路径为 `C:\msys64`。打开 **MSYS2 MINGW64** 终端，执行以下命令。若更新提示关闭终端，重新打开后再执行安装命令。
+
+   ```sh
+   pacman -Syu
+   pacman -S --needed mingw-w64-x86_64-gcc mingw-w64-x86_64-cmake mingw-w64-x86_64-ninja mingw-w64-x86_64-curl
+   ```
+
+2. 在 PowerShell 中将 `C:\msys64\mingw64\bin` 加入当前会话的 `PATH`，确认 `gcc`、`g++`、`cmake` 和 `ninja` 均能找到。
+
+   ```powershell
+   $env:Path = "C:\msys64\mingw64\bin;$env:Path"
+   Get-Command gcc, g++, cmake, ninja
+   ```
+
+3. CMake 需要与工具链匹配、启用 TLS 的 libcurl 7.61+，推荐静态 Schannel 版本。若使用动态库，分发时需同时提供对应 DLL 及依赖。按 [Windows 快速启动](#windows-快速启动) 配置、编译并运行。
+
+**使用 Xmake 时**，安装 Xmake 2.9.x，并确认 `xmake.exe` 位于 `C:\Xmake\` 或可从 `PATH` 找到。仓库的 [setup_env.ps1](setup_env.ps1) 用于配置已有工具链，不是编译器安装程序。脚本默认使用 `C:\msys64\mingw64`，构建中间目录为 `build/windows`。启动步骤见 [Xmake 构建](#方式二xmake)。
+
+如果出现 `not found main script: .../.xmake0/.../core/_xmake_main.lua`，说明已找到 `xmake.exe`，但单文件版的临时脚本缓存不完整。先关闭其他 Xmake 进程，再按报错中的实际版本号重命名对应缓存目录，最后重新运行初始化脚本。例如：
 
 ```powershell
 Rename-Item -LiteralPath "$env:TEMP\.xmake0\2.9.9+dev.a6af349ad" -NewName "2.9.9+dev.a6af349ad.backup-$(Get-Date -Format yyyyMMddHHmmss)"
 .\setup_env.ps1
 ```
 
-若经常复发，检查临时目录清理和安全软件记录，优先使用完整安装版 xmake 2.9.x，
-让运行脚本随安装目录保存。初始化脚本会保留真实启动错误，不再统一报告为“找不到 xmake”。
+如果问题反复出现，请检查临时目录清理和安全软件记录，或改用完整安装版 Xmake。
 
-### Linux
+### Linux 依赖
 
-```bash
+Linux 使用系统提供的 FFmpeg、ALSA、OpenGL 和 X11 开发包。以下为常见发行版的安装示例，具体包名及 FFmpeg 可用性取决于发行版和软件源。
+
+```sh
 # Ubuntu / Debian
-sudo apt install libavformat-dev libavcodec-dev libavfilter-dev libavutil-dev libswscale-dev libswresample-dev libasound2-dev
+sudo apt update
+sudo apt install build-essential cmake pkg-config libgl1-mesa-dev xorg-dev \
+  libavformat-dev libavcodec-dev libavfilter-dev libavutil-dev \
+  libswscale-dev libswresample-dev libasound2-dev libcurl4-openssl-dev
 
 # Fedora
-sudo dnf install ffmpeg-devel alsa-lib-devel
+sudo dnf install gcc-c++ cmake make pkgconf-pkg-config mesa-libGL-devel \
+  libX11-devel libXrandr-devel libXinerama-devel libXcursor-devel libXi-devel \
+  ffmpeg-devel alsa-lib-devel libcurl-devel
 ```
+
+下一步：[Linux 快速启动](#linux-快速启动)。
 
 ## 打包环境搭建
 
+只想在本机播放视频，可跳过本节。准备发布安装包时，请先确认普通的 Release 构建可以启动，并保留仓库里的资源和第三方运行库。
+
 ### macOS
 
-所有工具均为系统自带，无需额外安装：
+| 工具 | 用途 | 获取方式 |
+| --- | --- | --- |
+| Xcode Command Line Tools | 编译器与系统 SDK | `xcode-select --install` |
+| CMake 3.16+ | 配置和构建 Release 版本 | [官网下载](https://cmake.org/download/) 或 `brew install cmake` |
+| `sips` | 缩放 PNG 图标 | 系统自带 |
+| `iconutil` | 将 `.iconset` 转为 `.icns` | 系统自带 |
+| `hdiutil` | 创建 `.dmg` 磁盘镜像 | 系统自带 |
 
-| 工具 | 用途 |
-|------|------|
-| `cmake` | 构建系统（Xcode Command Line Tools 自带） |
-| `sips` | PNG 缩放生成各尺寸图标 |
-| `iconutil` | `.iconset` 目录转 `.icns` |
-| `hdiutil` | 打包 `.dmg` 磁盘镜像 |
+检查工具是否可用：
 
-如未安装 Xcode Command Line Tools：
-
-```bash
-xcode-select --install
+```sh
+command -v cmake sips iconutil hdiutil
 ```
 
 ### Windows
 
 | 工具 | 下载地址 | 说明 |
-|------|---------|------|
-| CMake 3.16+ | https://cmake.org/download | 构建系统 |
-| MinGW-w64 | https://www.mingw-w64.org | C++ 编译器（或用 MSVC） |
-| Inno Setup 6 | https://jrsoftware.org/isdl.php | 安装包制作，必须 |
-| ImageMagick | https://imagemagick.org/script/download.php#windows | PNG→ICO 转换，可选 |
+| --- | --- | --- |
+| CMake 3.16+ | [CMake](https://cmake.org/download/) | Release 构建 |
+| MSYS2 MinGW-w64、Ninja、libcurl | [MSYS2](https://www.msys2.org/) | 使用上面的 [Windows 依赖](#windows-依赖) 安装步骤 |
+| Inno Setup 6 | [Inno Setup](https://jrsoftware.org/isdl.php) | 生成安装程序，必须安装 |
+| ImageMagick | [Windows 下载](https://imagemagick.org/script/download.php#windows) | 从 PNG 生成 ICO，已有 ICO 时可跳过 |
 
-> ImageMagick 安装时勾选 **"Add application directory to your system path"**，否则脚本找不到 `magick` 命令。
->
-> 如果不安装 ImageMagick，可用在线工具 [convertio.co](https://convertio.co/png-ico/) 将 `source\pic.png` 转为 `source\pic.ico`，脚本检测到 ico 存在后会跳过转换。
+安装 ImageMagick 时勾选 **Add application directory to your system path**，重开终端后用 `magick -version` 检查。也可直接提供 `source\pic.ico`，省去转换步骤。
 
-首次运行需开启脚本执行权限：
+若 PowerShell 提示禁止运行脚本，先确认脚本来源并检查组织的执行策略。允许调整时，可仅为当前 PowerShell 窗口设置：
 
 ```powershell
-Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Scope CurrentUser
+Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Scope Process
 ```
 
 ### 图标制作
 
-打包脚本优先使用已有的图标文件（macOS: `source/pic.icns`，Windows: `source/pic.ico`），不存在时从 `source/pic.png` 自动转换。
+打包脚本优先使用 `source/pic.icns`（macOS）或 `source/pic.ico`（Windows），不存在时尝试由 `source/pic.png` 转换。源图建议使用 512×512 或 1024×1024 的正方形 PNG。
 
-也可以手动制作：
+手动制作 macOS 图标：
 
-```bash
-# ICO → PNG（macOS 系统自带 sips）
+```sh
+# 如果只有 ICO，可先转成 PNG；已有 PNG 时跳过这一步
 sips -s format png source/pic.ico --out source/pic.png
 
-# PNG → ICNS（macOS 系统自带 sips + iconutil）
-mkdir AppIcon.iconset
+# 生成各尺寸图标并合成 ICNS
+mkdir -p build/AppIcon.iconset
 for size in 16 32 64 128 256 512; do
-    sips -z $size $size source/pic.png --out AppIcon.iconset/icon_${size}x${size}.png
-    sips -z $((size*2)) $((size*2)) source/pic.png --out AppIcon.iconset/icon_${size}x${size}@2x.png
+    sips -z "$size" "$size" source/pic.png --out "build/AppIcon.iconset/icon_${size}x${size}.png"
+    sips -z "$((size*2))" "$((size*2))" source/pic.png --out "build/AppIcon.iconset/icon_${size}x${size}@2x.png"
 done
-iconutil -c icns AppIcon.iconset -o source/pic.icns
-rm -rf AppIcon.iconset
-
-# PNG → ICO（需要 ImageMagick，或用在线工具 convertio.co【https://webfem.com/tools/ico/】）
-magick convert source/pic.png -define icon:auto-resize="256,128,64,48,32,16" source/pic.ico
+iconutil -c icns build/AppIcon.iconset -o source/pic.icns
 ```
 
-> 源图建议使用 512x512 或 1024x1024 的正方形 PNG，非正方形会导致图标拉伸变形。
+手动制作 Windows 图标：
+
+```powershell
+magick source/pic.png -define icon:auto-resize="256,128,64,48,32,16" source/pic.ico
+```
 
 ## 打包安装包
 
+在仓库根目录执行对应平台的脚本。打包脚本使用 `build/cmake` 和 `build/bin`，打包期间不要同时运行其他构建任务。
+
 ### macOS（生成 .dmg）
 
-```bash
+```sh
 ./scripts/package_macos.sh
 # 输出：dist/FluxPlayer-<版本号>.dmg
 ```
 
-脚本流程：cmake Release 构建 → 生成 `.app` bundle（含 FFmpeg dylib、shaders、fonts）→ 图标处理（优先用 `source/pic.icns`，否则从 `source/pic.png` 转换）→ 打包为 `.dmg`。
+脚本执行 Release 构建，生成包含动态库、字体、皮肤、着色器及运行时资源的 `.app`，处理应用图标并打包为 DMG。打开磁盘镜像，将 FluxPlayer 拖入「应用程序」。
 
 ### Windows（生成安装程序 .exe）
 
@@ -802,362 +978,27 @@ magick convert source/pic.png -define icon:auto-resize="256,128,64,48,32,16" sou
 # 输出：dist\FluxPlayer-<版本号>-Setup.exe
 ```
 
-脚本流程：图标处理（优先用 `source\pic.ico`，否则用 ImageMagick 从 `source\pic.png` 转换）→ cmake Release 构建 → Inno Setup 打包（含桌面快捷方式选项）。
-
-卸载时会关闭播放器及其子进程，并删除安装目录中运行时生成的 `imgui.ini` 和
-`FluxPlayer.exe.WebView2` 网页登录数据目录。配置、日志和录制文件仍由卸载提示决定是否删除。
-
-如需指定 Inno Setup 路径：
+脚本准备图标、执行 CMake Release 构建并调用 Inno Setup 生成安装程序。安装时可选择创建桌面快捷方式。如果工具不在默认目录，可显式指定路径：
 
 ```powershell
-.\scripts\package_windows.ps1 -InnoSetup "D:\InnoSetup6\ISCC.exe"
+.\scripts\package_windows.ps1 -InnoSetup "D:\InnoSetup6\ISCC.exe" -CMake "C:\msys64\mingw64\bin\cmake.exe"
 ```
 
-## 配置文件
+卸载时会关闭播放器及其子进程，并删除安装目录中生成的 `imgui.ini` 和 `FluxPlayer.exe.WebView2` 网页登录数据目录。配置、日志和录制文件是否删除由卸载提示决定。请先备份要保留的媒体文件。
 
-程序首次运行时自动在平台标准缓存目录生成 `fluxplayer.ini`，后续修改值即可，切换界面时自动重载。
+## 常见问题
 
-| 平台 | 配置文件路径 |
-|------|------------|
-| macOS | `~/Library/Caches/FluxPlayer/fluxplayer.ini` |
-| Windows | `%LOCALAPPDATA%\FluxPlayer\fluxplayer.ini` |
-| Linux | `~/.cache/FluxPlayer/fluxplayer.ini` |
+**为什么看不到历史进度条？** 只有符合续播条件的记录才显示已看时间和进度条。直播、刚打开就退出的文件以及已看完的内容仍可出现在历史列表中。
 
-```ini
-# FluxPlayer Configuration
-# 配置文件自动生成在平台标准缓存目录：
-#   macOS:   ~/Library/Caches/FluxPlayer/fluxplayer.ini
-#   Windows: %LOCALAPPDATA%\FluxPlayer\fluxplayer.ini
-#   Linux:   ~/.cache/FluxPlayer/fluxplayer.ini
-# 修改后切换界面时自动重载生效。
+**网页打开了，却没有视频可选？** 先在网页里实际播放正片，必要时完成登录。仍然没有结果时，可尝试自动查找方式。某些网站只允许在原网页中播放。
 
-[Audio]
-# volume: 音量 (0.0 ~ 1.0)
-volume=1.0
+**画面卡顿或没有声音怎么办？** 按 `S` 查看播放状态，按 `T` 检查音轨，并确认没有静音。可以降低网络视频画质，或在「设置 → 播放」切换硬件解码后重新打开文件。
 
-[Log]
-# logLevel: 日志级别 (DEBUG / INFO / WARN / ERROR)
-logLevel=INFO
-# tcpLogPort: TCP 远程日志端口 (用 nc ip port 查看实时日志)
-tcpLogPort=9999
-# logFileEnabled: 是否将日志写入文件 (true / false)
-# 默认：false
-logFileEnabled=false
-# logFilePath: 日志基础路径（留空则使用平台默认路径）
-# 实际文件：fluxplayer-YYYY-MM-DD.0.log，按天/128 MiB轮转，保留30天且最多30个文件
-#   macOS:   ~/Library/Caches/FluxPlayer/fluxplayer.log
-#   Windows: %LOCALAPPDATA%\FluxPlayer\fluxplayer.log
-#   Linux:   ~/.cache/FluxPlayer/fluxplayer.log
-logFilePath=
-
-[Window]
-# windowWidth: 窗口默认宽度 (像素)
-windowWidth=960
-# windowHeight: 窗口默认高度 (像素)
-windowHeight=600
-
-[UI]
-# uiVisible: 是否显示控制面板 (true / false)
-uiVisible=true
-# showMediaInfo: 是否显示媒体信息面板 (true / false)
-showMediaInfo=false
-# showStats: 是否显示统计信息面板 (true / false)
-showStats=false
-# 说明：当前激活皮肤 ID（皮肤包目录名）。无效时回退到内置 cyberpunk-neon。
-# 取值：cyberpunk-neon 等已安装皮肤 id
-# 默认：cyberpunk-neon
-skinId=cyberpunk-neon
-# 说明：是否监听激活皮肤目录变更并热加载（无需重启即可预览皮肤修改）
-# 取值：true / false
-# 默认：true
-skinHotReload=true
-
-[Playback]
-# loopPlayback: 是否循环播放 (true / false)
-loopPlayback=false
-
-[Speed]
-# 说明：默认播放速度倍率
-# 取值：0.5 / 0.75 / 1.0 / 1.25 / 1.5 / 2.0 / 4.0 / 8.0 / 16.0
-# 高倍数选项会根据当前硬件性能在 UI 中自动裁剪
-# 默认：1.0
-playbackSpeed=1.0
-# 说明：慢放时是否启用帧插值（当前版本预留，暂未集成到渲染路径）
-# 取值：true / false
-# 默认：true
-frameInterpolation=true
-
-[Screenshot]
-# screenshotDir: 截图保存目录（默认为平台缓存目录下的 Screenshot 子目录）
-#   macOS:   ~/Library/Caches/FluxPlayer/Screenshot
-#   Windows: %LOCALAPPDATA%\FluxPlayer\Screenshot
-#   Linux:   ~/.cache/FluxPlayer/Screenshot
-screenshotDir=Screenshot
-# screenshotFormat: 截图格式
-# 取值：png (无损压缩) | jpg (有损高质量) | yuv (I420 原始数据) | nv12 (NV12 原始数据)
-# 默认：png
-# 说明：yuv/nv12 为原始像素数据，无编码开销，适合调试与质量对比；
-#       会额外生成同名 .txt 元数据文件（含宽高、格式、FFplay 查看命令）。
-#       查看示例：ffplay -f rawvideo -pixel_format yuv420p -video_size 1920x1080 文件名.yuv
-screenshotFormat=png
-# screenshotToast: 截图后是否显示 Toast 提示 (true / false)
-screenshotToast=true
-# screenshotFlash: 截图时是否显示闪光动画 (true / false)
-screenshotFlash=true
-# screenshotSound: 截图时是否播放音效 (true / false)
-screenshotSound=true
-
-[Record]
-# recordDir: 录制文件保存目录（默认为平台缓存目录下的 Record 子目录）
-#   多视频合并（MERGE VIDEOS）的输出文件也保存在此目录，文件名形如 FluxPlayer_Merge_<时间戳>.mkv/.mp4
-#   macOS:   ~/Library/Caches/FluxPlayer/Record
-#   Windows: %LOCALAPPDATA%\FluxPlayer\Record
-#   Linux:   ~/.cache/FluxPlayer/Record
-# 说明：录制为纯转封装（remux），无损保留原始流，不重编码，因此无质量档位配置。
-recordDir=Record
-
-[Decoder]
-# hwaccel: 是否启用硬件加速解码 (true / false)
-# macOS: VideoToolbox + IOSurface/CGL | Windows: D3D11VA + WGL/OpenGL
-# 仅在原生零 CPU 拷贝互操作可用时保持硬解，否则自动重建为软件解码
-hwaccel=true
-
-[Subtitle]
-# subtitleEnabled: 是否启用内嵌字幕流解码与渲染 (true / false)
-# 修改后需重新打开媒体才会启停解码；运行时仅通过设置菜单开关影响渲染
-subtitleEnabled=true
-# subtitleFontScale: 字幕字体缩放比例 (0.5 ~ 4.0)，1.0 为字体基准大小
-subtitleFontScale=1.4
-# subtitleFontPath: 自定义字幕字体路径 (留空则按平台自动探测系统 CJK 字体)
-# 推荐字体：macOS=PingFang.ttc, Windows=msyh.ttc, Linux=NotoSansCJK-Regular.ttc
-subtitleFontPath=
-
-[Proxy]
-# 说明：是否启用网络代理（用于访问需要代理的流媒体，如 YouTube）
-# 取值：true / false
-# 默认：true
-proxyEnabled=true
-# 说明：HTTP/HTTPS 代理地址，FFmpeg 打开 http/https 流时使用
-# 取值：完整代理 URL
-# 默认：http://127.0.0.1:7890
-httpProxy=http://127.0.0.1:7890
-# 说明：SOCKS5 代理地址（备用，部分协议可能使用）
-# 取值：完整代理 URL
-# 默认：socks5://127.0.0.1:7890
-socksProxy=socks5://127.0.0.1:7890
-```
-
-## TCP 远程日志
-
-编译时启用：
-
-```bash
-# xmake
-xmake f --tcp_log=y && xmake
-
-# CMake
-cmake -S . -B build/cmake -DENABLE_TCP_LOG=ON && cmake --build build/cmake
-```
-
-使用 `nc` 查看实时日志：
-
-```bash
-nc <播放器IP> 9999
-```
-
-## 文件日志
-
-在配置文件中开启：
-
-```ini
-logFileEnabled=true
-```
-
-日志文件默认保存在平台缓存目录下（日期为本地日期，序号从 0 开始）：
-
-| 平台 | 实际日志文件路径 |
-|------|------------|
-| macOS | `~/Library/Caches/FluxPlayer/fluxplayer-YYYY-MM-DD.0.log` |
-| Windows | `%LOCALAPPDATA%\FluxPlayer\fluxplayer-YYYY-MM-DD.0.log` |
-| Linux | `~/.cache/FluxPlayer/fluxplayer-YYYY-MM-DD.0.log` |
-
-`logFilePath` 仍配置基础路径，例如 `/logs/player.log` 会生成 `/logs/player-YYYY-MM-DD.0.log`，无需手工填写日期。父目录自动创建，文件为纯文本（不含终端颜色码）。
-
-- **按天轮转**：跨天后的第一条日志写入新日期文件。
-- **按大小切片**：单文件上限为 128 MiB，写入前超过上限则增加序号，如 `.1.log`、`.2.log`；单条超大日志保持完整，不拆分。
-- **自动清理**：启用文件日志及轮转时，保留今天及前 29 天的日志，同时最多保留 30 个切片；超过限制按日期和序号删除最旧文件。
-- **重启继续追加**：优先使用当天最新的未满切片，不覆盖已有日志。
-- **安全范围**：只清理同目录、同基础文件名及扩展名、日期和序号有效的切片，不删除无关文件、目录或符号链接。旧版 `fluxplayer.log` 原样保留，需自行归档或删除。
-
-这些限制为内置默认策略，当前不新增配置项。
-
-### Windows 控制台日志
-
-Windows 版本使用 GUI 子系统，运行行为如下：
-
-- 从 PowerShell、cmd 或 Windows Terminal 启动时，程序自动附着启动终端，日志直接显示；
-- 从资源管理器双击启动时不创建控制台窗口，因此不会弹出额外黑框；
-- 文件日志不依赖控制台，启用 `logFileEnabled=true` 后会同时写入日志文件。
-
-## 测试流地址
-
-> **提示**：公开测试流地址随时可能失效。如需稳定测试，建议用 FFmpeg 本地推流（见下方说明）。
-
-### HTTP 点播（最稳定，推荐先用这些测试）
-
-| 说明 | 地址 |
-|------|------|
-|||
-
-### RTMP
-
-| 说明 | 地址 |
-|------|------|
-| 伊拉克 Al Sharqiya 电视台 | `rtmp://ns8.indexforce.com/home/mystream` |
-
-### HLS 直播/点播
-
-| 说明 | 地址 |
-|------|------|
-| Apple 官方 HLS 测试流（HEVC，稳定） | `https://devstreaming-cdn.apple.com/videos/streaming/examples/bipbop_adv_example_hevc/master.m3u8` |
-| Apple 官方 HLS 测试流（H.264） | `https://devstreaming-cdn.apple.com/videos/streaming/examples/bipbop_4x3/bipbop_4x3_variant.m3u8` |
-
-### 本地推流测试（最可靠）
-
-使用 FFmpeg + [MediaMTX](https://github.com/bluenviron/mediamtx) 搭建本地测试流：
-
-```bash
-# 1. 启动 MediaMTX（下载后直接运行即可）
-./mediamtx
-
-# 2. 用 FFmpeg 推送本地文件为 RTSP 流（循环播放）
-ffmpeg -re -stream_loop -1 -i test.mp4 -c copy -f rtsp rtsp://localhost:8554/stream
-
-# 3. 用 FluxPlayer 播放
-./FluxPlayer rtsp://localhost:8554/stream
-```
-
-也可以推 RTMP 流：
-
-```bash
-ffmpeg -re -stream_loop -1 -i test.mp4 -c copy -f flv rtmp://localhost:1935/stream
-```
-
-## 技术要点
-
-### 架构设计
-
-- 命令队列 + 控制线程模型：UI 线程不直接修改播放管线状态，而是投递命令（Seek / Pause / Resume / Stop / SetSpeed / 录制 / 画质切换）到线程安全的 CommandQueue；控制线程（主循环）在每帧固定时点（UI 渲染前）串行执行，消除「UI 线程伸手进播放管线」的并发脆弱性。只读查询（getCurrentTime / isRecording 等）走原子量直读，不入队列
-- 组件化拆分：Player 降为门面（Facade），持有职责单一的组件 —— DemuxWorker（读包分发 + seek 协议 + DASH 重启）、DecodeWorker ×2（video/audio 对称解码）、QueueManager（packet×2 + frame×2 队列生命周期）、ClockController（AVSync + seek 精确跳转状态）、StateManager（状态机）、RecordingService（无锁录制）、CommandQueue（命令队列）
-- 多线程数据流（ffplay 式解耦）：DemuxWorker 读包线程 + 独立 video/audio DecodeWorker 解码线程 + 主渲染线程 + 平台音频回调线程，通过线程安全的 PacketQueue / FrameQueue 通信，彻底消除「视频帧队列满饿死音频」的结构性死锁
-- 流水线式处理：Demuxer → PacketQueue → Decoder → FrameQueue → Renderer / AudioOutput
-- 状态机管理：StateManager 通过 `PlayerState` 枚举管理 IDLE → OPENING → PLAYING → PAUSED → STOPPED 状态转换，统一转换协议与回调
-- 录制无锁化：RecordingService 的录制器创建/销毁/writePacket 全归 demux 线程串行执行，查询走原子状态块，彻底去除录制锁
-
-### 视频渲染
-
-- 双格式纹理支持：YUV420P（Y/U/V 三纹理）和 NV12（Y + UV 双纹理）
-- GLSL 片段着色器通过 `isNV12` uniform 切换 YUV420P/NV12 采样路径
-- 色彩空间自适应：从 AVFrame 元数据提取 `colorspace`/`color_range`，自动选择 BT.601/BT.709/BT.2020 转换矩阵和 TV/PC 量化范围；元数据缺失时按分辨率启发式选择（≥720p → BT.709）
-- 软件 NV12 的 UV 交错平面可直接上传 GL_RG8，跳过不必要的 sws_scale；该 CPU→GPU 上传路径不标记为端到端零拷贝
-- 处理 FFmpeg linesize 与视频宽度不一致的内存对齐问题
-
-### 硬件加速解码
-
-- macOS: VideoToolbox（Apple Silicon / Intel Mac 专用媒体引擎）
-- Windows: D3D11VA（Intel/AMD/NVIDIA 通用的 DirectX 11 视频解码）
-- 硬件 `AVFrame` 通过 `av_frame_ref()` 保留原生 GPU surface 到渲染线程，全程不调用 `av_hwframe_transfer_data()`
-- Windows：在 GPU 将 NV12/P010 的 Y/UV 码值打包到 16-bit UNORM 纹理，经 WGL 共享到 OpenGL，再做 YUV 色彩转换
-- macOS：IOSurface-backed CVPixelBuffer 直接映射为 CGL 矩形纹理，并用双槽与 GPU fence 管理生命周期
-- 原生互操作初始化失败时，在 worker 启动前重建为软件解码器，避免 GPU→CPU→GPU 伪零拷贝
-- 按 `S` 可查看当前后端、实际设备、零拷贝状态和互操作路径
-- 可通过 `hwaccel=false` 配置项强制关闭
-
-### 帧队列与暂停定位安全
-
-- 解码线程在私有帧上准备输出，提交时在队列锁内核对 packet serial 与输出 epoch，再交换引用；不暴露内部可写槽位，不复制像素或硬件 surface。
-- 视频消费者使用独立帧引用及元素身份凭证，旧凭证不能推进清空后的队列；音频在队列锁内直接复制 S16 并保存采样相位，flush 重置相位；视频保留 keep-last。
-- 启动、Seek 和直播重连同步发布包/帧代际。暂停中定位后恢复使用最新冻结的外部时钟位置，不再覆盖为 Seek 前位置。
-
-### 音视频同步
-
-- VSync 驱动渲染循环，基于主时钟 PTS 比较决定帧显示时机
-- 主时钟自适应选择：音频播放分支可用时以音频时钟为主；无音频或音频初始化失败时视频退回外部时钟，并在 Worker 启动前移除音频解码器与队列，EOF/Seek/直播不再等待禁用分支；纯音频无可用输出则打开失败。
-- 音频主时钟按成功提交 PCM 的有效覆盖区间和设备排队延迟估计插值；区间耗尽后冻结，不跨越欠载静音外推。
-- VSync 驱动每帧取一帧渲染，无效 PTS 帧基于帧间隔估算补偿
-- 音频帧部分消费残留缓冲，避免数据丢失导致播放速度异常
-
-### 高倍速播放
-
-- 候选倍速档位：0.5x / 0.75x / 1.0x / 1.25x / 1.5x / 2.0x / 4.0x / 8.0x / 16.0x；菜单只显示不超过当前能力上限的档位，不表示所有设备都支持到 16x。启动时即触发后台检测，打开媒体后根据当前分辨率更新，Lua 每帧刷新，设置入口再次校验。
-- 音频变速：1x 直接播放原始 PCM，其他档位由音频解码线程使用 FFmpeg `atempo` 保持音调，超过 2x 时串联多级滤镜。设备回调按正常采样率读取，不跳样。
-- 音频时钟：每帧 PCM 记录自己的媒体时间跨度，切速前已排队的音频按原速率结算。跳转会丢弃旧滤镜历史，自然结束时先排空尾音。
-- 点播快放：按主时钟选取已到期的最新画面。解码负载较高时允许解码器跳过非参考帧，持续落后时从已缓存的关键帧追赶，不改变音频播放位置。实际画面流畅度仍受源帧率、关键帧间隔和设备性能影响。
-
-### 网络流处理
-
-- 支持 RTSP / RTMP / HTTP / HLS 协议
-- 实时流识别：URL 协议头检测 + HLS 格式名 + duration==0 多重判断，修复 RTMP 被解析为 FLV 格式名漏判
-- 按协议设置专用选项：HLS 断流重连、RTSP 1MB 缓冲 + 256KB 探测 / 500ms 分析、RTMP 直播模式
-- 实时流 PTS 基准校准：等待音视频首帧后取较晚首帧为统一可播放起点，丢弃首个视频 IDR 之前的旧音频
-- PTS 连续化：音/视频单帧前跳或倒退超过动态阈值时建立持久 offset，平滑映射到连续时间轴
-- 无效视频 PTS 优先回退 packet DTS，仍无时间戳则按帧间隔估算；日志按 120 帧节流
-- 直播音频欠载时按设备 buffer 时长连续推进 AClock，并同步 PTSNormalizer 时间轴，避免恢复后画面集中快进
-- 估算/修正的视频 PTS 只维持显示顺序，不直接重置 VClock
-- 实时流起播追赶：丢弃首个关键帧之前的视频包；prebuffer 期间收到新 IDR 则重置队列从最新关键帧起播
-- 网络断流指数退避重试（100ms → 3000ms，最多 30 次）
-- 实时流视频队列 3 帧 + 预缓冲 2 帧低延迟起播，音频队列 8 帧；点播流队列加深应对抖动；背压机制防止欠载
-
-## 离线视频超分
-
-首页“VIDEO SUPER RESOLUTION”进入独立工具页，两个内置 Lua 皮肤均支持。
-当前可选择/拖入一个本地视频，默认内置 `realesr-general-x4v3.onnx`（约4.64 MiB、原生4x、通用场景SRVGG），旧x2plus已移除；也可选择外部ONNX。
-该模型采用等价DCR通道适配，避免CoreML NeuralNetwork的PixelShuffle CPU回落。使用单个强降噪权重，人脸/织物可能更平滑；不是官方0.5降噪混合组合。
-外部模型不是任意 ONNX 或 `.pth`：必须是可信来源、单个 FP32 RGB NCHW 输入，能够接受 `[1,3,256,256]` 分块，并产生单个同类型 RGB 输出。加载时校验数量、dtype 和 shape，再执行一次真实推理，根据输出空间尺寸自动识别等比整数倍率（当前安全范围 1–16x，输出 tile 边长不超过 4096）；不限定 2x/4x，也无需手动选择 Native 4x。动态维度仅在实际接受该输入并输出兼容形状时可用，不符合时明确报错。
-独立输出分辨率、自动/CPU 执行偏好及音频策略均可设置，输出目录沿用与合并共用的 `recordDir`。
-模型还需兼容 RGB `[0,1]` 归一化、tile=256/halo=32/Reflect-101 分块和当前 ORT 算子；形状通过不保证语义或画质。外部模型校验和倍率识别在任务加载阶段、创建输出文件前进行；双皮肤在此前显示待识别，识别后展示实际倍率与中间尺寸。源尺寸、模型中间尺寸、最终画布及 512 MiB 图像缓冲估算仍受安全检查。CMake/xmake及两平台安装包仅分发general-x4v3、README和LICENSE；外部模型不复用CoreML持久编译缓存。默认保持源输出尺寸，原生4x后按最终画布缩放，不提供旧2x整帧路径。
-默认保留原音轨，按兼容性输出 MP4/MKV；仅显式选择时将音频转为 AAC。
-输出色彩转换、Lanczos缩放及编码与下一帧推理有界重叠，不改变模型、精度或编码参数；额外RGB缓冲计入安全预算，预算不足自动保留串行转换。
-已接入逐帧 ORT 增强、H.264 导出与音轨处理；macOS ARM64、Windows x64 固定版本运行库随仓库分发，
-模型与运行库部署到发布资源目录。Windows旧模型曾完成构建、导出回归；新general-x4v3的DirectML性能及兼容性仍待Windows实机验收。
-最终文件采用不覆盖提交；提交失败时保留完整 `.part.mp4` / `.part.mkv` 并显示恢复路径，
-正常取消或处理失败仍清理不完整的临时文件。不要求输出目录支持硬链接。
-Windows 自动模式优先使用 DirectML（高性能显卡），初始化失败时回退 CPU，也可显式选择 CPU。
-离线超分解码沿用设置中的“硬件解码”开关，启动任务时保存开关状态：Windows 使用 D3D11VA，
-macOS 使用 VideoToolbox；设备或视频格式不支持时回退软件解码。超分设备的“自动/CPU”选项仅控制模型推理。
-硬件帧按原始位深读回 CPU 后进入现有色彩转换与 FP32 模型，不跳帧、不降低输入分辨率；
-此路径仍需 CPU/GPU 传输，并非全程零拷贝。实际解码后端可在完整诊断和日志中查看。
-Windows 需安装 Microsoft Visual C++ v14 x64 Redistributable；运行库来源和散列见
-`source/onnxruntime/README.md`。
-
-色彩兼容：BT.709/BT.601 SDR（含 10/12/16-bit 输入）沿用 swscale 快速路径；
-缺失的色彩标记优先按已有标记补齐，完全缺失时按 HD=BT.709、SD=BT.601、YUV 默认有限范围解释，
-并在状态和日志中显示推断。无法从无标记像素可靠判断原素材是否为 HDR。
-Windows 自带 FFmpeg 的 zscale/tonemap 用于 PQ/HLG HDR 色调映射和广色域转换，输出 BT.709 SDR；
-只在需要时启用，每任务复用滤镜链，在原分辨率转换后再超分。输出不保留 HDR。
-Dolby Vision 和缺少 PQ/HLG 标记的 HDR 元数据暂不支持；Mac 构建若无 avfilter 则仅走 SDR 路径。
-
-速度优化保留原始 FP32 权重、256/32 分块与逐帧推理，不使用 FP16、量化或跳帧。
-模型输出转 RGB24 使用 SSE2 / ARM64 NEON（其他平台用标量等价路径），与原生 `lroundf` 逐字节对照，
-包含取整边界、SIMD 尾部和非有限值检查。`FLUX_SR_REFERENCE_PACK=1` 可切回旧取整路径做诊断。
-Windows 自动模式按 DXGI 的高性能 GPU 偏好选择适配器，并在实际设备信息中显示 GPU 名称和 FP32。
-RTX 5060 Ti / 1080p→2x 单会话交替对照：原路径平均约 3.13 秒/帧，优化后约 2.88 秒/帧，
-吞吐提升约 8.5%，输出原始 RGB 完全一致。该结果来自确定性的合成纹理帧，不能代表所有视频或显卡。
-模型推理仍是主要瓶颈；未以降低画质换取速度。
-编码现可与下一帧增强重叠执行，Windows/macOS 共用标准 C++ 单帧有界队列；
-保持原有模型、精度和编码参数，音频写入与视频写入互斥，取消时安全等待写线程。
-`FLUX_SR_SERIAL_ENCODE=1` 可切回串行参考路径。Windows 短样本对照完整输出 SHA-256 一致；
-实际素材的收益较小，编码负载重时收益更明显，详见[技术方案第 8.5 节](docs/v0.9.2超分技术方案.md)。
-
-### 浏览器已处理的媒体鉴权
-
-YouTube 播放数据会与当前视频成功返回的 GET 媒体请求关联，复用网页原播放器处理后的签名、n 参数和 URL 内 PO Token。仅观察到成功请求并完成音视频配对的档位才交给原生播放；未观察到的档位、cipher-only、DRM、分片请求和需要 POST 请求体的流不作为完整媒体直链。签名参数原样保留，仅移除未被签名覆盖的 range 参数。浏览器来源的地址刷新在禁止后台媒体播放的隐藏页面中尝试重捕获，无法得到数据时提示重新打开网页；yt-dlp 来源则通过 yt-dlp 重新提取当前档位。结束或超时后销毁刷新页面。
-
-此实现依赖网页原播放器完成挑战，未内置独立的签名算法或 PO Token 生成器。已通过本地模拟验证，真实网站播放、Token 跨客户端复用及 Windows 行为仍需实测，不能保证所有 YouTube 视频可播放。
+---
 
 ## 开发文档
 
 - **播放核心**：[架构分析](docs/ANALYSIS.md) · [硬件加速解码](docs/硬件加速解码技术文档.md) · [播放速度](docs/播放速度技术方案.md)
 - **界面与交互**：[Lua 皮肤系统](docs/v0.8.5%20Lua皮肤系统技术方案.md) · [字幕](docs/字幕功能技术方案.md) · [观看历史](docs/v0.7.0观看历史技术方案.md)
-- **媒体功能**：[网页视频播放](docs/网页视频播放技术方案.md) · [纯音频播放](docs/纯音频播放技术方案.md) · [视频合并](docs/视频合并技术方案.md) · [截图](docs/截图技术方案.md)
-- **构建与验证**：[FFmpeg 构建与维护](scripts/ffmpeg/README.md) · [集成测试](tests/integration/README.md)
+- **媒体功能**：[网页视频播放](docs/网页视频播放技术方案.md) · [纯音频播放](docs/纯音频播放技术方案.md) · [视频合并](docs/视频合并技术方案.md) · [截图](docs/截图技术方案.md) · [离线超分](docs/v0.9.2超分技术方案.md)
+- **构建与验证**：[FFmpeg 构建与维护](scripts/ffmpeg/README.md) · [集成测试](tests/integration/README.md) · [录制测试](tests/integration/RecordProbe.md) · [测试素材](tests/media/README.md)

@@ -15,6 +15,7 @@ struct PreviewBytes {
 struct PreviewInfo {
     int width = 0, height = 0;
     double duration = 0;
+    bool hardwareDecoded = false;
 };
 std::vector<uint8_t> decodeBrowserPreview(const PreviewBytes& input, AVIOInterruptCB interrupt,
                                          PreviewInfo* info = nullptr);

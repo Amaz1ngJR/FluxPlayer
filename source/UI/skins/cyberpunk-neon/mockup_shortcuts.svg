@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="380" viewBox="0 0 640 380" font-family="Consolas,monospace" font-size="14" fill="#D0E8F8">
+  <title>Shortcuts · ?</title>
+  <desc>On-demand playback. Five-second skips are selected; Shift skips thirty seconds.</desc>
+  <defs><linearGradient id="scene" x2="1" y2="1"><stop stop-color="#103149"/><stop offset=".55" stop-color="#080E20"/><stop offset="1" stop-color="#311B4C"/></linearGradient></defs>
+  <rect width="640" height="380" fill="url(#scene)"/>
+  <rect x="88" y="44" width="464" height="292" rx="6" fill="#050A1A" stroke="#247A92"/>
+  <path d="M94 45H546Q551 45 551 51V77H89V51Q89 45 94 45" fill="#0D2D43"/>
+  <text x="106" y="66" fill="#00E8FF" font-size="15">Shortcuts</text>
+  <path d="M526 56l10 10m0-10-10 10" stroke="#A7CDE4" stroke-width="1.5"/>
+  <text x="106" y="107">VOD  Left / Right</text>
+  <circle cx="322" cy="102" r="8" fill="#0C3246" stroke="#00E8FF"/><circle cx="322" cy="102" r="4" fill="#00E8FF"/>
+  <text x="340" y="107" fill="#00E8FF">5 s</text>
+  <circle cx="411" cy="102" r="8" fill="#13283B" stroke="#53738E"/><text x="429" y="107">16 s</text>
+  <text x="106" y="135">Shift + Left / Right<tspan x="315" fill="#00E8FF">30 s</tspan></text>
+  <path d="M106 149H534" stroke="#2A3E54"/>
+  <g fill="#00E8FF">
+    <text x="106" y="175">Space<tspan x="335">F</tspan></text>
+    <text x="106" y="202">Up / Down<tspan x="335">M</tspan></text>
+    <text x="106" y="229">T<tspan x="335">P</tspan></text>
+    <text x="106" y="256">I<tspan x="335">S</tspan></text>
+    <text x="106" y="283">H<tspan x="335">?</tspan></text>
+    <text x="106" y="314">Esc</text>
+  </g>
+  <text x="195" y="175">Play / pause<tspan x="365">Fullscreen</tspan></text>
+  <text x="195" y="202">Volume<tspan x="365">Mute</tspan></text>
+  <text x="134" y="229">Tracks &amp; subtitles<tspan x="365">Screenshot</tspan></text>
+  <text x="134" y="256">Media info<tspan x="365">Stats</tspan></text>
+  <text x="134" y="283">Controls<tspan x="365">Shortcuts</tspan></text>
+  <text x="145" y="314" font-size="13">Close overlay / leave fullscreen / end playback</text>
+</svg>

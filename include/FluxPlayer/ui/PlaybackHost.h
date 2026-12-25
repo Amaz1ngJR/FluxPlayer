@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <memory>
+#include "FluxPlayer/ui/PlaybackShortcuts.h"
 
 namespace FluxPlayer {
 class Player;
@@ -18,6 +19,7 @@ public:
     explicit PlaybackHost(Player& player);
     ~PlaybackHost();
     static void run(Player& player);
+    static bool renderShortcutHelp(Player& player);
 
 private:
     friend class Player;
@@ -32,6 +34,9 @@ private:
     void requestClose();
     void publishQualities();
     void takeScreenshot();
+    void showSeekWarning();
+    bool isLiveSource() const;
+    bool canSeekByKey() const;
     int64_t renderVideoFrame(double& lastFrameTime);
     void notifyAudioUnavailable();
     void notifyRecordingStopped();
@@ -43,6 +48,11 @@ private:
     Window* window_ = nullptr;
     std::unique_ptr<GLRenderer> renderer_;
     Controller* controller_ = nullptr;
+    KeyMap::SeekBatch seekBatch_;
+    int shortcutStep_ = KeyMap::kDefaultStep;
+    bool shortcutHelp_ = false;
+    bool shortcutSaveFailed_ = false;
+    double seekWarningUntil_ = 0.0;
     std::unique_ptr<ToastManager> toastManager_;
     std::unique_ptr<ScreenshotEffect> screenshotEffect_;
 };

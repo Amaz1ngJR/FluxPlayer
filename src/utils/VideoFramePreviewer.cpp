@@ -8,6 +8,7 @@
 
 #include "FluxPlayer/utils/VideoFramePreviewer.h"
 #include "../decoder/Mp4RangeCache.h"
+#include "PreviewDecoder.h"
 
 extern "C" {
 #include <libavformat/avformat.h>
@@ -16,6 +17,7 @@ extern "C" {
 #include <libswscale/swscale.h>
 }
 
+#include <algorithm>
 #include <cmath>
 #include <chrono>
 
@@ -194,7 +196,6 @@ PreviewFrame VideoFramePreviewer::decodeFrame(const std::string& path, double ti
         bool* missing = nullptr;
         std::unique_ptr<Mp4RangeCache> reader;
         AVFormatContext* fmt = nullptr;
-        AVCodecContext* ctx = nullptr;
         AVFrame* frame = nullptr;
         AVPacket* pkt = nullptr;
         SwsContext* sws = nullptr;
@@ -202,14 +203,12 @@ PreviewFrame VideoFramePreviewer::decodeFrame(const std::string& path, double ti
             if (sws) sws_freeContext(sws);
             av_packet_free(&pkt);
             av_frame_free(&frame);
-            avcodec_free_context(&ctx);
             avformat_close_input(&fmt);
             if (missing && reader) *missing = reader->missed();
         }
     } resources;
     resources.missing = missing;
     auto& fmt = resources.fmt;
-    auto& ctx = resources.ctx;
     auto& frame = resources.frame;
     auto& pkt = resources.pkt;
     auto& sws = resources.sws;
@@ -229,75 +228,65 @@ PreviewFrame VideoFramePreviewer::decodeFrame(const std::string& path, double ti
     if (vIdx < 0) { avformat_close_input(&fmt); return result; }
 
     AVStream* st = fmt->streams[vIdx];
-    const AVCodec* dec = avcodec_find_decoder(st->codecpar->codec_id);
-    ctx = avcodec_alloc_context3(dec);
-    if (ctx && keyframeOnly_) {
-        ctx->thread_count = 1;
-        ctx->flags |= AV_CODEC_FLAG_LOW_DELAY;
-    }
-    if (!ctx || !dec || avcodec_parameters_to_context(ctx, st->codecpar) < 0 ||
-        avcodec_open2(ctx, dec, nullptr) < 0) {
-        if (ctx) avcodec_free_context(&ctx);
-        avformat_close_input(&fmt);
-        return result;
-    }
-
+    PreviewDecoder decoder;
+    const auto mode = keyframeOnly_ ? PreviewDecoder::Mode::Keyframe : PreviewDecoder::Mode::Accurate;
     AVRational tb = st->time_base;
     // 0 基准归一化：用户的 timestampSec 是 0 基准，而帧 PTS / seek 走文件绝对时间轴，
     // 部分 MP4/MOV 的流 start_time 非 0，需加偏移后 seek、解码时再减回比较。
     double startOffset = (st->start_time != AV_NOPTS_VALUE) ? st->start_time * av_q2d(tb) : 0.0;
 
-    // seek 到目标时间前最近关键帧（目标按绝对时间轴 = 0 基准目标 + start_time 偏移）
-    if (timestampSec > 0.0) {
-        int64_t target = (int64_t)((timestampSec + startOffset) * AV_TIME_BASE);
-        if (avformat_seek_file(fmt, -1, INT64_MIN, target, target, AVSEEK_FLAG_BACKWARD) < 0 && keyframeOnly_)
-            return result;
-        avcodec_flush_buffers(ctx);
-    }
-
     frame = av_frame_alloc();
     pkt = av_packet_alloc();
-    bool got = false;
+    if (!frame || !pkt) return result;
 
-    // 目标输出尺寸：等比缩小到不超过 kMaxPreviewW x kMaxPreviewH
-    int srcW = ctx->width > 0 ? ctx->width : st->codecpar->width;
-    int srcH = ctx->height > 0 ? ctx->height : st->codecpar->height;
-    double scale = 1.0;
-    if (srcW > 0 && srcH > 0)
-        scale = std::min(1.0, std::min((double)kMaxPreviewW / srcW, (double)kMaxPreviewH / srcH));
-    int outW = srcW > 0 ? std::max(2, (int)(srcW * scale) & ~1) : kMaxPreviewW;  // 偶数宽
-    int outH = srcH > 0 ? std::max(2, (int)(srcH * scale) & ~1) : kMaxPreviewH;
-
-    while (frame && pkt && !got && !Interrupt::check(&interrupt) && av_read_frame(fmt, pkt) >= 0) {
-        if (pkt->stream_index == vIdx && avcodec_send_packet(ctx, pkt) >= 0) {
-            while (!Interrupt::check(&interrupt) && avcodec_receive_frame(ctx, frame) >= 0) {
-                int64_t ts = (frame->best_effort_timestamp != AV_NOPTS_VALUE)
-                             ? frame->best_effort_timestamp : frame->pts;
-                double sec = (ts != AV_NOPTS_VALUE) ? ts * av_q2d(tb) - startOffset : timestampSec;
-                // 解码到目标时间附近的第一帧（>= 目标，或无时间戳时取首帧）
-                if (!keyframeOnly_ && sec + 1e-6 < timestampSec && ts != AV_NOPTS_VALUE) { av_frame_unref(frame); continue; }
-
-                if (!sws) {
-                    sws = sws_getContext(frame->width, frame->height, (AVPixelFormat)frame->format,
-                                         outW, outH, AV_PIX_FMT_RGBA, SWS_BILINEAR,
-                                         nullptr, nullptr, nullptr);
-                }
-                if (!sws) break;
-                result.rgba.resize((size_t)outW * outH * 4);
-                uint8_t* dst[4] = { result.rgba.data(), nullptr, nullptr, nullptr };
-                int dstStride[4] = { outW * 4, 0, 0, 0 };
-                sws_scale(sws, frame->data, frame->linesize, 0, frame->height, dst, dstStride);
-                result.width = outW;
-                result.height = outH;
-                result.ok = true;
-                got = true;
-                av_frame_unref(frame);
-                break;
-            }
+    const auto decodeTarget = [&](bool retry) {
+        auto* ctx = decoder.open(st->codecpar, mode);
+        if (!ctx) return false;
+        // 失败重试时，即使目标为 0 也要回到首包，且沿用原来的取消标记和截止时间。
+        if (timestampSec > 0.0 || retry) {
+            const auto target = static_cast<int64_t>((timestampSec + startOffset) * AV_TIME_BASE);
+            if (avformat_seek_file(fmt, -1, INT64_MIN, target, target, AVSEEK_FLAG_BACKWARD) < 0 &&
+                (keyframeOnly_ || retry)) return false;
         }
+        while (!Interrupt::check(&interrupt)) {
+            av_packet_unref(pkt);
+            const bool eof = av_read_frame(fmt, pkt) < 0;
+            if (!eof && pkt->stream_index != vIdx) continue;
+            // EOF 时排空延迟帧，短片和接近出点的预览也能取到最后一帧。
+            if (avcodec_send_packet(ctx, eof ? nullptr : pkt) >= 0) {
+                while (!Interrupt::check(&interrupt) && avcodec_receive_frame(ctx, frame) >= 0) {
+                    const auto ts = frame->best_effort_timestamp != AV_NOPTS_VALUE
+                        ? frame->best_effort_timestamp : frame->pts;
+                    if (keyframeOnly_ || ts == AV_NOPTS_VALUE || ts * av_q2d(tb) - startOffset + 1e-6 >= timestampSec)
+                        return PreviewDecoder::makeReadable(frame, result.hardwareDecoded);
+                    av_frame_unref(frame);
+                }
+            }
+            if (eof) break;
+        }
+        return false;
+    };
+    if (!decodeTarget(false)) {
+        if (Interrupt::check(&interrupt) || !decoder.retrySoftware()) return result;
+        av_frame_unref(frame);
         av_packet_unref(pkt);
+        if (!decodeTarget(true)) return result;
     }
-
+    if (Interrupt::check(&interrupt) || frame->width <= 0 || frame->height <= 0) return result;
+    const double scale = std::min({1.0, double(kMaxPreviewW) / frame->width, double(kMaxPreviewH) / frame->height});
+    const int outW = std::max(2, int(frame->width * scale) & ~1);
+    const int outH = std::max(2, int(frame->height * scale) & ~1);
+    sws = sws_getContext(frame->width, frame->height, static_cast<AVPixelFormat>(frame->format),
+                         outW, outH, AV_PIX_FMT_RGBA, SWS_BILINEAR, nullptr, nullptr, nullptr);
+    if (!sws) return result;
+    result.rgba.resize(size_t(outW) * outH * 4 + AV_INPUT_BUFFER_PADDING_SIZE);
+    uint8_t* dst[4] = {result.rgba.data(), nullptr, nullptr, nullptr};
+    int dstStride[4] = {outW * 4, 0, 0, 0};
+    if (sws_scale(sws, frame->data, frame->linesize, 0, frame->height, dst, dstStride) != outH) return result;
+    result.rgba.resize(size_t(outW) * outH * 4);
+    result.width = outW;
+    result.height = outH;
+    result.ok = true;
     return result;
 }
 

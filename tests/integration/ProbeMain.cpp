@@ -155,6 +155,59 @@ int main(int argc, char** argv) {
         std::printf("PROBE loop ends=%d\n", ends);
         return ends == 2 ? 0 : 1;
     }
+    // 使用专用测试文件（至少两条音轨、两条文字字幕），验证真实 Worker 重启和偏好恢复。
+    if (argc == 3 && std::string(argv[2]) == "--tracks") {
+        if (!glfwInit()) return 3;
+        glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
+        Window window(640, 360, "Track probe");
+        Player player;
+        if (!window.init() || !player.open(media, &window)) return 2;
+        player.setMute(true);
+        player.setLoopPlayback(false);
+        auto target = player.selectedTracks();
+        for (const auto& t : player.tracks()) {
+            if (!t.supported) continue;
+            if (t.type == FluxPlayer::TrackType::Audio && t.index != player.selectedTracks().audioIndex)
+                target.audioIndex = t.index;
+            if (t.type == FluxPlayer::TrackType::Subtitle && t.index != player.selectedTracks().subtitleIndex)
+                target.subtitleIndex = t.index;
+        }
+        if (target.audioIndex == player.selectedTracks().audioIndex ||
+            target.subtitleIndex == player.selectedTracks().subtitleIndex || !player.play()) return 4;
+        int step = 0;
+        double position = 0;
+        const auto start = Clock::now();
+        player.setRenderCallback([&] {
+            if (msSince(start) > 12000) { player.quit(); return; }
+            if (step == 0 && player.getCurrentTime() > 0.5) {
+                player.pause();
+                step = 1;
+            } else if (step == 1 && player.isPaused()) {
+                position = player.getCurrentTime();
+                if (!player.requestTrackSwitch(target)) { player.quit(); return; }
+                step = 2;
+            } else if (step == 2 && !player.switchingTracks()) {
+                if (!player.isPaused() || std::abs(player.getCurrentTime() - position) > 0.2 ||
+                    player.selectedTracks().audioIndex != target.audioIndex ||
+                    player.selectedTracks().subtitleIndex != target.subtitleIndex) { player.quit(); return; }
+                player.resume();
+                step = 3;
+            } else if (step == 3 && player.getCurrentTime() > position + 0.4) {
+                player.seek(3.0);
+                step = 4;
+            } else if (step == 4 && player.getCurrentTime() > 3.3 && !player.getSubtitleText().empty()) {
+                step = 5;
+                player.quit();
+            }
+        });
+        player.run();
+        std::printf("PROBE tracks step=%d error=%s\n", step, player.trackError().c_str());
+        player.close();
+        if (step != 5 || !player.open(media, &window)) return 5;
+        const auto restored = player.selectedTracks();
+        player.close();
+        return restored.audioIndex == target.audioIndex && restored.subtitleIndex == target.subtitleIndex ? 0 : 6;
+    }
     const bool cycles = argc == 3 && std::string(argv[2]) == "--cycles";
     std::vector<double> targets;
     int holdMs = 800;

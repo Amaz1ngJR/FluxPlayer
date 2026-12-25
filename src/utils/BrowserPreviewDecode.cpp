@@ -1,4 +1,5 @@
 #include "BrowserPreviewDecode.h"
+#include "PreviewDecoder.h"
 #include "BrowserMediaCatalog.h"
 #include <cstring>
 extern "C" {
@@ -36,7 +37,6 @@ struct Reader {
 struct Resources {
     AVFormatContext* format = avformat_alloc_context();
     AVIOContext* io = nullptr;
-    AVCodecContext* decoder = nullptr;
     AVPacket* packet = av_packet_alloc();
     AVFrame* frame = av_frame_alloc();
     SwsContext* scaler = nullptr;
@@ -46,15 +46,14 @@ struct Resources {
         sws_freeContext(scaler);
         av_frame_free(&frame);
         av_packet_free(&packet);
-        avcodec_free_context(&decoder);
         avformat_close_input(&format);
         if (io) av_freep(&io->buffer);
         avio_context_free(&io);
     }
 };
-}
 
-std::vector<uint8_t> decodeBrowserPreview(const PreviewBytes& input, AVIOInterruptCB interrupt,PreviewInfo* info) {
+std::vector<uint8_t> decodeOnce(const PreviewBytes& input, AVIOInterruptCB interrupt,
+                                PreviewInfo* info, PreviewDecoder& decoder) {
     auto stopped = [&] { return interrupt.callback && interrupt.callback(interrupt.opaque); };
     if (stopped() || input.head.empty() || input.size < static_cast<int64_t>(input.head.size()+input.tail.size())) return {};
     Reader reader{input};
@@ -76,6 +75,7 @@ std::vector<uint8_t> decodeBrowserPreview(const PreviewBytes& input, AVIOInterru
     if (avformat_open_input(&r.format,nullptr,nullptr,&r.options) < 0 || stopped()) return {};
     // Read compressed packets directly; find_stream_info would open additional
     // decoders before we can limit threads and frame dimensions.
+    AVCodecContext* ctx = nullptr;
     int video = -1;
     for (int i=0; i<192 && !stopped(); ++i) {
         av_packet_unref(r.packet);
@@ -86,20 +86,18 @@ std::vector<uint8_t> decodeBrowserPreview(const PreviewBytes& input, AVIOInterru
             if (par->codec_type != AVMEDIA_TYPE_VIDEO || (stream->disposition & AV_DISPOSITION_ATTACHED_PIC)) continue;
             if (video < 0) {
                 video = r.packet->stream_index;
-                const auto* codec = avcodec_find_decoder(par->codec_id);
-                if (!codec || !(r.decoder = avcodec_alloc_context3(codec)) ||
-                    avcodec_parameters_to_context(r.decoder,par) < 0) return {};
-                r.decoder->thread_count = 1;
-                r.decoder->max_pixels = 4096*2304;
-                if (avcodec_open2(r.decoder,codec,nullptr) < 0) return {};
+                ctx = decoder.open(par, PreviewDecoder::Mode::Browser);
+                if (!ctx) return {};
             }
             if (video != r.packet->stream_index) continue;
         }
-        if (!r.decoder) break;
-        if (avcodec_send_packet(r.decoder,eof ? nullptr : r.packet) < 0 && !eof) continue;
+        if (!ctx) break;
+        if (avcodec_send_packet(ctx,eof ? nullptr : r.packet) < 0 && !eof) continue;
         auto* f = r.frame;
-        if (avcodec_receive_frame(r.decoder,f) == 0 && !stopped()) {
+        if (avcodec_receive_frame(ctx,f) == 0 && !stopped()) {
             if (f->width <= 0 || f->height <= 0 || f->width > 8192 || f->height > 8192) return {};
+            bool hardwareDecoded = false;
+            if (!PreviewDecoder::makeReadable(f, hardwareDecoded) || stopped()) return {};
             constexpr int W = BrowserCard::width, H = BrowserCard::height;
             const double scale = std::min<double>(double(W)/f->width,double(H)/f->height);
             const int w = std::max<int>(1,int(f->width*scale)), h = std::max<int>(1,int(f->height*scale));
@@ -113,6 +111,7 @@ std::vector<uint8_t> decodeBrowserPreview(const PreviewBytes& input, AVIOInterru
             if (sws_scale(r.scaler,f->data,f->linesize,0,f->height,out,stride) != h) return {};
             rgba.resize(W*H*4);
             if (info) {
+                info->hardwareDecoded = hardwareDecoded;
                 info->width = f->width;
                 info->height = f->height;
                 if (r.format->duration > 0) info->duration = double(r.format->duration)/AV_TIME_BASE;
@@ -122,5 +121,15 @@ std::vector<uint8_t> decodeBrowserPreview(const PreviewBytes& input, AVIOInterru
         if (eof) break;
     }
     return {};
+}
+} // namespace
+
+std::vector<uint8_t> decodeBrowserPreview(const PreviewBytes& input, AVIOInterruptCB interrupt, PreviewInfo* info) {
+    PreviewDecoder decoder;
+    auto rgba = decodeOnce(input, interrupt, info, decoder);
+    // 重放同一份受限内存输入，不额外下载，沿用原截止时间。
+    if (rgba.empty() && decoder.retrySoftware())
+        return decodeOnce(input, interrupt, info, decoder);
+    return rgba;
 }
 } // namespace FluxPlayer

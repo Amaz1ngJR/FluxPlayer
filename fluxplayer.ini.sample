@@ -53,6 +53,8 @@ skinHotReload=true
 [Playback]
 # loopPlayback: 是否循环播放 (true / false)
 loopPlayback=false
+# 本地断点续播：ask 每次询问 / continue 总是继续 / restart 总是从头
+resumeMode=ask
 
 [Speed]
 # 说明：默认播放速度倍率
@@ -100,7 +102,7 @@ recordDir=Record
 [Decoder]
 # hwaccel: 是否启用硬件加速解码 (true / false)
 # macOS: VideoToolbox + IOSurface/CGL | Windows: D3D11VA + WGL/OpenGL
-# 仅在原生零 CPU 拷贝互操作可用时保持硬解，否则自动重建为软件解码
+# 播放要求零拷贝互操作，否则回退软解。预览、浏览器缩略图、合并转码及离线超分也遵循此开关。
 hwaccel=true
 
 [Subtitle]

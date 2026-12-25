@@ -260,7 +260,8 @@ MergeScreen::provideLuaData(const std::string& name) const {
                         {"resolutionMode", resolutionMode_ == MergeOptions::ResolutionMode::Unified ? "unified" : "original"},
                         {"firstClip", useFirstClipResolution_ ? "true" : "false"},
                         {"customWidth", std::to_string(customWidth_)}, {"customHeight", std::to_string(customHeight_)},
-                        {"customGop", std::to_string(customGopSize_)}, {"hardware", enableHardwareAccel_ ? "true" : "false"},
+                        {"customGop", std::to_string(customGopSize_)},
+                        {"hardwareEncode", hardwareEncode_ ? "true" : "false"},
                         // 输出格式选择：Lua 皮肤据此渲染 Unified 下的 Video/Audio 单选行
                         {"videoCodec", videoCodec_ == MergeOptions::VideoCodec::H264 ? "h264"
                                      : videoCodec_ == MergeOptions::VideoCodec::HEVC ? "hevc" : "source"},
@@ -349,7 +350,7 @@ void MergeScreen::handleLuaAction(
                         : v == "pcm" ? MergeOptions::AudioCodec::PCM
                                      : MergeOptions::AudioCodec::KeepSource;
         }
-        else if (key == "hardware") enableHardwareAccel_ = value("value") == "true";
+        else if (key == "hardwareEncode") hardwareEncode_ = value("value") == "true";
         return;
     }
     if ((action == "mergeReset" || action == "mergeDuplicate") && phase_ == Phase::Editing &&
@@ -637,7 +638,7 @@ void MergeScreen::startMerge() {
     options.customGopSize = customGopSize_;
     options.videoCodec = videoCodec_;
     options.audioCodec = audioCodec_;
-    options.enableHardwareAccel = enableHardwareAccel_;
+    options.hardwareEncode = hardwareEncode_;
 
     std::string output = makeOutputPath();
     errorMessage_.clear();

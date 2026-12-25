@@ -10,6 +10,7 @@
 #include <atomic>
 #include <cstdint>
 #include <deque>
+#include "FluxPlayer/decoder/TrackSelection.h"
 #include "FluxPlayer/utils/H264NalTransformer.h"
 
 extern "C" {
@@ -74,6 +75,13 @@ public:
               bool fastHlsSeekProbe = false, bool preferConfiguredProxy = true);
 
     bool openDash(const DashMerger& merger, double knownDuration);
+
+    /// 仅作用于下一次打开（含代理重试）。-2 自动，字幕 -1 关闭。
+    void setTrackOverrides(int audioIndex, int subtitleIndex) {
+        pendingTracks_ = {audioIndex, subtitleIndex};
+    }
+    /// 仅所有者线程访问，close 或重新打开前按需复制。
+    const std::vector<TrackInfo>& tracks() const { return tracks_; }
 
     /** @brief 关闭文件并释放所有资源 */
     void close();
@@ -270,7 +278,7 @@ private:
                       bool useConfiguredProxy,
                       const std::string& httpCookies,
                       CctvProtectionMode cctvProtection,
-                      bool fastHlsSeekProbe);
+                      bool fastHlsSeekProbe, TrackSelection overrides);
 
     /**
      * @brief 为网络流 URL 配置 FFmpeg 打开选项
@@ -286,10 +294,12 @@ private:
     /**
      * @brief 遍历 m_formatCtx->streams，填充视频/音频/字幕流索引
      *
-     * 每类只选第一条。须在 avformat_find_stream_info 成功后调用。
+     * 视频选首条非封面流，音频和字幕按候选或偏好选择。
      * @return 至少找到一条音频或视频流时返回 true
      */
-    bool findStreams();
+    bool findStreams(TrackSelection overrides, const std::string& filename = {});
+    TrackSelection pendingTracks_;
+    std::vector<TrackInfo> tracks_;
 
     /**
      * @brief 打印打开的媒体文件概要（格式、时长、码率、分辨率、采样率等）

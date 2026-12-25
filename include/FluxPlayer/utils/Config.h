@@ -21,6 +21,7 @@ public:
         bool showMediaInfo = false;
         bool showStats = false;
         bool loopPlayback = false;
+        std::string resumeMode = "ask";
         std::string screenshotDir;
         std::string screenshotFormat = "png";  // png 或 jpg
         bool screenshotSound = true;           // 截图音效开关

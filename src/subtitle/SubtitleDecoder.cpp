@@ -11,7 +11,7 @@
 #include "FluxPlayer/subtitle/SubtitleDecoder.h"
 #include "FluxPlayer/utils/Logger.h"
 
-#include <cstring>
+#include <string_view>
 
 namespace FluxPlayer {
 
@@ -89,6 +89,7 @@ bool SubtitleDecoder::init(AVCodecParameters* codecParams, AVRational timeBase) 
     }
 
     // 4. 打开解码器
+    m_codecCtx->pkt_timebase = timeBase;
     ret = avcodec_open2(m_codecCtx, codec, nullptr);
     if (ret < 0) {
         char errBuf[AV_ERROR_MAX_STRING_SIZE] = {0};
@@ -174,28 +175,13 @@ std::vector<SubtitleDecoder::Item> SubtitleDecoder::decode(AVPacket* packet) {
         AVSubtitleRect* rect = sub.rects[i];
         if (!rect) continue;
 
-        const char* raw = nullptr;
-        switch (rect->type) {
-            case SUBTITLE_ASS:
-                raw = rect->ass;
-                break;
-            case SUBTITLE_TEXT:
-                raw = rect->text;
-                break;
-            case SUBTITLE_BITMAP:
-                // PGS/DVB 等图形字幕，阶段一跳过
-                LOG_DEBUG("Skipping bitmap subtitle rect (index " +
-                          std::to_string(i) + ")");
-                continue;
-            default:
-                LOG_DEBUG("Skipping unknown subtitle rect type: " +
-                          std::to_string(static_cast<int>(rect->type)));
-                continue;
+        if (rect->type != SUBTITLE_ASS && rect->type != SUBTITLE_TEXT) {
+            LOG_DEBUG("Skipping unsupported subtitle rect type: " +
+                      std::to_string(static_cast<int>(rect->type)));
+            continue;
         }
 
-        if (!raw || raw[0] == '\0') continue;
-
-        std::string cleaned = stripASSOverrides(raw);
+        std::string cleaned = textForRect(*rect);
         if (cleaned.empty()) continue;
 
         result.push_back(Item{std::move(cleaned), startPTS, endPTS});
@@ -219,20 +205,33 @@ void SubtitleDecoder::close() {
     }
 }
 
-std::string SubtitleDecoder::stripASSOverrides(const std::string& raw) {
-    static constexpr size_t kMaxTextSize = 4 * 1024;  // 防御：单条字幕超过 4KB 视为异常
+std::string SubtitleDecoder::textForRect(const AVSubtitleRect& rect) {
+    std::string out;
+    if (rect.type == SUBTITLE_TEXT && rect.text) out = rect.text;
+    if (rect.type == SUBTITLE_ASS && rect.ass) out = stripASSOverrides(rect.ass);
 
+    // 截断时不拆开 UTF-8 多字节字符。
+    size_t limit = 4 * 1024;
+    if (out.size() > limit) {
+        while (limit && (out[limit] & 0xc0) == 0x80) --limit;
+        out.resize(limit);
+    }
+    return out;
+}
+
+std::string SubtitleDecoder::stripASSOverrides(const std::string& raw) {
     if (raw.empty()) return {};
 
-    // --- Step 1: 提取 ASS 文本字段 ---
-    // FFmpeg 输出的 ass 字段格式：[Dialogue: ]Layer,Start,End,Style,Name,ML,MR,MV,Effect,,Text
-    // 无论是否有 "Dialogue:" 前缀，文本字段始终在最后一个 ",," 之后
-    std::string body;
-    size_t lastDoubleComma = raw.rfind(",,");
-    if (lastDoubleComma != std::string::npos) {
-        body = raw.substr(lastDoubleComma + 2);
-    } else {
-        body = raw;
+    // Dialogue: Layer,Start,End 或 ReadOrder,Layer，后接 Style,Name,ML,MR,MV,Effect,Text。
+    std::string_view body(raw);
+    const int fields = raw.compare(0, 9, "Dialogue:") == 0 ? 9 : 8;
+    for (int i = 0; i < fields; ++i) {
+        const auto comma = body.find(',');
+        if (comma == std::string_view::npos) {
+            body = raw; // 头部不完整时保留原文
+            break;
+        }
+        body.remove_prefix(comma + 1);
     }
 
     // --- Step 2: 去除 `{...}` override + 处理转义换行 ---
@@ -273,15 +272,11 @@ std::string SubtitleDecoder::stripASSOverrides(const std::string& raw) {
         out += c;
     }
 
-    // --- Step 3: trim 尾部空白 + 长度上限防御 ---
+    // --- Step 3: trim 尾部空白 ---
     while (!out.empty() &&
            (out.back() == ' ' || out.back() == '\n' ||
             out.back() == '\r' || out.back() == '\t')) {
         out.pop_back();
-    }
-
-    if (out.size() > kMaxTextSize) {
-        out.resize(kMaxTextSize);
     }
 
     return out;

@@ -50,7 +50,6 @@ private:
     void handleLuaAction(const std::string& action,
                          const std::unordered_map<std::string, std::string>& payload);
     LuaRows provideLuaData(const std::string& name) const;
-    std::string formatDuration(double seconds) const;
 
     UiContext& ui_;
     std::string errorMessage_;

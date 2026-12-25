@@ -38,9 +38,10 @@ struct HistoryEntry {
     HistorySourceType sourceType = HistorySourceType::LocalFile;
     int64_t           lastPlayedAt = 0;    ///< 最近播放的 Unix 时间戳（秒），列表按此降序
     double            duration = 0.0;      ///< 媒体总时长（秒），0 表示未知/直播
-    double            lastPosition = 0.0;  ///< 上次退出时的播放位置（秒），预留断点续播
+    double            lastPosition = 0.0;  ///< 最近一次保存的续播位置（秒）
     std::string       uploader;            ///< 网页视频上传者（本地为空）
     std::string       platform;            ///< 网页视频平台名（本地为空）
+    std::string       fileStamp;           ///< 本地大小与修改时间，或确认可定位的网络点播标记
 };
 
 /**

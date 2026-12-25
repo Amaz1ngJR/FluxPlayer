@@ -17,8 +17,10 @@
 
 #include "FluxPlayer/utils/VideoMerger.h"
 #include "FluxPlayer/utils/HWAccelDevice.h"
+#include "FluxPlayer/utils/Config.h"
 #include "FluxPlayer/utils/Logger.h"
 #include "SRFileCommit.h"
+#include "VideoDecodeHardware.h"
 
 extern "C" {
 #include <libavformat/avformat.h>
@@ -586,8 +588,10 @@ bool VideoMerger::start(const std::vector<MergeClip>& clips,
         state_.store(State::Probing);
     }
     try {
-        thread_ = std::thread([this, clips, outputPath, options]() mutable noexcept {
-            try { mergeLoop(std::move(clips), std::move(outputPath), options); }
+        // 在启动时快照主开关，所有并行片段及串行重试使用同一份设置。
+        const bool hardwareDecode = Config::getInstance().read(&Config::Settings::hwaccel);
+        thread_ = std::thread([this, clips, outputPath, options, hardwareDecode]() mutable noexcept {
+            try { mergeLoop(std::move(clips), std::move(outputPath), options, hardwareDecode); }
             catch (...) { state_.store(State::Failed); } // 连错误字符串分配失败也不能逃出线程
         });
     } catch (const std::exception& e) {
@@ -832,9 +836,8 @@ struct TranscodeCtx {
     int targetGopSize = kDefaultGopSize; ///< 当前编码阶段使用的关键帧间隔（帧）
 
     // ── 硬件加速相关 ──
+    bool hardwareDecode = false;
     std::unique_ptr<HWAccelDevice> hwDevice;  ///< 硬件设备上下文（解码+编码+缩放共享）
-    AVPixelFormat hwPixFmt = AV_PIX_FMT_NONE; ///< 硬件像素格式（D3D11: d3d11，VideoToolbox: videotoolbox）
-    bool useHardware = false;                 ///< 本次是否走硬件路径
 
     // KeepOriginal 模式：分辨率、帧率提示和 GOP 的编码阶段管理
     struct ResolutionPhase {
@@ -972,7 +975,7 @@ bool setupHardwareVideoEncoder(TranscodeCtx& tc, int w, int h, AVRational frameR
     tc.vEnc->thread_count = tc.codecThreadLimit;
     tc.vEnc->width = w;
     tc.vEnc->height = h;
-    tc.vEnc->pix_fmt = tc.hwPixFmt;  // 硬件像素格式（d3d11 或 videotoolbox）
+    tc.vEnc->pix_fmt = videoHardware::pixelFormat;  // 硬件像素格式（d3d11 或 videotoolbox）
     tc.vEnc->time_base = AVRational{1, 90000};
     tc.vEnc->framerate = frameRate;
     tc.vEnc->bit_rate = kVideoBitRate;
@@ -1003,7 +1006,7 @@ bool setupHardwareVideoEncoder(TranscodeCtx& tc, int w, int h, AVRational frameR
         return false;
     }
     AVHWFramesContext* fc = reinterpret_cast<AVHWFramesContext*>(framesCtx->data);
-    fc->format = tc.hwPixFmt;
+    fc->format = videoHardware::pixelFormat;
     fc->sw_format = AV_PIX_FMT_NV12;
     fc->width = w;
     fc->height = h;
@@ -1369,7 +1372,7 @@ bool switchEncoderParametersIfNeeded(TranscodeCtx& tc, int newW, int newH,
         phase.gopSize = normalizeGopSize(tc.targetGopSize);
 #if defined(__APPLE__)
         // macOS 需要预建 frames_ctx（pool=0）
-        if (tc.useHardware && tc.hwDevice) {
+        if (tc.hardware.isHardwareEncoding && tc.hwDevice) {
             AVBufferRef* framesCtx = av_hwframe_ctx_alloc(tc.hwDevice->avDeviceContext());
             if (framesCtx) {
                 AVHWFramesContext* fc = (AVHWFramesContext*)framesCtx->data;
@@ -1416,7 +1419,7 @@ bool switchEncoderParametersIfNeeded(TranscodeCtx& tc, int newW, int newH,
 
     // 重建编码器（阶段二不设 GLOBAL_HEADER，让 SPS/PPS in-band）
     bool success = false;
-    if (tc.useHardware) {
+    if (tc.hardware.isHardwareEncoding) {
         success = setupHardwareVideoEncoder(tc, newW, newH, tc.targetFrameRate, false, tc.vCodecId, err);
     } else {
         success = setupVideoEncoder(tc, newW, newH, tc.targetFrameRate, tc.vCodecId, err);
@@ -1434,7 +1437,7 @@ bool switchEncoderParametersIfNeeded(TranscodeCtx& tc, int newW, int newH,
     phase.frameRate = tc.targetFrameRate;
     phase.gopSize = newGopSize;
 #if defined(__APPLE__)
-    if (tc.useHardware && tc.hwDevice) {
+    if (tc.hardware.isHardwareEncoding && tc.hwDevice) {
         AVBufferRef* framesCtx = av_hwframe_ctx_alloc(tc.hwDevice->avDeviceContext());
         if (framesCtx) {
             AVHWFramesContext* fc = (AVHWFramesContext*)framesCtx->data;
@@ -1466,28 +1469,6 @@ bool switchEncoderParametersIfNeeded(TranscodeCtx& tc, int newW, int newH,
 // 硬件解码器
 // ─────────────────────────────────────────────
 
-/// 硬件解码器像素格式回调（get_format）：选择硬件像素格式
-static enum AVPixelFormat hwGetFormat(AVCodecContext* ctx, const enum AVPixelFormat* pixFmts) {
-    // 优先选择硬件格式
-    for (const AVPixelFormat* p = pixFmts; *p != AV_PIX_FMT_NONE; ++p) {
-#if defined(_WIN32)
-        if (*p == AV_PIX_FMT_D3D11) {
-            return *p;
-        }
-#elif defined(__APPLE__)
-        if (*p == AV_PIX_FMT_VIDEOTOOLBOX) {
-            return *p;
-        }
-#endif
-    }
-    // 回退软件格式
-    for (const AVPixelFormat* p = pixFmts; *p != AV_PIX_FMT_NONE; ++p) {
-        const auto* desc = av_pix_fmt_desc_get(*p);
-        if (desc && !(desc->flags & AV_PIX_FMT_FLAG_HWACCEL)) return *p;
-    }
-    return AV_PIX_FMT_NONE;
-}
-
 /// 尝试以硬件加速打开视频解码器
 /// 成功返回解码器上下文，失败返回 nullptr（调用方应回退软件解码）
 AVCodecContext* openHardwareDecoder(AVStream* st, TranscodeCtx& tc, std::string& err) {
@@ -1496,22 +1477,7 @@ AVCodecContext* openHardwareDecoder(AVStream* st, TranscodeCtx& tc, std::string&
         return nullptr;
     }
 
-    const AVCodec* dec = nullptr;
-    void* iterator = nullptr;
-    const AVCodec* candidate;
-    while ((candidate = av_codec_iterate(&iterator))) {
-        if (!av_codec_is_decoder(candidate) || candidate->id != st->codecpar->codec_id) continue;
-        for (int i = 0; ; ++i) {
-            const auto* config = avcodec_get_hw_config(candidate, i);
-            if (!config) break;
-            if (config->pix_fmt == tc.hwPixFmt &&
-                (config->methods & AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX)) {
-                dec = candidate;
-                break;
-            }
-        }
-        if (dec) break;
-    }
+    const AVCodec* dec = videoHardware::decoder(st->codecpar->codec_id);
     if (!dec) {
         err = "No decoder supports the selected hardware pixel format";
         return nullptr;
@@ -1523,7 +1489,11 @@ AVCodecContext* openHardwareDecoder(AVStream* st, TranscodeCtx& tc, std::string&
         return nullptr;
     }
 
-    avcodec_parameters_to_context(ctx, st->codecpar);
+    if (avcodec_parameters_to_context(ctx, st->codecpar) < 0) {
+        avcodec_free_context(&ctx);
+        err = "Cannot configure hardware decoder";
+        return nullptr;
+    }
     ctx->thread_count = tc.codecThreadLimit;
     // D3D11 decoder reference/thread surfaces plus in-flight output. AV1's
     // default fixed pool (12) leaves no room for downstream consumers.
@@ -1531,7 +1501,12 @@ AVCodecContext* openHardwareDecoder(AVStream* st, TranscodeCtx& tc, std::string&
     ctx->extra_hw_frames = 32;
 #endif
     ctx->hw_device_ctx = av_buffer_ref(tc.hwDevice->avDeviceContext());
-    ctx->get_format = hwGetFormat;
+    if (!ctx->hw_device_ctx) {
+        avcodec_free_context(&ctx);
+        err = "Cannot reference decoder device";
+        return nullptr;
+    }
+    ctx->get_format = videoHardware::chooseFormat;
 
     int ret = avcodec_open2(ctx, dec, nullptr);
     if (ret < 0) {
@@ -1609,117 +1584,60 @@ AVFrame* processVideoFrame(TranscodeCtx& tc, AVFrame* srcFrame, int targetW, int
         srcFrame = downloaded;
         return true;
     };
-    const bool gpuFrame = srcFrame->hw_frames_ctx && srcFrame->format == tc.hwPixFmt;
-    const bool zeroCopy = gpuFrame && tc.hardware.isHardwareEncoding &&
-        (options.resolutionMode == MergeOptions::ResolutionMode::KeepOriginal ||
-         (srcW == targetW && srcH == targetH) || tc.hardware.isZeroCopy);
+    const bool gpuFrame = srcFrame->hw_frames_ctx && srcFrame->format == videoHardware::pixelFormat;
+    if (options.resolutionMode == MergeOptions::ResolutionMode::KeepOriginal) {
+        switchEncoderParametersIfNeeded(tc, srcW, srcH, pkt, err);
+        if (!tc.vEnc || !err.empty()) return nullptr;
+        targetW = srcW;
+        targetH = srcH;
+    }
+
+    AVFrame* gpuOutput = nullptr;
+    if (gpuFrame && tc.hardware.isHardwareEncoding) {
+        if (srcW == targetW && srcH == targetH) {
+#if defined(_WIN32)
+            gpuOutput = copyFrameToEncoderPool(tc, srcFrame, err);
+#else
+            gpuOutput = av_frame_clone(srcFrame);
+#endif
+            if (!gpuOutput) return nullptr;
+        } else {
+            gpuOutput = scaleFrameHardware(tc, srcFrame, targetW, targetH);
+            if (!gpuOutput) LOG_WARN("VideoMerger: GPU scaling failed, falling back to software");
+        }
+    }
+    const bool zeroCopy = gpuOutput != nullptr;
     if (tc.hardware.isHardwareDecoding != gpuFrame || tc.hardware.isZeroCopy != zeroCopy) {
         const auto info = tc.hardware;
         tc.updateHardware(gpuFrame, info.decoderName, info.isHardwareEncoding,
                           info.encoderName, zeroCopy, info.hwDeviceType);
     }
-    if (srcFrame->hw_frames_ctx && !tc.hardware.isHardwareEncoding && !downloadSource()) return nullptr;
+    if (gpuOutput) return gpuOutput;
 
-    // KeepOriginal 模式：检测分辨率、源帧率提示或 GOP 是否需要切换。
-    if (options.resolutionMode == MergeOptions::ResolutionMode::KeepOriginal) {
-        if (tc.useHardware) {
-            // 硬件路径：检测并重建编码器
-            if (switchEncoderParametersIfNeeded(tc, srcW, srcH, pkt, err)) {
-                // 编码器已重建，继续使用新编码器
-            }
-        } else {
-            // 软件路径：KeepOriginal 同样按当前片段参数切换编码器。
-            switchEncoderParametersIfNeeded(tc, srcW, srcH, pkt, err);
-        }
-        // KeepOriginal 不缩放，直接返回源帧（或克隆）
-        if (srcFrame->hw_frames_ctx) {
-#if defined(_WIN32)
-            return copyFrameToEncoderPool(tc, srcFrame, err);
-#else
-            return av_frame_clone(srcFrame);  // 硬件帧必须克隆（解码器帧池会复用）
-#endif
-        } else {
-            // 软件帧：需要转换为编码器输入格式（YUV420P）
-            if (!sws) {
-                sws = sws_getContext(srcW, srcH, (AVPixelFormat)srcFrame->format,
-                                     srcW, srcH, AV_PIX_FMT_YUV420P, SWS_BILINEAR,
-                                     nullptr, nullptr, nullptr);
-                swDstFrame = av_frame_alloc();
-                swDstFrame->format = AV_PIX_FMT_YUV420P;
-                swDstFrame->width = srcW;
-                swDstFrame->height = srcH;
-                av_frame_get_buffer(swDstFrame, 0);
-            }
-            if (av_frame_make_writable(swDstFrame) < 0) return nullptr;
-            sws_scale(sws, srcFrame->data, srcFrame->linesize, 0, srcH,
-                      swDstFrame->data, swDstFrame->linesize);
-            return swDstFrame;  // 返回缓存帧指针（调用方不释放）
-        }
-    }
-
-    // Unified 模式：缩放到目标分辨率
-    if (srcW == targetW && srcH == targetH) {
-        // 尺寸已匹配，无需缩放
-        if (srcFrame->hw_frames_ctx) {
-#if defined(_WIN32)
-            return copyFrameToEncoderPool(tc, srcFrame, err);
-#else
-            return av_frame_clone(srcFrame);
-#endif
-        } else {
-            if (!sws) {
-                sws = sws_getContext(srcW, srcH, (AVPixelFormat)srcFrame->format,
-                                     targetW, targetH, AV_PIX_FMT_YUV420P, SWS_BILINEAR,
-                                     nullptr, nullptr, nullptr);
-                swDstFrame = av_frame_alloc();
-                swDstFrame->format = AV_PIX_FMT_YUV420P;
-                swDstFrame->width = targetW;
-                swDstFrame->height = targetH;
-                av_frame_get_buffer(swDstFrame, 0);
-            }
-            if (av_frame_make_writable(swDstFrame) < 0) return nullptr;
-            sws_scale(sws, srcFrame->data, srcFrame->linesize, 0, srcH,
-                      swDstFrame->data, swDstFrame->linesize);
-            return swDstFrame;
-        }
-    }
-
-    // 需要缩放
-    if (tc.useHardware && srcFrame->hw_frames_ctx) {
-        // 硬件路径：GPU 缩放
-        AVFrame* scaledFrame = scaleFrameHardware(tc, srcFrame, targetW, targetH);
-        if (scaledFrame) {
-            const auto info = tc.hardware;
-            if (!info.isZeroCopy)
-                tc.updateHardware(info.isHardwareDecoding, info.decoderName, info.isHardwareEncoding,
-                                  info.encoderName, true, info.hwDeviceType);
-            return scaledFrame;  // 新分配的帧，调用方需释放
-        }
-        // GPU 缩放失败，回退软件（需先下载到 CPU）
-        LOG_WARN("VideoMerger: GPU scaling failed, falling back to software");
-        if (!downloadSource()) return nullptr;
-        const auto info = tc.hardware;
-        tc.updateHardware(info.isHardwareDecoding, info.decoderName, info.isHardwareEncoding,
-                          info.encoderName, false, info.hwDeviceType);
-    }
-
-    // 软件路径：sws_scale
-    if (!sws || swDstFrame->width != targetW || swDstFrame->height != targetH) {
-        if (sws) sws_freeContext(sws);
-        sws = sws_getContext(srcW, srcH, (AVPixelFormat)srcFrame->format,
-                             targetW, targetH, AV_PIX_FMT_YUV420P, SWS_BILINEAR,
-                             nullptr, nullptr, nullptr);
-        if (swDstFrame) av_frame_free(&swDstFrame);
+    // 硬解 + 软编只下载一次。软解 + 硬编直接转换到上传帧池的格式。
+    if (srcFrame->hw_frames_ctx && !downloadSource()) return nullptr;
+    const auto outputFormat = tc.vEnc->hw_frames_ctx
+        ? reinterpret_cast<AVHWFramesContext*>(tc.vEnc->hw_frames_ctx->data)->sw_format
+        : tc.vEnc->pix_fmt;
+    sws = sws_getCachedContext(sws, srcW, srcH, static_cast<AVPixelFormat>(srcFrame->format),
+                               targetW, targetH, outputFormat, SWS_BILINEAR, nullptr, nullptr, nullptr);
+    if (!sws) { err = "Cannot create video converter"; return nullptr; }
+    if (!swDstFrame || swDstFrame->width != targetW || swDstFrame->height != targetH ||
+        swDstFrame->format != outputFormat) {
+        av_frame_free(&swDstFrame);
         swDstFrame = av_frame_alloc();
-        swDstFrame->format = AV_PIX_FMT_YUV420P;
+        if (!swDstFrame) { err = "Cannot allocate conversion frame"; return nullptr; }
+        swDstFrame->format = outputFormat;
         swDstFrame->width = targetW;
         swDstFrame->height = targetH;
-        av_frame_get_buffer(swDstFrame, 0);
+        if (av_frame_get_buffer(swDstFrame, 32) < 0) { err = "Cannot allocate conversion buffer"; return nullptr; }
     }
-
-    if (av_frame_make_writable(swDstFrame) < 0) return nullptr;
-    sws_scale(sws, srcFrame->data, srcFrame->linesize, 0, srcH,
-              swDstFrame->data, swDstFrame->linesize);
+    if (av_frame_make_writable(swDstFrame) < 0 ||
+        sws_scale(sws, srcFrame->data, srcFrame->linesize, 0, srcH,
+                  swDstFrame->data, swDstFrame->linesize) != targetH) {
+        err = "Cannot convert video frame";
+        return nullptr;
+    }
     return swDstFrame;
 }
 
@@ -1729,9 +1647,11 @@ AVFrame* processVideoFrame(TranscodeCtx& tc, AVFrame* srcFrame, int targetW, int
 /// 出现快放/慢放并与音频失步。framerate 仅作 x264/x265 码控提示。
 bool setupVideoEncoder(TranscodeCtx& tc, int w, int h, AVRational frameRate,
                        AVCodecID codecId, std::string& err) {
-    const AVCodec* codec = avcodec_find_encoder(codecId);
-    if (!codec) {
-        err = std::string(avcodec_get_name(codecId)) + " encoder not found";
+    // 避免 FFmpeg 按注册顺序选中同一 codec ID 的硬件实现。
+    const AVCodec* codec = avcodec_find_encoder_by_name(codecId == AV_CODEC_ID_HEVC ? "libx265" : "libx264");
+    if (!codec) codec = avcodec_find_encoder(codecId);
+    if (!codec || (codec->capabilities & (AV_CODEC_CAP_HARDWARE | AV_CODEC_CAP_HYBRID))) {
+        err = std::string(avcodec_get_name(codecId)) + " software encoder not found";
         return false;
     }
     tc.vEnc = avcodec_alloc_context3(codec);
@@ -1979,12 +1899,11 @@ bool transcodeClip(const ClipInfo& info, TranscodeCtx& tc, int targetW, int targ
     if (!tc.preparedVideo) {
         AVStream* st = in->streams[info.vIdx];
         std::string decErr;
-        if (tc.useHardware) {
+        // 每个片段单独协商，当前解码器回退不影响编码器或下一段。
+        if (tc.hardwareDecode && tc.hwDevice) {
             vDec = openHardwareDecoder(st, tc, decErr);
-            if (!vDec) {
-                LOG_WARN(std::string("VideoMerger: hardware decoder failed (") + decErr + "), falling back to software");
-                tc.useHardware = false;
-            }
+            if (!vDec)
+                LOG_WARN("VideoMerger: hardware decoder failed (" + decErr + "), falling back to software");
         }
         if (!vDec) {
             // 软件解码器回退
@@ -1997,7 +1916,7 @@ bool transcodeClip(const ClipInfo& info, TranscodeCtx& tc, int targetW, int targ
             }
         }
 
-        // 填充解码器���息（仅首个片段，供 UI 显示）
+        // 填充解码器信息（仅首个片段，供 UI 显示）
         {
             std::string decoderName = vDec->codec ? vDec->codec->name : "";
             // 获取当前编码器信息
@@ -2347,7 +2266,7 @@ bool transcodeClip(const ClipInfo& info, TranscodeCtx& tc, int targetW, int targ
 /// 统一转码主流程：建立输出与编码器，逐文件转码，最后 flush
 /// @param pcmOutput 输出音轨为 PCM：mp4 复用器不接受 lpcm，改用同族的 mov 复用器
 bool runTranscode(VideoMerger& merger, const std::vector<ClipInfo>& infos, const std::string& outputPath,
-                  bool keepAudio, bool pcmOutput, const MergeOptions& options,
+                  bool keepAudio, bool pcmOutput, const MergeOptions& options, bool hardwareDecode,
                   std::atomic<bool>& cancelFlag, std::atomic<double>& processed,
                   std::string& err, const ClipInfo* outputPolicy = nullptr,
                   double* consumedDuration = nullptr, int codecThreadLimit = 0,
@@ -2355,6 +2274,7 @@ bool runTranscode(VideoMerger& merger, const std::vector<ClipInfo>& infos, const
                   std::function<void(const VideoMerger::HWAccelInfo&)> hardwareChanged = {}) {
     const ClipInfo& policy = outputPolicy ? *outputPolicy : infos.front();
     TranscodeCtx tc{merger};
+    tc.hardwareDecode = hardwareDecode;
     tc.publishHardware = hardwareResult == nullptr;
     tc.hardwareChanged = std::move(hardwareChanged);
     tc.codecThreadLimit = codecThreadLimit;
@@ -2433,21 +2353,13 @@ bool runTranscode(VideoMerger& merger, const std::vector<ClipInfo>& infos, const
              ", audio=" + avcodec_get_name(aCodecId) +
              (options.audioCodec == MergeOptions::AudioCodec::KeepSource ? " (from clip 1)" : " (requested)"));
 
-    // 初始化硬件设备（如果启用）
-    if (options.enableHardwareAccel) {
+    // 仅共用设备。解码按片段选择，编码按输出选择。
+    if (hardwareDecode || options.hardwareEncode) {
         std::string hwErr;
         tc.hwDevice = HWAccelDevice::create(HWAccelDevice::Type::Auto, &hwErr);
-        if (tc.hwDevice && tc.hwDevice->isValid()) {
-            tc.useHardware = true;
-#if defined(_WIN32)
-            tc.hwPixFmt = AV_PIX_FMT_D3D11;
-#elif defined(__APPLE__)
-            tc.hwPixFmt = AV_PIX_FMT_VIDEOTOOLBOX;
-#endif
-            LOG_INFO(std::string("VideoMerger: hardware acceleration enabled (") + tc.hwDevice->typeName() + ")");
-        } else {
-            LOG_WARN(std::string("VideoMerger: hardware device initialization failed (") + hwErr + "), using software");
-            tc.useHardware = false;
+        if (!tc.hwDevice || !tc.hwDevice->isValid()) {
+            tc.hwDevice.reset();
+            LOG_WARN("VideoMerger: hardware device unavailable (" + hwErr + "), using software");
         }
     }
 
@@ -2476,75 +2388,34 @@ bool runTranscode(VideoMerger& merger, const std::vector<ClipInfo>& infos, const
         }
     });
 
-    // 构建编码器（硬件或软件）
-    bool encoderOk = false;
-    if (tc.useHardware) {
-        // KeepOriginal 模式阶段一需要 GLOBAL_HEADER
-        bool globalHeader = (options.resolutionMode == MergeOptions::ResolutionMode::KeepOriginal);
-        encoderOk = setupHardwareVideoEncoder(tc, targetW, targetH, frameRate, globalHeader, vCodecId, err);
-        if (!encoderOk) {
-            LOG_WARN(std::string("VideoMerger: hardware encoder setup failed (") + err + "), falling back to software");
-            tc.useHardware = false;
-        }
+    bool hardwareEncoder = false;
+    if (options.hardwareEncode && tc.hwDevice) {
+        const bool globalHeader = options.resolutionMode == MergeOptions::ResolutionMode::KeepOriginal;
+        std::string encoderError;
+        hardwareEncoder = setupHardwareVideoEncoder(tc, targetW, targetH, frameRate, globalHeader, vCodecId, encoderError);
+        if (!hardwareEncoder)
+            LOG_WARN("VideoMerger: hardware encoder unavailable (" + encoderError + "), using software encoder");
     }
-    if (!encoderOk) {
-        encoderOk = setupVideoEncoder(tc, targetW, targetH, frameRate, vCodecId, err);
+    if (!hardwareEncoder && !setupVideoEncoder(tc, targetW, targetH, frameRate, vCodecId, err)) {
+        cleanup();
+        return false;
     }
-    if (!encoderOk) { cleanup(); return false; }
-
     if (keepAudio && !setupAudioEncoder(tc, aCodecId, err)) { cleanup(); return false; }
 
-    // 填充硬件加速信息（供 UI 显示）- 编码器部分
-    std::string encoderName = tc.vEnc ? tc.vEnc->codec->name : "";
-    std::string hwDeviceType = tc.useHardware && tc.hwDevice ? tc.hwDevice->typeName() : "";
-#if defined(_WIN32)
-    bool isZeroCopy = tc.useHardware && tc.d3d11VidDev;
-#elif defined(__APPLE__)
-    bool isZeroCopy = tc.useHardware && tc.vtTransferSession;
-#else
-    bool isZeroCopy = false;
-#endif
-    // 解码器信息会在 transcodeClip 中首次打开输入时填充
-    tc.updateHardware(false, "", tc.useHardware, encoderName, isZeroCopy, hwDeviceType);
+    // 等实际收到硬件帧后再报告硬解和零拷贝。
+    tc.updateHardware(false, "", hardwareEncoder, tc.vEnc->codec->name, false,
+                      tc.hwDevice && (hardwareEncoder || hardwareDecode) ? tc.hwDevice->typeName() : "");
 
-    // 初始化 GPU 缩放器（Unified 模式 + 硬件路径）
-    if (tc.useHardware && options.resolutionMode == MergeOptions::ResolutionMode::Unified) {
+    if (hardwareEncoder && hardwareDecode && options.resolutionMode == MergeOptions::ResolutionMode::Unified) {
+        std::string scaleError;
 #if defined(_WIN32)
-        if (!initD3D11VideoProcessor(tc, infos.front().width, infos.front().height, targetW, targetH, err)) {
-            LOG_WARN(std::string("VideoMerger: D3D11 VideoProcessor init failed (") + err + "), will use software scaling");
-        }
+        if (!initD3D11VideoProcessor(tc, infos.front().width, infos.front().height, targetW, targetH, scaleError))
+            LOG_WARN("VideoMerger: D3D11 VideoProcessor init failed (" + scaleError + "), will use software scaling");
 #elif defined(__APPLE__)
-        if (!initVTPixelTransferSession(tc, err)) {
-            LOG_WARN(std::string("VideoMerger: VTPixelTransferSession init failed (") + err + "), will use software scaling");
-        }
+        if (!initVTPixelTransferSession(tc, scaleError))
+            LOG_WARN("VideoMerger: VTPixelTransferSession init failed (" + scaleError + "), will use software scaling");
 #endif
     }
-
-    // 更新零拷贝状态（Unified 或 KeepOriginal 都可能零拷贝）
-#if defined(_WIN32)
-    // KeepOriginal 不需要缩放器：解码 surface 可直接送给编码器，同样属于零拷贝。
-    // Unified 需要 VideoProcessor 有效，才能确认缩放过程没有回落到 CPU。
-    bool isZeroCopyFinal = tc.useHardware &&
-        (options.resolutionMode == MergeOptions::ResolutionMode::KeepOriginal || tc.d3d11VidDev);
-    const std::string interopState =
-        std::string("d3d11VideoDevice=") + (tc.d3d11VidDev ? "valid" : "null");
-#elif defined(__APPLE__)
-    bool isZeroCopyFinal = tc.useHardware &&
-        (options.resolutionMode == MergeOptions::ResolutionMode::KeepOriginal || tc.vtTransferSession);
-    const std::string interopState =
-        std::string("vtTransferSession=") + (tc.vtTransferSession ? "valid" : "null");
-#else
-    bool isZeroCopyFinal = false;
-    const std::string interopState = "interop=unsupported";
-#endif
-    LOG_INFO(std::string("VideoMerger: Zero-copy status - useHardware=") +
-             (tc.useHardware ? "true" : "false") +
-             ", " + interopState +
-             ", isZeroCopy=" + (isZeroCopyFinal ? "true" : "false"));
-    auto currentInfo = tc.hardware;
-    tc.updateHardware(currentInfo.isHardwareDecoding, currentInfo.decoderName,
-                             currentInfo.isHardwareEncoding, currentInfo.encoderName,
-                             isZeroCopyFinal, currentInfo.hwDeviceType);
 
     if (!(tc.out->oformat->flags & AVFMT_NOFILE)) {
         if (openMergeOutput(&tc.out->pb, outputPath, cancelFlag) < 0) {
@@ -2748,7 +2619,7 @@ bool assemblePrepared(VideoMerger& merger, const std::vector<ClipInfo>& infos,
 
 bool runParallelTranscode(VideoMerger& merger, const std::vector<ClipInfo>& infos,
                           const std::string& outputPath, bool keepAudio, bool pcmOutput,
-                          const MergeOptions& options, std::atomic<bool>& cancelled,
+                          const MergeOptions& options, bool hardwareDecode, std::atomic<bool>& cancelled,
                           std::atomic<double>& processed, std::string& err) {
     SegmentDirectory staging;
     if (!staging.create(outputPath, err)) return false;
@@ -2812,7 +2683,7 @@ bool runParallelTranscode(VideoMerger& merger, const std::vector<ClipInfo>& info
                     auto& result = segments[i];
                     try {
                         result.ok = runTranscode(merger, {infos[i]}, result.path, false, false,
-                            unified, stop, result.processed, result.error, &infos.front(),
+                            unified, hardwareDecode, stop, result.processed, result.error, &infos.front(),
                             &result.duration, codecThreads, &result.hardware,
                             [&, i](const VideoMerger::HWAccelInfo& info) { reportHardware(i, info); });
                     } catch (const std::exception& e) {
@@ -2871,7 +2742,7 @@ bool runParallelTranscode(VideoMerger& merger, const std::vector<ClipInfo>& info
 // 后台线程主函数
 // ─────────────────────────────────────────────
 
-void VideoMerger::mergeLoop(std::vector<MergeClip> clips, std::string outputPath, MergeOptions options) {
+void VideoMerger::mergeLoop(std::vector<MergeClip> clips, std::string outputPath, MergeOptions options, bool hardwareDecode) {
     SegmentDirectory staging;
     std::string temporaryPath;
     bool completedFile = false;
@@ -2944,7 +2815,7 @@ void VideoMerger::mergeLoop(std::vector<MergeClip> clips, std::string outputPath
             const bool parallel = options.resolutionMode == MergeOptions::ResolutionMode::Unified &&
                                   options.maxParallelClips > 1 && infos.size() > 1;
             if (parallel) {
-                ok = runParallelTranscode(*this, infos, temporaryPath, keepAudio, pcmOutput, options,
+                ok = runParallelTranscode(*this, infos, temporaryPath, keepAudio, pcmOutput, options, hardwareDecode,
                                           cancelRequested_, processedDuration_, err);
                 if (!ok && !cancelRequested_.load()) {
                     LOG_WARN("VideoMerger: parallel path unavailable (" + err + "); retrying serially");
@@ -2953,7 +2824,7 @@ void VideoMerger::mergeLoop(std::vector<MergeClip> clips, std::string outputPath
                 }
             }
             if (!ok && !cancelRequested_.load())
-                ok = runTranscode(*this, infos, temporaryPath, keepAudio, pcmOutput, options,
+                ok = runTranscode(*this, infos, temporaryPath, keepAudio, pcmOutput, options, hardwareDecode,
                                   cancelRequested_, processedDuration_, err);
         }
         if (ok && !cancelRequested_.load()) {

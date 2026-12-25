@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="540" viewBox="0 0 640 540" font-family="Consolas,monospace" font-size="13" fill="#EAF8FF">
+  <title>Tracks &amp; subtitles · T</title>
+  <desc>Detail of the 490 by 440 track window. Original audio and an external subtitle are selected. PGS is unavailable.</desc>
+  <defs>
+    <linearGradient id="scene" x2="1" y2="1"><stop stop-color="#103149"/><stop offset=".55" stop-color="#080E20"/><stop offset="1" stop-color="#311B4C"/></linearGradient>
+    <g id="radio"><circle r="7" fill="#13283B" stroke="#53738E"/></g>
+    <g id="on"><circle r="7" fill="#0C3246" stroke="#00E8FF"/><circle r="3.5" fill="#00E8FF"/></g>
+  </defs>
+  <rect width="640" height="540" fill="url(#scene)"/>
+  <rect x="75" y="50" width="490" height="440" rx="6" fill="#050A1A" stroke="#247A92"/>
+  <path d="M81 51H559Q564 51 564 57V81H76V57Q76 51 81 51" fill="#0D2D43"/>
+  <text x="90" y="71" fill="#00E8FF" font-size="15">Tracks &amp; subtitles</text>
+  <path d="M540 61l10 10m0-10-10 10" stroke="#A7CDE4" stroke-width="1.5"/>
+  <g fill="#00E8FF"><text x="91" y="105">Audio</text><text x="91" y="189">Subtitles</text></g>
+  <path d="M91 112H549M91 196H549" stroke="#2A3E54"/>
+  <use href="#on" x="100" y="130"/><text x="118" y="135">#1  eng  Original  aac  6 ch  Default</text>
+  <use href="#radio" x="100" y="156"/><text x="118" y="161">#2  zho  Mandarin  aac  2 ch</text>
+  <use href="#radio" x="100" y="213"/><text x="118" y="218">Off</text>
+  <use href="#on" x="100" y="237"/><text x="118" y="242" fill="#00E8FF">Midnight_Train.srt</text>
+  <use href="#radio" x="100" y="261"/><text x="118" y="266">#3  eng  Signs  ass  Forced</text>
+  <use href="#radio" x="100" y="285" opacity=".5"/><text x="118" y="290" fill="#7792B2">#4  zho  hdmv_pgs_subtitle  Unsupported</text>
+  <g fill="#0D2338" stroke="#24829A"><rect x="91" y="305" width="172" height="27" rx="3"/><rect x="91" y="446" width="207" height="27" rx="3"/></g>
+  <g fill="#00E8FF"><text x="103" y="323">Load subtitles...</text><text x="103" y="464">Reset timing and offset</text></g>
+  <text x="91" y="352" font-size="12" fill="#97B4CA">Drop subtitle files here. Positive delay displays later.</text>
+  <g fill="#10243A"><rect x="91" y="366" width="318" height="26" rx="3"/><rect x="91" y="403" width="318" height="26" rx="3"/></g>
+  <g fill="#00E8FF"><rect x="252" y="368" width="12" height="22" rx="3" fill-opacity=".32"/><rect x="146" y="405" width="12" height="22" rx="3"/></g>
+  <g text-anchor="middle"><text x="250" y="384">+0.50 s</text><text x="250" y="421">32 px</text></g>
+  <text x="422" y="384">Delay</text><text x="422" y="421">Bottom offset</text>
+</svg>

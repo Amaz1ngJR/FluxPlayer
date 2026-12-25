@@ -1,6 +1,7 @@
 #pragma once
 
 #include "FluxPlayer/core/WorkerPorts.h"
+#include "FluxPlayer/decoder/TrackSelection.h"
 #include <string>
 #include <utility>
 #include <memory>
@@ -434,7 +435,18 @@ public:
      * Controller 每帧查询，不持有所有权。
      */
     SubtitleManager* getSubtitleManager() const { return session_.subtitleManager_.get(); }
-    std::string getSubtitleText();
+    std::string getSubtitleText(double delay = 0.0);
+    // 仅 UI/控制线程使用快照，不在 demux 运行时读取 AVFormatContext。
+    const std::vector<TrackInfo>& tracks() const { return tracks_; }
+    TrackSelection selectedTracks() const { return selectedTracks_; }
+    int selectedAudioOrdinal() const;
+    bool localMedia() const { return isLocalFile_ && !isImageMode_; }
+    bool reachedEnd() const { return reachedEnd_; }
+    bool canSeekMedia() const { return seekable_ && !isImageMode_ && !isLiveStream_ && !lastExtractedInfo_.isLive; }
+    bool seeking() const { return seekState_.pending(); }
+    bool requestTrackSwitch(TrackSelection selection);
+    bool switchingTracks() const { return trackCandidate_ != nullptr; }
+    const std::string& trackError() const { return trackError_; }
 
     /** @brief 当前媒体是否有可用的内嵌字幕流 */
     bool hasSubtitleStream() const { return session_.subtitleDecoder_ != nullptr; }
@@ -472,6 +484,16 @@ private:
     std::string preparedOpenPath_; ///< 仅准备线程写，join 后主线程消费。
     std::atomic<uint64_t> qualityPrepareGeneration_{0}; ///< 寿命覆盖所有候选 merger。
     void pollQualityCandidate();
+    struct TrackCandidate;
+    std::unique_ptr<TrackCandidate> trackCandidate_;
+    bool reachedEnd_ = false;
+    bool seekable_ = false;
+    int videoCodecId_ = 0;
+    std::vector<TrackInfo> tracks_;
+    TrackSelection selectedTracks_;
+    std::string trackError_;
+    void pollTrackCandidate();
+    std::unique_ptr<AudioOutput> prepareAudioOutput(AudioDecoder& decoder);
     void cancelQualityCandidate(bool wait);
     bool pausedForQualityInstall_ = false; ///< 安装事务持有期间，Pause/Resume 只更新意图，不直接操作设备。
     bool qualityInstallWantsPlaying_ = false; ///< 控制线程拥有的最新安装恢复意图。
@@ -556,7 +578,7 @@ private:
      */
     void cleanup();
 
-    bool initAudioOutput(); ///< Worker 启动前确定播放拓扑；有视频时禁音降级，纯音频失败。
+    bool initAudioOutput(std::unique_ptr<AudioOutput> prepared = nullptr);
     bool disableAudioPlayback(); ///< 仅在设备及所有 Worker 停止时拆除音频播放分支。
     bool activateAudioOutput(); ///< 主线程启动/恢复设备，失败时停止并回收活跃使用者。
     bool handleAudioOutputFailure(); ///< 停止旧使用者后仅保留视频；纯音频报错。

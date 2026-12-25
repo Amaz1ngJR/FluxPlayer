@@ -73,7 +73,10 @@
       <rect x="984" y="526" width="368" height="34" rx="3" fill="#0A1230" stroke="#6336A4"/>
       <text x="1168" y="548" text-anchor="middle" font-size="12" fill="#A855FF">CPU (slow)</text>
       <text x="600" y="582" font-size="12" fill="#D0E8F8">Inference: not initialized; runtime not loaded</text>
-      <text x="600" y="605" font-size="12" fill="#D0E8F8">Auto MP4/MKV / H.264 libx264 / CRF 18 / Software encoding</text>
+      <rect x="600" y="595" width="14" height="14" rx="2" fill="#00E8FF" fill-opacity=".15" stroke="#00E8FF"/>
+      <path d="M603 602L607 606L613 597" stroke="#00E8FF" stroke-width="2" fill="none"/>
+      <text x="622" y="607" font-size="12" fill="#D0E8F8">Hardware Encoding</text>
+      <text x="836" y="607" font-size="12" fill="#91ADCC">H.264 / Fall back to libx264 if unavailable</text>
       <rect x="600" y="622" width="368" height="30" rx="3" fill="#A855FF" fill-opacity=".18" stroke="#6336A4"/>
       <text x="784" y="642" text-anchor="middle" font-size="12" fill="#A855FF">Keep original audio / Auto MP4 or MKV</text>
       <rect x="984" y="622" width="368" height="30" rx="3" fill="#0A1230" stroke="#6336A4"/>

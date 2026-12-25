@@ -55,6 +55,9 @@
       <rect x="284" y="270" width="136" height="34" rx="3" stroke="#5A8CBE" stroke-opacity=".22"/>
       <text x="352" y="291" text-anchor="middle" fill="#D0E8F8">PLAYBACK</text>
       <rect x="284" y="310" width="136" height="34" rx="3" stroke="#5A8CBE" stroke-opacity=".22"/>
+      <text x="352" y="331" text-anchor="middle" fill="#D0E8F8">PICTURE</text>
+      <g transform="translate(0 40)">
+      <rect x="284" y="310" width="136" height="34" rx="3" stroke="#5A8CBE" stroke-opacity=".22"/>
       <text x="352" y="331" text-anchor="middle" fill="#D0E8F8">SUBTITLE</text>
       <rect x="284" y="350" width="136" height="34" rx="3" stroke="#5A8CBE" stroke-opacity=".22"/>
       <text x="352" y="371" text-anchor="middle" fill="#D0E8F8">PROXY</text>
@@ -68,6 +71,7 @@
       <text x="352" y="491" text-anchor="middle" fill="#00E8FF">LOGGING</text>
       <rect x="284" y="510" width="136" height="34" rx="3" stroke="#5A8CBE" stroke-opacity=".22"/>
       <text x="352" y="531" text-anchor="middle" fill="#D0E8F8">APPEARANCE</text>
+      </g>
 
 
     </g>

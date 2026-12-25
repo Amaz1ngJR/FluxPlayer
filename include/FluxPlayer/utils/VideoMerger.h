@@ -102,8 +102,8 @@ struct MergeOptions {
     int customHeight = 1080;             ///< false 时的自定义高度
     int customGopSize = 250;              ///< false 时的自定义 GOP，单位为帧
 
-    /// 硬件加速开关（默认开启，失败自动回退软件）
-    bool enableHardwareAccel = true;
+    /// 仅影响转码编码器。解码在 start 时统一读取全局 hwaccel。
+    bool hardwareEncode = true;
 
     /// 仅 Unified 转码使用；1=串行，默认/上限为2，流拷贝与 KeepOriginal 不受影响。
     int maxParallelClips = 2;
@@ -231,7 +231,7 @@ public:
 
 private:
     /// 后台线程主函数：探测 → 决策 → 写出
-    void mergeLoop(std::vector<MergeClip> clips, std::string outputPath, MergeOptions options);
+    void mergeLoop(std::vector<MergeClip> clips, std::string outputPath, MergeOptions options, bool hardwareDecode);
 
     /// 设置失败状态与错误信息（线程安全）
     void fail(const std::string& msg) noexcept;

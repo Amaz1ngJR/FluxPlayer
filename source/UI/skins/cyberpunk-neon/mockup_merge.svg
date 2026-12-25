@@ -168,10 +168,10 @@
   <!-- Pipeline hint: what the current selection actually does -->
   <text x="268" y="625" font-family="Consolas,monospace" font-size="9" fill="#5A7A94">Formats match clip 1 — merged without re-encoding (.mkv)</text>
 
-  <!-- Hardware Acceleration checkbox -->
+  <!-- Hardware Encoding checkbox -->
   <rect x="268" y="638" width="14" height="14" rx="2" fill="#00E8FF" fill-opacity="0.15" stroke="#00E8FF" stroke-width="1.5"/>
   <path d="M271 645L275 649L281 640" stroke="#00E8FF" stroke-width="2" fill="none"/>
-  <text x="288" y="649" font-family="Consolas,monospace" font-size="11" fill="#00E8FF">Hardware Accel</text>
+  <text x="288" y="649" font-family="Consolas,monospace" font-size="11" fill="#00E8FF">Hardware Encoding</text>
 
   <!-- START MERGE button -->
   <rect x="268" y="668" width="430" height="44" rx="3" fill="#A855FF" fill-opacity="0.12" stroke="#A855FF" stroke-width="2" filter="url(#glow)"/>
