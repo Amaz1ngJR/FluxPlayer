@@ -21,7 +21,7 @@ class SRVideoDecoder {
     std::unique_ptr<AVFrame, FrameDelete> download_;
     std::unique_ptr<AVFrame, FrameDelete> planar_;
     std::unique_ptr<SwsContext, decltype(&sws_freeContext)> unpack_{nullptr, sws_freeContext};
-    bool requested_ = false;
+    bool requested_ = false, hardware_ = false;
     std::string description_;
 
     static void check(int rc, const char* operation) {
@@ -46,6 +46,7 @@ class SRVideoDecoder {
     }
 public:
     AVCodecContext* get() const { return context_.get(); }
+    bool hardware() const { return hardware_; }
     const std::string& description() const { return description_; }
     size_t scratchBytes() const {
         size_t bytes = 0;
@@ -104,6 +105,7 @@ public:
         if (rc < 0) return rc;
         const auto* desc = av_pix_fmt_desc_get(static_cast<AVPixelFormat>(frame->format));
         const bool hardware = desc && (desc->flags & AV_PIX_FMT_FLAG_HWACCEL);
+        hardware_ = hardware;
         const char* backend = "Software";
         if (hardware) {
             if (!frame->hw_frames_ctx) throw std::runtime_error("Hardware frame has no frame context");

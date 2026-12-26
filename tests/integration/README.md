@@ -15,9 +15,10 @@ macOS 和 Windows 首次启动：连续运行两次 `build/bin/FluxPlayerProbe -
 ```sh
 build/bin/FluxPlayerProbe http://127.0.0.1:8000/hls/index.m3u8 --web-hls --paused 7.8 3
 build/bin/FluxPlayerProbe http://127.0.0.1:8000/video.mp4 --dash-audio=http://127.0.0.1:8000/audio.m4a --source-duration=12 --paused 7.8 3
+build/bin/FluxPlayerProbe http://127.0.0.1:8000/video.mp4 --dash-audio=http://127.0.0.1:8000/audio.m4a --source-duration=12 --muted --loop
 ```
 
-网页 HLS 模式注入浏览器来源的媒体地址，DASH 模式注入已解析的独立音视频地址。两种模式均进入正式播放器的打开与定位流程。验收时确认每次 TRACE 的 target/queued/presented 一致，最终 PROBE result=ok，并记录 t4-t0、HLS reopen 和 DASH 首包 耗时。两端均需在各自原生图形/音频环境运行。
+网页 HLS 模式注入浏览器来源的媒体地址，DASH 模式注入已解析的独立音视频地址。两种模式均进入正式播放器的打开与定位流程。循环测试应输出 `PROBE loop ends=2 first_frames=2`，确认两轮都解出了视频首帧并自然结束。定位测试验收时确认每次 TRACE 的 target/queued/presented 一致，最终 PROBE result=ok，并记录 t4-t0、HLS reopen 和 DASH 首包 耗时。两端均需在各自原生图形/音频环境运行。
 
 ## Seek 呈现与声音恢复
 

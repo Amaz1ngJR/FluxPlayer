@@ -42,7 +42,7 @@ public:
     /**
      * 启动 demux 线程
      */
-    void start();
+    void start(bool restartDash = false);
 
     /**
      * Join 并重置线程对象
@@ -76,6 +76,7 @@ private:
      * Demux 主循环
      */
     void run();
+    bool reopeningDash_ = false; // 循环重播时旧输入已停止，首个跳转必须成功。
     bool forceSourceRefresh_ = false;
     std::atomic<bool> dashRecoveryPending_{false};
     ExtractedStream sourceSession_; // Worker-owned refreshed URLs; no mutation of UI metadata.

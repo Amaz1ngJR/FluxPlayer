@@ -22,6 +22,12 @@ skins/cyberpunk-neon/cyberpunk-neon.lua
 
 `minimal-lua/minimal-lua.lua` 是第二套完整的单文件示例皮肤，不依赖其他文件。
 
+## 应用版本与皮肤版本
+
+FluxPlayer v1.0.0 的[首页设计稿](skins/cyberpunk-neon/mockup_home.svg)在标志下方显示应用版本。运行时两套内置皮肤都从 `app.version` 读取版本号，显示时加上 `v` 前缀。CMake 的 `project(FluxPlayer VERSION ...)` 与 Xmake 的 `local version` 应保持一致。
+
+[外观设置](skins/cyberpunk-neon/mockup_skin_settings.svg)显示的是皮肤入口声明的 `version`。皮肤版本独立维护。更新应用版本时，请同步[霓虹皮肤目录](skins/cyberpunk-neon/)下各设计稿的 `<title>` 和首页可见的版本文字。
+
 ## 加载优先级
 
 | 来源 | 路径 | 优先级 |

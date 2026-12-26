@@ -26,7 +26,7 @@
 namespace FluxPlayer {
 
 namespace {
-void readSystemCounters(PlaybackCounters& out) {
+void readSystemCounters(PlaybackCounters& out, bool includeNetwork = true) {
 #ifdef _WIN32
     auto process = GetCurrentProcess();
     FILETIME created, exited, kernel, user;
@@ -36,6 +36,7 @@ void readSystemCounters(PlaybackCounters& out) {
     PROCESS_MEMORY_COUNTERS memory{};
     if (GetProcessMemoryInfo(process, &memory, sizeof(memory)))
         out.residentBytes = memory.WorkingSetSize;
+    if (!includeNetwork) return;
     MIB_IF_TABLE2* table = nullptr;
     if (GetIfTable2(&table) == NO_ERROR) {
         for (ULONG i = 0; i < table->NumEntries; ++i) {
@@ -58,6 +59,7 @@ void readSystemCounters(PlaybackCounters& out) {
     if (task_info(mach_task_self(), MACH_TASK_BASIC_INFO, reinterpret_cast<task_info_t>(&info),
                   &count) == KERN_SUCCESS) out.residentBytes = info.resident_size;
 
+    if (!includeNetwork) return;
     // NET_RT_IFLIST2 provides 64-bit counters even on busy long-lived links.
     int mib[] = {CTL_NET, PF_ROUTE, 0, 0, NET_RT_IFLIST2, 0};
     size_t size = 0;
@@ -81,6 +83,7 @@ void readSystemCounters(PlaybackCounters& out) {
     const long pageSize = sysconf(_SC_PAGESIZE);
     if (std::ifstream("/proc/self/statm") >> pages >> resident && pageSize > 0)
         out.residentBytes = resident * pageSize;
+    if (!includeNetwork) return;
     std::ifstream interfaces("/proc/net/dev");
     std::string line;
     while (std::getline(interfaces, line)) {
@@ -100,6 +103,12 @@ void readSystemCounters(PlaybackCounters& out) {
 #endif
 }
 } // namespace
+
+void PlaybackMetrics::sampleProcess() {
+    PlaybackCounters counters;
+    readSystemCounters(counters, false);
+    update(std::move(counters), Clock::now());
+}
 
 void PlaybackMetrics::sample(const Player& player) {
     const auto time = Clock::now();

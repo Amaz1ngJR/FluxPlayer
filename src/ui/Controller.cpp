@@ -437,15 +437,53 @@ void Controller::render() {
     ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
 }
 
+void Controller::syncSetting(const std::string& key) {
+    // 少数设置同时是播放器运行时状态，配置落盘之外还要同步到当前会话
+    if (key == "loopPlayback") {
+        player_.setLoopPlayback(Config::getInstance().get().loopPlayback);
+    } else if (key == "subtitleEnabled") {
+        setSubtitleEnabled(Config::getInstance().get().subtitleEnabled);
+    } else if (key == "volume") {
+        player_.setVolume(Config::getInstance().get().volume);
+    } else if (key == "showMediaInfo" || key == "showStats") {
+        // 面板显隐同时驱动运行时开关，否则设置里打开了当前会话也看不到
+        showMediaInfo_ = Config::getInstance().get().showMediaInfo;
+        showStats_ = Config::getInstance().get().showStats;
+    } else if (key == "picturePreset" || key == "aspectMode" ||
+               key == "pictureScaler" || key == "pictureDither" ||
+               key == "lockAspectOnResize" || key == "hdrToneMap" ||
+               key == "targetPeakNits" || key == "colorTemperature" ||
+               key == "pictureGamma" || key == "pictureSaturation" ||
+               key == "pictureReset") {
+        // 画质项落到 Config 后还要同步给渲染器：渲染线程逐帧只读渲染器缓存，
+        // 不会自己回查配置，漏掉这一步会表现为「设置改了但画面没变」。
+        player_.applyPictureSettings();
+    }
+}
+
 void Controller::applyPendingSkinOps() {
+    if (!pendingPageReset_.empty()) {
+        const auto page = std::move(pendingPageReset_);
+        pendingPageReset_.clear();
+        const bool ok = resetSettingsPage(page);
+        if (page == "playback") {
+            syncSetting("volume");
+            syncSetting("loopPlayback");
+        } else if (page == "picture") syncSetting("picturePreset");
+        else if (page == "panels") syncSetting("showStats");
+        else if (page == "subtitle") syncSetting("subtitleEnabled");
+        settingsFeedback_ = ok && settingsSaveSucceeded() ? "reset" : "error";
+    }
     // 皮肤切换
     if (!pendingSkinId_.empty()) {
         const std::string id = pendingSkinId_;
         pendingSkinId_.clear();
         const SettingEntry* entry = findSetting("skinId");
         if (entry && entry->write && entry->write(id)) {
+            settingsFeedback_ = settingsSaveSucceeded() ? "saved" : "error";
             LOG_INFO("Settings: skin switched to " + id);
         } else {
+            settingsFeedback_ = "error";
             LOG_WARN("Settings: skin switch failed, kept current: " + id);
         }
     }
@@ -454,7 +492,7 @@ void Controller::applyPendingSkinOps() {
         pendingHotReloadValid_ = false;
         const SettingEntry* entry = findSetting("skinHotReload");
         if (entry && entry->write) {
-            entry->write(pendingHotReload_ ? "true" : "false");
+            settingsFeedback_ = entry->write(pendingHotReload_ ? "true" : "false") && settingsSaveSucceeded() ? "saved" : "error";
         }
     }
     // 重载 / 恢复默认
@@ -466,8 +504,10 @@ void Controller::applyPendingSkinOps() {
         case PendingSkinOp::RestoreDefault:
             if (SkinManager::instance().selectSkin("cyberpunk-neon")) {
                 Config::getInstance().set(&Config::Settings::skinId, "cyberpunk-neon");
-                Config::getInstance().save();
+                settingsFeedback_ = Config::getInstance().save() ? "saved" : "error";
                 LOG_INFO("Settings: restored default skin");
+            } else {
+                settingsFeedback_ = "error";
             }
             break;
         case PendingSkinOp::None:
@@ -542,10 +582,11 @@ void Controller::renderLuaPlayer() {
 void Controller::renderSettings() {
     auto& skins = SkinManager::instance();
     if (luaBackend_ && skins.hasLuaSurface("settings")) {
+        if (!settingsModalWasOpen_) settingsFeedback_.clear();
         const auto& io = ImGui::GetIO();
         const FluxUI::Rect bounds{0.0f, 0.0f, io.DisplaySize.x, io.DisplaySize.y};
         skins.renderLuaSurface("settings", *luaBackend_, bounds, io.DeltaTime);
-        settingsModalWasOpen_ = true;
+        settingsModalWasOpen_ = showSettingsMenu_;
     }
 }
 
@@ -638,7 +679,15 @@ Controller::provideLuaData(const std::string& name) const {
         }
         return rows;
     }
+    if (name == "settingsStatus") {
+        const auto stats = settingsOnly_ ? PlayerStats{} : player_.getStats();
+        return {{{"feedback", settingsFeedback_}, {"opening", settingsModalWasOpen_ ? "false" : "true"},
+                 {"device", stats.hardwareFrameActive ? stats.hardwareDevice : ""},
+                 {"backend", stats.hardwareFrameActive ? stats.hardwareBackend : ""},
+                 {"playingVideo", !settingsOnly_ && videoWidth_ > 0 ? "true" : "false"}}};
+    }
     if (name == "settings") {
+        const auto values = Config::getInstance().get();
         // 设置项当前值：皮肤据此渲染控件初始状态，不需要自己知道默认值
         size_t count = 0;
         const SettingEntry* schema = settingsSchema(count);
@@ -660,7 +709,7 @@ Controller::provideLuaData(const std::string& name) const {
                                      entry.type == SettingType::Action  ? "action" : "text"},
                             {"group", entry.group},
                             {"section", entry.section ? entry.section : ""},
-                            {"value", entry.read ? entry.read() : std::string{}},
+                            {"value", entry.read ? entry.read(values) : std::string{}},
                             {"min", range},
                             {"max", rangeMax},
                             {"restart", entry.requiresRestart ? "true" : "false"},
@@ -858,6 +907,9 @@ void Controller::handleLuaAction(
         // 因为 processInput 的悬停/自动隐藏逻辑依赖它。
         showSettingsMenu_ = false;
         settingsModalWasOpen_ = false;
+    } else if (action == "resetSettingsPage" && showSettingsMenu_) {
+        const auto group = payload.find("group");
+        if (group != payload.end()) pendingPageReset_ = group->second;
     } else if (action == "configChanged") {
         // 设置项的唯一入口：皮肤只发 {key, value}，类型校验与落地都在 C++ 侧。
         // 这样新增设置项只需在 SettingsSchema 里登记一行，绘制代码不动。
@@ -882,30 +934,12 @@ void Controller::handleLuaAction(
         }
         if (!entry->write || !entry->write(value->second)) {
             // 非法值或落地失败（如皮肤切换失败）：保留原值，皮肤下帧重读即回弹
+            settingsFeedback_ = "error";
             LOG_WARN("Settings: rejected value for " + key->second + ": " + value->second);
             return;
         }
-        // 少数设置同时是播放器运行时状态，配置落盘之外还要同步到当前会话
-        if (key->second == "loopPlayback") {
-            player_.setLoopPlayback(Config::getInstance().get().loopPlayback);
-        } else if (key->second == "subtitleEnabled") {
-            setSubtitleEnabled(Config::getInstance().get().subtitleEnabled);
-        } else if (key->second == "volume") {
-            player_.setVolume(Config::getInstance().get().volume);
-        } else if (key->second == "showMediaInfo" || key->second == "showStats") {
-            // 面板显隐同时驱动运行时开关，否则设置里打开了当前会话也看不到
-            showMediaInfo_ = Config::getInstance().get().showMediaInfo;
-            showStats_ = Config::getInstance().get().showStats;
-        } else if (key->second == "picturePreset" || key->second == "aspectMode" ||
-                   key->second == "pictureScaler" || key->second == "pictureDither" ||
-                   key->second == "lockAspectOnResize" || key->second == "hdrToneMap" ||
-                   key->second == "targetPeakNits" || key->second == "colorTemperature" ||
-                   key->second == "pictureGamma" || key->second == "pictureSaturation" ||
-                   key->second == "pictureReset") {
-            // 画质项落到 Config 后还要同步给渲染器：渲染线程逐帧只读渲染器缓存，
-            // 不会自己回查配置，漏掉这一步会表现为「设置改了但画面没变」。
-            player_.applyPictureSettings();
-        }
+        settingsFeedback_ = settingsSaveSucceeded() ? "saved" : "error";
+        syncSetting(key->second);
     } else if (action == "browsePath") {
         // 路径选择框归 C++：tinyfd 是宿主能力。弹哪种选择器由 Schema 的 pathKind 决定，
         // 皮肤只发 {key}，不需要知道自己这一项是文件还是目录。
@@ -919,7 +953,7 @@ void Controller::handleLuaAction(
             return;
         }
         // 以当前值为起点，方便在已有目录/文件附近继续找
-        const std::string current = entry->read ? entry->read() : std::string{};
+        const std::string current = entry->read ? entry->read(Config::getInstance().get()) : std::string{};
         const char* picked = nullptr;
         if (entry->pathKind == PathKind::Directory) {
             const auto title = translateUi(entry->pickerTitle ? entry->pickerTitle : "Select Directory");
@@ -947,6 +981,7 @@ void Controller::handleLuaAction(
         }
         if (!picked) return;   // 用户取消
         if (entry->write && entry->write(picked)) {
+            settingsFeedback_ = settingsSaveSucceeded() ? "saved" : "error";
             LOG_INFO(std::string("Settings: ") + key->second + " set by path picker");
         }
     } else if (action == "browseFolder") {

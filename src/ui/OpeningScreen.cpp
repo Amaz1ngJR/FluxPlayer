@@ -31,7 +31,7 @@
 
 #include <atomic>
 #include <chrono>
-#include <cmath>
+#include <filesystem>
 #include <thread>
 
 namespace FluxPlayer {
@@ -44,8 +44,7 @@ OpeningScreen::OpeningScreen(UiContext& ui, Player& player)
 // 出线定义：此处 ImGuiBackend 是完整类型，unique_ptr 的 delete 才能生成。
 OpeningScreen::~OpeningScreen() = default;
 
-void OpeningScreen::renderSplashFrame(const std::string& mediaPath, const std::string& phase,
-                                      bool canCancel) {
+void OpeningScreen::renderSplashFrame(const std::string& phase, bool canCancel) {
     Window* w = ui_.window();
     if (!w) return;
 
@@ -57,27 +56,39 @@ void OpeningScreen::renderSplashFrame(const std::string& mediaPath, const std::s
     auto snap = SkinManager::instance().current();
     ImGuiIO& io = ImGui::GetIO();
 
-    // 皮肤实现 opening surface 时由它绘制 splash；没有就是空屏。
-    // 数据供给在这里临时挂上：splash 期间 Controller 尚未存在，没有第二个消费者。
+    if (canCancel && ImGui::IsKeyPressed(ImGuiKey_Escape, false)) cancelRequested_ = true;
+
+    // The neon skin owns its cancel control. Keep the host button for other
+    // skins and for frames in which Lua rendering fails.
+    bool skinCancel = false;
     if (snap && luaBackend_) {
-        SkinManager::instance().setLuaDataProvider(
-            [&mediaPath, &phase, this](const std::string& name) {
-                if (name != "opening") return std::vector<std::unordered_map<std::string, std::string>>{};
-                char elapsed[32];
-                std::snprintf(elapsed, sizeof(elapsed), "%.3f", ImGui::GetTime() - startedAt_);
-                return std::vector<std::unordered_map<std::string, std::string>>{{
-                    {"mediaPath", mediaPath},
-                    {"phase", phase},
-                    {"elapsed", elapsed},
-                    {"needsExtract", MediaSource::needsCapture(mediaPath) ? "true" : "false"},
-                }};
-            });
-        SkinManager::instance().renderLuaSurface("opening", *luaBackend_,
+        auto& skins = SkinManager::instance();
+        skins.setLuaDataProvider([&](const std::string& name) {
+            using Rows = std::vector<std::unordered_map<std::string, std::string>>;
+            if (name == "openingCancel") {
+                skinCancel = true;
+                return Rows{{{"enabled", canCancel ? "true" : "false"},
+                             {"pending", cancelRequested_ ? "true" : "false"}}};
+            }
+            if (name != "opening") return Rows{};
+            return Rows{{{"mediaPath", source_.label}, {"phase", phase},
+                         {"elapsed", std::to_string(glfwGetTime() - startedAt_)},
+                         {"needsExtract", needsExtract_ ? "true" : "false"},
+                         {"network", source_.network ? "true" : "false"},
+                         {"bilibili", source_.bilibili ? "true" : "false"},
+                         {"fileBytes", std::to_string(fileBytes_.load())}}};
+        });
+        skins.setLuaActionHandler([&](const std::string& action, const auto&) {
+            if (canCancel && action == "cancelOpening") cancelRequested_ = true;
+        });
+        const bool rendered = skins.renderLuaSurface("opening", *luaBackend_,
             {0.0f, 0.0f, io.DisplaySize.x, io.DisplaySize.y}, io.DeltaTime);
-        SkinManager::instance().setLuaDataProvider({});
+        skins.setLuaActionHandler({});
+        skins.setLuaDataProvider({});
+        if (!rendered) skinCancel = false;
     }
 
-    if (canCancel) {
+    if (canCancel && !skinCancel) {
         const auto label = translateUi(cancelRequested_ ? "Cancelling..." : "Cancel and return (Esc)");
         ImGui::SetNextWindowPos({io.DisplaySize.x * 0.5f, io.DisplaySize.y - 24.0f},
                                 ImGuiCond_Always, {0.5f, 1.0f});
@@ -85,7 +96,7 @@ void OpeningScreen::renderSplashFrame(const std::string& mediaPath, const std::s
                          ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) {
             if (cancelRequested_) {
                 ImGui::TextUnformatted(label.c_str());
-            } else if (ImGui::Button(label.c_str()) || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+            } else if (ImGui::Button(label.c_str())) {
                 cancelRequested_ = true;
             }
         }
@@ -135,16 +146,18 @@ OpeningResult OpeningScreen::run(const std::string& mediaPath) {
         LOG_INFO(std::string("OpeningScreen Player state -> ") + name);
     });
 
-    const bool needsExtract = MediaSource::needsCapture(mediaPath);
-    startedAt_ = ImGui::GetTime();
+    source_ = describeOpeningSource(mediaPath);
+    needsExtract_ = MediaSource::needsCapture(mediaPath);
+    fileBytes_ = 0;
+    startedAt_ = glfwGetTime();
 
     // 1) 渲染一帧 splash 给用户看
-    renderSplashFrame(mediaPath, needsExtract ? "RESOLVING SOURCE..." : "OPENING MEDIA STREAM...");
+    renderSplashFrame(needsExtract_ ? "RESOLVING SOURCE..." : "OPENING MEDIA STREAM...");
 
     if (stopped()) return result;
 
     // 2) 网页 URL：先在主线程登录，再在 worker 上提取。已有 cookie 也不跳过窗口。
-    if (needsExtract) {
+    if (needsExtract_) {
         LOG_INFO("OpeningScreen: 网页地址，打开登录窗口");
         const auto login = WebLogin::showLoginDialog(mediaPath);
         if (ui_.shouldClose()) { result.windowClosed = true; return result; }
@@ -166,7 +179,7 @@ OpeningResult OpeningScreen::run(const std::string& mediaPath) {
                 return result;
             }
         }
-        renderSplashFrame(mediaPath, "RESOLVING SOURCE...");
+        renderSplashFrame("RESOLVING SOURCE...");
         if (stopped()) return result;
 
         std::atomic<int> extractDone{0}; // 0=running, 1=ok, 2=fail
@@ -191,14 +204,14 @@ OpeningResult OpeningScreen::run(const std::string& mediaPath) {
         });
 
         while (extractDone.load(std::memory_order_acquire) == 0) {
-            renderSplashFrame(mediaPath, "RESOLVING SOURCE...");
+            renderSplashFrame("RESOLVING SOURCE...");
             if (stopped()) extractCancelled.store(true, std::memory_order_release);
             if (result.windowClosed) break;
             std::this_thread::sleep_for(std::chrono::milliseconds(16));
         }
         worker.join();
 
-        if (!stopped()) renderSplashFrame(mediaPath, "RESOLVING SOURCE...");
+        if (!stopped()) renderSplashFrame("RESOLVING SOURCE...");
         if (stopped()) return result;
         if (extractDone.load() != 1) {
             result.errorMessage = extractError.empty() ? "流提取失败" : extractError;
@@ -207,7 +220,7 @@ OpeningResult OpeningScreen::run(const std::string& mediaPath) {
         // 注入预提取结果，下面 player.open 不再触发 浏览器捕获
         player_.setPreExtractedInfo(mediaPath, info);
 
-        renderSplashFrame(mediaPath, "OPENING MEDIA STREAM...");
+        renderSplashFrame("OPENING MEDIA STREAM...");
         if (stopped()) return result;
     }
 
@@ -224,6 +237,12 @@ OpeningResult OpeningScreen::run(const std::string& mediaPath) {
         std::thread worker;
         try {
             worker = std::thread([&] {
+                // Keep filesystem access off the render thread, including network mounts.
+                if (!source_.network) {
+                    std::error_code ec;
+                    const auto bytes = std::filesystem::file_size(std::filesystem::u8path(mediaPath), ec);
+                    if (!ec) fileBytes_ = bytes;
+                }
                 prepared = player_.prepareOpenInput(mediaPath, error);
                 done.store(true, std::memory_order_release);
             });
@@ -232,13 +251,13 @@ OpeningResult OpeningScreen::run(const std::string& mediaPath) {
             return result;
         }
         while (!done.load(std::memory_order_acquire)) {
-            renderSplashFrame(mediaPath, "OPENING MEDIA STREAM...");
+            renderSplashFrame("OPENING MEDIA STREAM...");
             if (stopped()) player_.cancelOpenPreparation();
             if (result.windowClosed) break;
             std::this_thread::sleep_for(std::chrono::milliseconds(16));
         }
         worker.join();
-        if (!stopped()) renderSplashFrame(mediaPath, "OPENING MEDIA STREAM...");
+        if (!stopped()) renderSplashFrame("OPENING MEDIA STREAM...");
         if (stopped()) return result;
         if (!prepared) { result.errorMessage = error; return result; }
     }
@@ -255,7 +274,7 @@ OpeningResult OpeningScreen::run(const std::string& mediaPath) {
         return result;
     }
 
-    renderSplashFrame(mediaPath, "READY", false);
+    renderSplashFrame("READY", false);
     if (ui_.shouldClose()) { result.windowClosed = true; return result; }
 
     result.success = true;

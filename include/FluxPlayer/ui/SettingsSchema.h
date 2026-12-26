@@ -10,6 +10,7 @@
 
 #pragma once
 
+#include "FluxPlayer/utils/Config.h"
 #include <string>
 
 namespace FluxPlayer {
@@ -74,7 +75,7 @@ struct SettingEntry {
     /// 是否需要重启才生效（皮肤据此显示提示）
     bool requiresRestart = false;
     /// 取值；返回当前值的字符串形式（布尔返回 "true"/"false"）
-    std::string (*read)();
+    std::string (*read)(const Config::Settings&);
     /// 落地；返回 false 表示值非法或落地失败（例如皮肤切换失败），调用方保留原值
     bool (*write)(const std::string& value);
     /// 副作用的额外说明，供皮肤在设置项下方展示（可为空）
@@ -106,5 +107,9 @@ const SettingEntry* settingsSchema(size_t& count);
  * @return 未注册的 key 返回 nullptr
  */
 const SettingEntry* findSetting(const std::string& key);
+
+// Run after the Lua render callback, since appearance changes may reload the skin.
+bool resetSettingsPage(const std::string& group);
+bool settingsSaveSucceeded();
 
 } // namespace FluxPlayer

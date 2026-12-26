@@ -88,6 +88,11 @@ public:
     /// 清空全部历史（写入空数组，保留文件）
     static bool clear(std::string* error = nullptr);
 
+    /// 返回已有缩略图的本地路径，未缓存时为空。文件名一律由原始媒体路径计算。
+    static std::string thumbnailFor(const std::string& mediaPath);
+    /// 与删除、淘汰共用历史锁，避免后台任务在清空历史后重新创建文件。
+    static bool saveThumbnail(const std::string& mediaPath, const std::string& jpeg);
+
     /// 由 path 计算稳定 id（供 UI 与 record 共用，保证一致）
     static std::string makeId(const std::string& path);
 

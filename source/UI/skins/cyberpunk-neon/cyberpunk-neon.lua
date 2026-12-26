@@ -67,13 +67,13 @@ local skin = {
         dockEdge = { "rgba(0, 232, 255, 0)", "#00E8FF", "#A855FF", "rgba(255, 61, 242, 0)" },
         panelHeader = { "rgba(0, 232, 255, 0)", "rgba(0, 232, 255, 0.80)", "rgba(168, 85, 255, 0.80)", "rgba(255, 61, 242, 0)" },
         homeRail = { "rgba(0, 232, 255, 0)", "#00E8FF", "#2DA7FF", "#A855FF", "rgba(255, 61, 242, 0)" },
-        homeCyanBorder = { "rgba(0, 232, 255, 0.95)", "rgba(0, 170, 218, 0.50)", "rgba(0, 232, 255, 0.12)" },
-        homeVioletBorder = { "rgba(168, 85, 255, 0.16)", "rgba(168, 85, 255, 0.65)", "#FF3DF2" },
+        homeCyanBorder = { "#06EDFF", "#168CD9", "#36428B" },
+        homeVioletBorder = { "#6255CD", "#A855FF", "#EC4DE8" },
         homeEnergy = { "rgba(0, 232, 255, 0)", "#00E8FF", "#EAF8FF", "#A855FF", "rgba(168, 85, 255, 0)" },
         homeBridge = { "rgba(0, 232, 255, 0.50)", "rgba(168, 85, 255, 0.50)" },
         homeRailPositions = { 0, 0.18, 0.52, 0.78, 1 },
-        homeCyanBorderPositions = { 0, 0.60, 1 },
-        homeVioletBorderPositions = { 0, 0.40, 1 },
+        homeCyanBorderPositions = { 0, 0.52, 1 },
+        homeVioletBorderPositions = { 0, 0.50, 1 },
         homeEnergyPositions = { 0, 0.20, 0.50, 0.80, 1 },
     },
     -- metrics 是 C++ 唯一读取的几何来源（用于 ApplyImGuiStyle 设置 ImGui 全局样式）。
@@ -84,77 +84,8 @@ local skin = {
         opacity = { popup = 0.96 },
     },
     surfaces = {
-        home = {
-            cardPaddingX = 32,
-            cardPaddingY = 28,
-            panelTopRailHeight = 4,
-            panelBottomRailHeight = 3,
-            innerBorderInset = 6,
-            cornerLength = 24,
-            cornerThickness = 2.5,
-            titleToActionGap = 18,
-            localButtonW = 320,
-            localButtonH = 48,
-            sectionGap = 12,
-            separatorWidthRatio = 0.6,
-            separatorOffsetY = 4,
-            separatorAfterGap = 5,
-            urlLabelGap = 4,
-            urlButtonW = 90,
-            urlRowGap = 8,
-            urlFramePaddingX = 14,
-            urlFramePaddingY = 10,
-            errorGap = 8,
-            footerBottomGap = 4,
-            loginModalW = 440,
-            loginButtonH = 30,
-            loginStoredButtonW = 140,
-            loginRetryButtonW = 110,
-            loginOpenButtonW = 120,
-            loginChoiceButtonW = 150,
-            gridHorizonRatio = 0.42,
-            gridRows = 16,
-            gridColumns = 18,
-            scanlineStep = 3,
-            screenTopRailHeight = 3,
-            screenBottomRailHeight = 2,
-            particleCount = 60,
-            particleRadius = 1.2,
-            titleAreaH = 176,
-            panelGapRatio = 0.039,
-            sidePadRatio = 0.067,
-            bottomPad = 106,
-            leftPanelRatio = 0.55,
-            minPanelAreaW = 400,
-            minPanelH = 200,
-            emblemY = 86,
-            titleInset = 68,
-            subtitleY = 122,
-            leftPanelCut = 32,
-            rightPanelCut = 28,
-            backgroundRailH = 2.5,
-            cornerLong = 56,
-            cornerShort = 38,
-            cornerInset = 28,
-            statusTopInsetX = 48,
-            statusTopY = 16,
-            statusBottomInsetX = 102,
-            statusBottomY = 18,
-        },
-        opening = {
-            maxWidthRatio = 0.7,
-            overlayAlpha = 0.78,
-            titlePx = 28,
-            titleOffsetY = 22,
-            phaseOffsetY = 78,
-            sourceOffsetY = 108,
-            dotsBottomOffset = 36,
-            dotsGap = 14,
-            dotRadius = 4,
-            cornerLength = 18,
-            cornerThickness = 1.5,
-            redrawIntervalMs = 100,
-        },
+        home = {},
+        opening = {},
         player = {
             dockPaddingX = 8,
             dockPaddingY = 4,
@@ -181,48 +112,11 @@ local skin = {
             brightnessPopupGap = 8,
         },
         settings = {
-            maxWidth = 920,
-            maxHeight = 640,
-            widthRatio = 0.92,
-            heightRatio = 0.88,
+            maxWidth = 952,
+            maxHeight = 678,
             overlayAlpha = 0.59,
-            panelAlpha = 0.97,
+            navWidth = 196,
             paddingX = 24,
-            paddingY = 18,
-            itemGapX = 10,
-            itemGapY = 8,
-            sectionGap = 6,
-            sectionLabelGap = 2,
-            footerReserve = 80,
-            titleRailGap = 4,
-            titleRailHeight = 2,
-            navWidth = 136,
-            navGap = 16,
-            navButtonH = 34,
-            navButtonGap = 6,
-            navHintGap = 40,       -- 最后一个导航按钮到说明块的间距（版式图 390→424）
-            navHintBlockH = 68,    -- 每页说明块高度（页名 + 两行正文）
-            scrollBarW = 14,       -- 内容区右侧为滚动条预留的宽度
-            closeButtonW = 28,
-            closePaddingX = 4,
-            closePaddingY = 2,
-            comboPaddingX = 10,
-            comboPaddingY = 8,
-            actionPaddingX = 12,
-            actionPaddingY = 10,
-            mediumFieldRatio = 0.55,
-            wideFieldRatio = 0.75,
-            pathFieldRatio = 0.62,
-            compactFieldRatio = 0.3,
-            logLevelFieldRatio = 0.4,
-            activeCardH = 64,
-            activeCardPadding = 12,
-            activeCardTextGap = 2,
-            activeCardAfterGap = 10,
-            statusBarH = 32,
-            statusDotInsetX = 12,
-            statusDotRadius = 4,
-            statusTextInsetX = 24,
         },
         subtitle = {
             bottomMarginWithUi = 104,
@@ -270,255 +164,6 @@ local function viewport(w, h)
     local function Y(value) return oy + value * scale end
     local function S(value) return value * scale end
     return scale, X, Y, S
-end
-
-local function text(value, color, size, x, y, width, height, align, ellipsis)
-    -- Keep small-window labels readable while preserving the design scale for large viewports.
-    local readableSize = size >= 24 and math.max(size, 30) or math.max(size, 13)
-    return ui.text { content = value, color = color, size = readableSize, x = x, y = y,
-                     width = width, height = height, absolute = true,
-                     textAlign = align or "left", ellipsis = ellipsis or false }
-end
-
-local function center_text(value, color, size, x, y, width, height)
-    return text(value, color, size, x, y, width, height, "center")
-end
-
-local function rect(color, x, y, width, height, radius, opacity)
-    return ui.rect { color = color, x = x, y = y, width = width, height = height,
-                     rounding = radius or 3, opacity = opacity or 1, absolute = true }
-end
-
-local function line(color, x1, y1, x2, y2, thickness)
-    return ui.line { color = color, x = x1, y = y1, x2 = x2 - x1, y2 = y2 - y1,
-                     width = math.abs(x2 - x1), height = math.abs(y2 - y1),
-                     absolute = true, thickness = thickness or 1 }
-end
-
-local function render_home()
-    local width, height = ui.getWindowSize()
-    local _, X, Y, S = viewport(width, height)
-    local function F(value)
-        return math.max(S(value), value <= 10 and 12 or 13)
-    end
-    local history = ui.getData("history") or {}
-    local hardwareRows = ui.getData("hardware") or {}
-    local hardware = hardwareRows[1] or {}
-    local children = {}
-    local time = ui.getTime()
-    local pulse = 0.72 + 0.28 * (0.5 + 0.5 * math.sin(time * skin.motion.pulseSpeed))
-
-    -- Background fills the viewport; all decorative/content geometry uses the 1440x900 design grid.
-    children[#children + 1] = ui.radialGradient {
-        cx = 0.5, cy = 0.42, radiusRatio = 0.7,
-        colorCenter = "bgRadialCenter",
-        colorMiddle = "bgRadialMiddle",
-        colorOuter = "bgRadialOuter",
-        middleStop = 0.55,
-        x = 0, y = 0, width = width, height = height,
-        absolute = true
-    }
-
-    -- Peripheral frame and the missing diagonal corner joins.
-    local stroke = math.max(1, S(1.5))
-    local function add_line(color, x1, y1, x2, y2, thickness)
-        children[#children + 1] = line(color, X(x1), Y(y1), X(x2), Y(y2), math.max(1, S(thickness or 1)))
-    end
-    local function add_gradient_line(gradient, x1, y1, x2, y2, thickness, glow, phase, gradientStart, gradientEnd)
-        children[#children + 1] = ui.gradientLine {
-            gradient = gradient, x = X(x1), y = Y(y1), x2 = X(x2) - X(x1), y2 = Y(y2) - Y(y1),
-            width = math.abs(X(x2) - X(x1)), height = math.max(1, math.abs(Y(y2) - Y(y1))),
-            thickness = math.max(1, S(thickness or 1)), glow = glow or 0, phase = phase or 0,
-            gradientStart = gradientStart or 0, gradientEnd = gradientEnd or 1, absolute = true
-        }
-    end
-    add_gradient_line("homeRail", 0, 2, 1440, 2, 2.5, 0.75 * pulse, 0)
-    add_gradient_line("homeRail", 0, 898, 1440, 898, 2.5, 0.75 * pulse, 0)
-    add_line("linePrimary", 28, 28, 84, 28, 1.5); add_line("linePrimary", 84, 28, 100, 44, 1.5)
-    add_line("linePrimary", 1412, 28, 1356, 28, 1.5); add_line("linePrimary", 1356, 28, 1340, 44, 1.5)
-    add_line("linePrimary", 28, 872, 84, 872, 1.5); add_line("linePrimary", 84, 872, 100, 856, 1.5)
-    add_line("linePrimary", 1412, 872, 1356, 872, 1.5); add_line("linePrimary", 1356, 872, 1340, 856, 1.5)
-    add_line("accentPrimary", 28, 58, 66, 58, 1.5); add_line("accentPrimary", 1374, 58, 1412, 58, 1.5)
-    add_line("accentPrimary", 28, 842, 66, 842, 1.5); add_line("accentPrimary", 1374, 842, 1412, 842, 1.5)
-    children[#children + 1] = text(ui.tr("FLUX / LAUNCH CONSOLE"), "textTopStatus", F(9), X(48), Y(10), S(310), S(20), "left")
-    children[#children + 1] = text(ui.tr("SOURCE LINK // READY"), "textTopStatus", F(9), X(1110), Y(10), S(282), S(20), "right")
-
-    -- Header emblem: center (720,86), using logo image
-    -- Outer scanning ring
-    children[#children + 1] = ui.circleDashed { centerX = X(720), centerY = Y(86), radius = S(38),
-        dashOn = S(2), dashOff = S(8), thickness = math.max(1, S(1.2)), phase = time * 0.28,
-        glow = 0.45 * pulse, color = "linePrimary", opacity = 0.50, absolute = true }
-
-    -- Logo image centered at (720, 86), size 72x72
-    children[#children + 1] = ui.image {
-        path = ui.getAssetPath("logo.png") or "",
-        x = X(684), y = Y(50), width = S(72), height = S(72),
-        opacity = 0.9,
-        absolute = true
-    }
-
-    children[#children + 1] = text("FLUX", "textPrimary", S(38), X(504), Y(58), S(150), S(44), "right")
-    children[#children + 1] = text("PLAYER", "textPrimary", S(38), X(786), Y(58), S(190), S(44), "left")
-    children[#children + 1] = center_text("// By Amaz1ng v" .. app.version .. " //", "textPanelDescription", S(10), X(570), Y(113), S(300), S(20))
-    add_gradient_line("homeEnergy", 484, 140, 608, 140, 1.5, 0.85 * pulse, 0, 0.00, 0.263)
-    add_gradient_line("homeEnergy", 832, 140, 956, 140, 1.5, 0.85 * pulse, 0, 0.737, 1.00)
-    children[#children + 1] = rect("accentPrimary", X(717), Y(137), S(6), S(6), S(3), 1)
-
-    -- Exact panel boxes from mockup_home.svg, with horizontal border gradients and soft glow.
-    children[#children + 1] = ui.gradientPanel { gradient = "homeCyanBorder", color = "bgPanel", x = X(96), y = Y(186),
-        width = S(700), height = S(612), cutLeft = S(32), cutRight = S(34), cutY = S(34), absolute = true,
-        thickness = math.max(1.5, S(2)), glow = 0.62 * pulse }
-    children[#children + 1] = ui.panel { border = "lineCyanDim", x = X(110), y = Y(200),
-        width = S(672), height = S(584), cutLeft = S(32), cutRight = S(34), cutY = S(34),
-        fill = false, absolute = true, thickness = math.max(1, S(1)) }
-    -- Left panel inner accent highlights
-    add_line("accentPrimary", 142, 200, 290, 200, 2)
-    add_line("accentPrimary", 110, 234, 110, 320, 2)
-    add_line("accentPrimary", 750, 784, 610, 784, 1.5)
-    add_line("accentPrimary", 782, 750, 782, 660, 1.5)
-
-    children[#children + 1] = ui.gradientPanel { gradient = "homeVioletBorder", color = "bgPanel", x = X(856), y = Y(186),
-        width = S(488), height = S(612), cutLeft = S(20), cutRight = S(28), cutY = S(34), absolute = true,
-        thickness = math.max(1.5, S(2)), glow = 0.62 * pulse }
-    children[#children + 1] = ui.panel { border = "borderVioletDim", x = X(870), y = Y(200),
-        width = S(460), height = S(584), cutLeft = S(20), cutRight = S(28), cutY = S(34),
-        fill = false, absolute = true, thickness = math.max(1, S(1)) }
-    -- Right panel inner accent highlights
-    add_line("accentSecondary", 890, 200, 1040, 200, 2)
-    add_line("accentSecondary", 870, 234, 870, 310, 2)
-    add_line("accentTertiary", 1302, 784, 1160, 784, 1.5)
-    add_line("accentTertiary", 1330, 750, 1330, 670, 1.5)
-
-    add_gradient_line("homeBridge", 800, 479, 856, 479, 2, 0.75 * pulse, 0)
-    -- Bridge connector dots
-    children[#children + 1] = rect("accentPrimary", X(797), Y(476), S(6), S(6), S(3), 0.52)
-    children[#children + 1] = rect("accentSecondary", X(853), Y(476), S(6), S(6), S(3), 0.52)
-
-    -- Left: MEDIA SOURCE.
-    children[#children + 1] = text(ui.tr("01 / MEDIA SOURCE"), "accentPrimary", S(11), X(150), Y(210), S(596), S(20), "left")
-    children[#children + 1] = text(ui.tr("Select or stream your media file"), "textPanelDescription", S(12), X(150), Y(232), S(596), S(20), "left")
-    -- OPEN LOCAL FILE button with leading dot decoration
-    children[#children + 1] = rect("accentPrimary", X(159), Y(291), S(8), S(8), S(4), 0.85)
-    children[#children + 1] = ui.button { text = ui.tr(">  OPEN LOCAL FILE"), action = "openLocalFile", theme = "primary", background = "bgLocalButton",
-        x = X(150), y = Y(282), width = S(596), height = S(52), size = F(15), rounding = S(3), absolute = true }
-    children[#children + 1] = ui.rect { color = "accentPrimary", x = X(150), y = Y(282), width = S(596), height = S(52),
-        rounding = S(3), opacity = 0.08 * pulse, absolute = true }
-    children[#children + 1] = ui.rect { color = "accentPrimary", x = X(150), y = Y(282), width = S(596), height = S(52),
-        rounding = S(3), opacity = 0.24 * pulse, outline = true, thickness = math.max(1, S(1.5)), absolute = true }
-    children[#children + 1] = center_text(ui.tr("or drag & drop a file here"), "textMuted", S(11), X(150), Y(338), S(580), S(22))
-    -- 合并与离线超分为同级工具入口，保留原有媒体入口。
-    children[#children + 1] = ui.button { text = ui.tr("+ MERGE VIDEOS"), action = "openMerge", theme = "secondary", background = "bgMergeButton",
-        x = X(150), y = Y(376), width = S(290), height = S(52), size = F(13), rounding = S(3), absolute = true }
-    children[#children + 1] = ui.button { text = ui.tr("VIDEO SUPER RESOLUTION"), action = "openSuperResolution", theme = "secondary", background = "bgMergeButton",
-        x = X(456), y = Y(376), width = S(290), height = S(52), size = F(13), rounding = S(3), absolute = true }
-    -- 与本地文件入口的视觉反馈一致：只显示当前悬停按钮的左上角圆点。
-    local toolMouse = ui.getInput()
-    for _, toolX in ipairs({150, 456}) do
-        if toolMouse.x >= X(toolX) and toolMouse.x < X(toolX + 290)
-            and toolMouse.y >= Y(376) and toolMouse.y < Y(428) then
-            children[#children + 1] = rect("accentSecondary", X(toolX + 9), Y(385), S(8), S(8), S(4), 0.85)
-        end
-    end
-    add_line("lineCyanHalf", 168, 450, 712, 450, 1)
-    children[#children + 1] = center_text(ui.tr("02 / NETWORK STREAM"), "textSection", S(10), X(168), Y(458), S(544), S(22))
-    children[#children + 1] = ui.input { id = "url", stateKey = "url", value = state.get("url") or "",
-        placeholder = ui.tr("rtsp://... or https://..."), x = X(150), y = Y(490), width = S(500), height = S(38), size = F(11),
-        rounding = S(3), background = "bgField", border = "accentPrimary", borderOpacity = 0.40, textColor = "textFieldHint", absolute = true }
-    children[#children + 1] = ui.button { text = ui.tr("OPEN URL"), action = "playUrl", payload = { url = state.get("url") or "" },
-        theme = "secondary", background = "accentSecondary", backgroundOpacity = 0.08,
-        hoverBackgroundOpacity = 0.16, hoverTextColor = "textPrimary",
-        x = X(660), y = Y(490), width = S(86), height = S(38), size = F(12), rounding = S(3), absolute = true }
-
-    -- Settings gear icon using new gearIcon widget (SVG line 151-155): 38x38 box centered at x=425, y=560.5
-    -- Background box
-    children[#children + 1] = rect("accentPrimary", X(406), Y(540), S(38), S(38), S(3), 0.06)
-    children[#children + 1] = ui.rect { color = "accentPrimary", x = X(406), y = Y(540), width = S(38), height = S(38),
-        rounding = S(3), opacity = 1, outline = true, thickness = S(1.5), absolute = true }
-    -- Gear icon
-    children[#children + 1] = ui.gearIcon { centerX = X(425), centerY = Y(560.5), size = S(38),
-        color = "accentPrimary", opacity = 0.85, absolute = true }
-    -- Clickable button overlay (transparent)
-    children[#children + 1] = ui.button { text = "", action = "openSettings", theme = "primary",
-        x = X(406), y = Y(540), width = S(38), height = S(38), size = F(10), rounding = S(3), absolute = true }
-    add_line("lineCyanHalf", 168, 600, 712, 600, 1)
-    children[#children + 1] = center_text(ui.tr("03 / HARDWARE INFO"), "textSection", S(10), X(168), Y(606), S(544), S(24))
-    children[#children + 1] = rect("bgField", X(150), Y(640), S(596), S(92), S(3), 0.85)
-
-    -- Line 1: Decoder with status indicator
-    children[#children + 1] = text(ui.tr("Decoder:"), "textMuted", S(10), X(164), Y(646), S(76), S(20), "left")
-    children[#children + 1] = text(hardware.decoder or ui.tr("Software decode"), "accentPrimary", S(10), X(240), Y(646), S(290), S(20), "left")
-    if hardware.enabled then
-        children[#children + 1] = rect("stateSuccess", X(530), Y(653), S(5), S(5), S(2.5), 1)
-        children[#children + 1] = text(ui.tr("Enabled"), "stateSuccess", S(9), X(540), Y(646), S(50), S(20), "left")
-    end
-
-    -- Line 2: Hardware device
-    children[#children + 1] = text(ui.tr("Device:"), "textMuted", S(10), X(164), Y(666), S(76), S(20), "left")
-    children[#children + 1] = text(hardware.device or ui.tr("Unknown"), "accentSecondary", S(10), X(240), Y(666), S(400), S(20), "left")
-
-    -- Line 3: Performance tier with progress bar
-    children[#children + 1] = text(ui.tr("Tier:"), "textMuted", S(10), X(164), Y(686), S(76), S(20), "left")
-    children[#children + 1] = text(hardware.tier or ui.tr("Unknown"), "textPrimary", S(10), X(240), Y(686), S(90), S(20), "left")
-    local tierPercent = tonumber(hardware.tierPercent) or 80
-    children[#children + 1] = rect("accentPrimary", X(330), Y(692), S(80), S(12), S(2), 0.15)
-    children[#children + 1] = rect("accentPrimary", X(330), Y(692), S(80 * tierPercent / 100), S(12), S(2), 0.45)
-    children[#children + 1] = center_text(tierPercent .. "%", "textPrimary", S(9), X(330), Y(688), S(80), S(16))
-
-    -- Line 4: Max speed support
-    children[#children + 1] = text(ui.tr("Speed:"), "textMuted", S(10), X(164), Y(706), S(76), S(20), "left")
-    children[#children + 1] = text("1080p → " .. (hardware.speed1080 or "2") .. "x", "accentPrimary", S(10), X(240), Y(706), S(100), S(20), "left")
-    children[#children + 1] = text("|", "textMuted", S(10), X(340), Y(706), S(20), S(20), "center")
-    children[#children + 1] = text("4K → " .. (hardware.speed4k or "2") .. "x", "accentSecondary", S(10), X(360), Y(706), S(90), S(20), "left")
-
-    children[#children + 1] = center_text("MP4  MKV  AVI  MOV  FLV  WebM  RTSP  RTMP  HTTP  HLS", "textSection", S(10), X(150), Y(738), S(596), S(24))
-
-    -- Right: WATCH HISTORY.
-    children[#children + 1] = text(ui.tr("WATCH HISTORY"), "accentSecondary", S(11), X(898), Y(210), S(414), S(20), "left")
-    add_line("borderVioletDim", 898, 236, 1312, 236, 1)
-    local rowY = 266
-    local maxRows = math.min(#history, 9)
-    for i = 1, maxRows do
-        local entry = history[i]
-        -- Fade out effect for items beyond 3
-        local titleColor = i <= 3 and "textHistoryTitle" or "textHistoryDisabled"
-
-        -- Row number in muted color with sequence formatting (x=898)
-        children[#children + 1] = text(string.format("%02d", i), i <= 3 and "textFieldHint" or "textDisabled", S(9), X(898), Y(rowY), S(20), S(20), "left")
-        -- Let the renderer measure the title and cut only on a UTF-8 boundary.
-        local titleText = "> " .. (entry.title or entry.path)
-        children[#children + 1] = text(titleText, titleColor, S(12), X(918), Y(rowY), S(360), S(20), "left", true)
-        -- Invisible button for title click area
-        children[#children + 1] = ui.button { text = "", action = "replayHistory", payload = { path = entry.path or "" },
-            theme = "primary", x = X(918), y = Y(rowY - 2), width = S(360), height = S(24), size = F(12), rounding = 0, absolute = true }
-        -- Delete button (×) at x=1322 right-aligned
-        children[#children + 1] = text("×", "stateError", S(11), X(1300), Y(rowY), S(22), S(20), "right")
-        -- Invisible button for delete click area
-        children[#children + 1] = ui.button { text = "", action = "removeHistory", payload = { id = entry.id or "" },
-            theme = "danger", x = X(1300), y = Y(rowY - 2), width = S(22), height = S(24), size = F(11), rounding = 0, absolute = true }
-        -- Time and source info on second line (x=918)
-        children[#children + 1] = text((entry.progressText or entry.duration or "--:--") .. "  ·  " .. (entry.source or "local"),
-            i <= 3 and "textFieldHint" or "textDisabled", S(10), X(918), Y(rowY + 18), S(370), S(18), "left")
-        local progress = tonumber(entry.progress) or 0
-        if progress > 0 then
-            add_line("accentPrimary", 918, rowY + 40, 918 + 360 * progress, rowY + 40, 2)
-        end
-        -- Separator line - using dim color matching SVG's #2A3E54 (line 218, 224, 230)
-        add_line("textSeparator", 898, rowY + 48, 1312, rowY + 48, 1)
-        rowY = rowY + 52
-    end
-    if #history == 0 then
-        children[#children + 1] = center_text(ui.tr("No history yet"), "textMuted", S(11), X(898), Y(360), S(414), S(24))
-    end
-    children[#children + 1] = ui.button { text = ui.tr("CLEAR ALL"), action = "clearHistory", theme = "secondary",
-        background = "accentSecondary", backgroundOpacity = 0.08, hoverBackgroundOpacity = 0.16,
-        borderOpacity = 0.60, hoverTextColor = "textPrimary",
-        x = X(898), y = Y(740), width = S(414), height = S(32), size = F(12), rounding = S(3), absolute = true }
-
-    add_gradient_line("homeRail", 102, 862, 1338, 862, 1.2, 0.55 * pulse, 0)
-    children[#children + 1] = text(ui.tr("LOCAL MEDIA"), "textFooter", S(9), X(102), Y(868), S(180), S(18), "left")
-    children[#children + 1] = text(ui.tr("NETWORK STREAM / WEB VIDEO"), "textFooter", S(9), X(1110), Y(868), S(228), S(18), "right")
-
-    return ui.container { layout = "absolute", width = width, height = height, table.unpack(children) }
 end
 
 local function format_clock(raw)
@@ -1238,268 +883,6 @@ local function render_player()
 end
 
 
-local function render_merge()
-    local width,height=ui.getWindowSize()
-    local _,X,Y,S=viewport(width,height)
-    local c=canvas(width,height,X,Y,S,"mono")
-    local status=(ui.getData("merge") or {})[1] or {}
-    local clips=ui.getData("mergeClips") or {}
-    local n=function(v) return tonumber(v) or 0 end
-    local ms=function(v) local t=math.max(0,n(v)); return string.format("%02d:%02d.%03d",math.floor(t/60),math.floor(t%60),math.floor(t*1000)%1000) end
-    -- 与 Controller::renderMediaInfo 的容量口径保持一致(1024 进制,低于 0.1GB 降级为 MB),
-    -- 避免小文件被 "%.1f GB" 统一压成 0.0 GB。
-    local bytes=function(v)
-        local b=n(v)
-        if b >= 107374182.4 then return string.format("%.1f GB",b/1073741824) end
-        if b >= 1048576 then return string.format("%.1f MB",b/1048576) end
-        if b > 0 then return string.format("%.0f KB",b/1024) end
-        return "--"
-    end
-    c.add("radialGradient",0,0,1440,900,{colorCenter="bgRadialCenter",colorMiddle="bgRadialMiddle",colorOuter="bgRadialOuter",cx=0.5,cy=0.5,radiusRatio=0.7})
-    c.rail(0,2,1440,"homeRail",2.5); c.rail(0,898,1440,"homeRail",2.5)
-    for _,p in ipairs({{28,28,84,100,44},{1412,28,1356,1340,44},{28,872,84,100,856},{1412,872,1356,1340,856}}) do
-        c.line(p[1],p[2],p[3],p[2],"accentPrimaryDim",1.5); c.line(p[3],p[2],p[4],p[5],"accentPrimaryDim",1.5)
-    end
-    for _,y in ipairs({58,842}) do c.line(28,y,66,y,"accentSecondary",1.5,0.48); c.line(1374,y,1412,y,"accentSecondary",1.5,0.48) end
-    for _,p in ipairs({{220,130,100,40},{1220,130,1340,40},{220,770,80,860},{1220,770,1360,860}}) do c.line(p[1],p[2],p[3],p[4],"accentSecondary",1,0.06) end
-    for _,p in ipairs({{160,85},{1280,85},{130,815},{1310,815}}) do c.dot(p[1],p[2],2,"accentSecondary",0.18) end
-    c.text(ui.tr("FLUX / MERGE TOOL"),48,22,600,9,"textTopStatus")
-    c.text(ui.tr(status.phase=="editing" and "READY" or string.upper(status.phase or "READY")),1100,22,292,9,"textTopStatus","right")
-    local mergeTitle=ui.tr("M E R G E  V I D E O S")
-    c.add("text",404,34,640,60,{content=mergeTitle,size=S(48),color="accentSecondary",opacity=0.30})
-    c.add("text",396,30,640,60,{content=mergeTitle,size=S(48),color="accentPrimary",opacity=0.24})
-    c.add("text",400,32,640,60,{content=mergeTitle,size=S(48),color="textPrimary"})
-    c.text(ui.tr("C O N C A T E N A T E  M U L T I P L E  F I L E S  I N T O  O N E"),360,105,720,10,"#7792B2","center")
-    c.rail(450,118,160,"homeEnergy",1.5); c.rail(830,118,160,"homeEnergy",1.5); c.dot(720,118,3,"accentSecondary")
-    -- 编辑态与合并态共用 1000x640 宽面板：两者内容都在面板内排布。
-    -- 结果态内容少得多，沿用同一块边框会留下一大片空白，所以单独收窄成居中卡片。
-    local editing = (status.phase or "editing") == "editing"
-    local mergingNow = (status.phase or "editing") == "merging"
-    if editing or mergingNow then
-        c.add("gradientPanel",220,130,1000,640,{color="bgPanel",gradient="panelHeader",cut=S(24),thickness=S(2)})
-        c.add("panel",234,144,972,612,{fill=false,border="borderVioletDim",cut=S(24),thickness=S(1)})
-        c.line(258,144,440,144,"accentSecondary",2); c.line(234,168,234,260,"accentSecondary",2)
-        c.line(1182,756,1000,756,"accentPrimary",1.5,0.5); c.line(1206,732,1206,640,"accentPrimary",1.5,0.5)
-        c.rail(220,750,1000,"homeVioletBorder",3)
-    end
-    c.text(ui.tr("VIDEO MERGE TOOL"),102,882,400,9,"textFooter")
-    c.text("MP4 · MKV · AVI · MOV · FLV",980,882,358,9,"textFooter","right")
-    c.rail(102,862,1236,"homeRail",1.2)
-
-    -- 合并态：与编辑态共用 1000x640 宽面板（上方 842-848 行已绘制）。
-    -- 几何与 source/UI/skins/cyberpunk-neon/mockup_merge_merging.svg 一一对应。
-    -- 链路信息字段来自 MergeScreen::provideLuaData("merge") 的
-    -- transcoded / hwDeviceType / hwDecoding / decoderName / hwEncoding / encoderName / zeroCopy。
-    if (status.phase or "editing") == "merging" then
-        c.text(string.format(ui.tr("MERGING... %d%%"), math.floor(n(status.progress) * 100 + 0.5)),
-               268, 330, 904, 30, "accentPrimary", "center")
-        -- 不放 resultHint：startMerge() 已清空它，合并期间恒为空。
-
-        -- 进度条收在内容区中部，与下方链路信息同宽，不横贯整块面板。
-        local barX, barW = 480, 480
-        local pct = math.max(0, math.min(1, n(status.progress)))
-        c.rect(barX, 455, barW, 8, "bgPanelRaised")
-        c.rect(barX, 455, barW * pct, 8, "accentPrimary")
-
-        -- 链路信息：即使回退软件也要显示，不能留空白
-        local transcode = status.transcoded == "true"
-        local initializing = transcode and (status.decoderName or "") == "" and (status.encoderName or "") == ""
-        local device = not transcode and "Stream Copy"
-            or (initializing and "Initializing..."
-                or ((status.hwDeviceType or "") ~= "" and status.hwDeviceType or "CPU / Software"))
-        c.text(ui.tr("Merge Pipeline"), 268, 505, 904, 11, "textPrimary", "center")
-        c.text(device, 268, 528, 904, 12, "accentPrimary", "center")
-
-        local dec = not transcode and "BYPASS"
-            or ((status.decoderName or "") == "" and "Initializing..."
-                or ((status.hwDecoding == "true" and "HW " or "SW ") .. "(" .. status.decoderName .. ")"))
-        local enc = not transcode and "BYPASS"
-            or ((status.encoderName or "") == "" and "Initializing..."
-                or ((status.hwEncoding == "true" and "HW " or "SW ") .. "(" .. status.encoderName .. ")"))
-        c.text(ui.tr("Decode:"), 548, 556, 120, 11, "textMuted")
-        c.text(dec, 676, 556, 300, 11,
-               status.hwDecoding == "true" and "accentSecondary" or "textSecondary")
-        c.text(ui.tr("Encode:"), 548, 580, 120, 11, "textMuted")
-        c.text(enc, 676, 580, 300, 11,
-               status.hwEncoding == "true" and "accentSecondary" or "textSecondary")
-
-        local note = not transcode and "Packet remux (no decode / encode)"
-            or (initializing and "Initializing pipeline..."
-                or (status.zeroCopy == "true" and "GPU Zero-Copy Pipeline"
-                    or ((status.hwDecoding == "true" or status.hwEncoding == "true")
-                        and "Hybrid pipeline (CPU / GPU transfer)" or "Software pipeline (CPU frames)")))
-        c.text(ui.tr(note), 268, 610, 904, 11,
-               status.zeroCopy == "true" and "accentPrimary" or "textMuted", "center")
-
-        -- 合并中不提供 BACK：合并在后台线程运行，此时退出语义模糊
-        -- （C++ 版同样只在 Editing/Result 态给 BACK）。
-        c.button(ui.tr("CANCEL"), "mergeCancel", 480, 640, 480, 48, "accentSecondary")
-        return c.finish()
-    end
-
-    -- 结果态：内容比编辑态少，收窄成贴合内容的居中卡片。
-    if (status.phase or "editing") ~= "editing" then
-        local done = (status.phase or "") == "done"
-
-        local cardW = 520
-        local cardH = 300
-        local cardX = (1440 - cardW) / 2
-        local cardY = (900 - cardH) / 2 - 20
-
-        c.add("gradientPanel", cardX, cardY, cardW, cardH,
-              { color = "bgPanel", gradient = "panelHeader", cut = S(18), thickness = S(2) })
-        c.add("panel", cardX + 10, cardY + 10, cardW - 20, cardH - 20,
-              { fill = false, border = "borderVioletDim", cut = S(14), thickness = S(1) })
-        c.line(cardX + 26, cardY + 10, cardX + 150, cardY + 10, "accentSecondary", 2)
-        c.line(cardX + 10, cardY + 32, cardX + 10, cardY + 96, "accentSecondary", 2)
-        c.line(cardX + cardW - 26, cardY + cardH - 10, cardX + cardW - 150, cardY + cardH - 10,
-               "accentPrimary", 1.5, 0.5)
-        c.rail(cardX, cardY + cardH - 4, cardW, "homeVioletBorder", 3)
-
-        c.text(ui.tr(done and "MERGE COMPLETE" or "MERGE FAILED"), cardX, cardY + 52, cardW, 22,
-               done and "stateSuccess" or "stateError", "center")
-
-        local bodyY = cardY + 92
-        c.text(ui.tr("Output file:"), cardX, bodyY, cardW, 11, "textMuted", "center")
-        local boxX, boxW = cardX + 32, cardW - 64
-        c.rect(boxX, bodyY + 18, boxW, 32, "bgPanelRaised", 0.7, false, 3)
-        c.rect(boxX, bodyY + 18, boxW, 32, "linePrimary", 0.35, true, 3)
-        local shown = done and (status.resultPath or "") or (status.error or "")
-        c.text(shown, boxX + 10, bodyY + 40, boxW - 20, 11,
-               done and "textPrimary" or "stateError")
-        if (status.resultHint or "") ~= "" then
-            c.text(status.resultHint, cardX, bodyY + 70, cardW, 11, "textMuted", "center")
-        end
-
-        local btnY = cardY + cardH - 70
-        c.button(ui.tr("MERGE AGAIN"), "mergeAgain", cardX + 32, btnY, cardW - 64 - 104 - 12, 40,
-                 "accentSecondary")
-        c.button(ui.tr("BACK"), "mergeBack", cardX + cardW - 32 - 104, btnY, 104, 40, "textMuted")
-        return c.finish()
-    end
-
-    c.text(ui.tr("C L I P  L I S T"),268,174,430,11,"accentSecondary")
-    c.line(268,182,680,182,"accentSecondary",1,0.28)
-    c.text(ui.tr("Select clips to trim · Drag to reorder"),268,200,430,10,"#7792B2")
-    c.text(ui.tr("C L I P  E D I T O R"),730,174,442,11,"accentPrimary")
-    c.line(730,182,1172,182,"accentPrimary",1,0.28)
-    c.text(ui.tr("Trim IN / OUT points · Preview frames"),730,200,442,10,"#7792B2")
-    local selected,total=nil,0
-    for _,clip in ipairs(clips) do if clip.selected=="true" then selected=clip end; total=total+n(clip.bytes) end
-    local page=math.max(0,math.min(math.max(0,math.ceil(#clips/3)-1),n(state.get("mergePage"))))
-    local mouse=ui.getInput()
-    local hoverIndex=nil
-    for row=1,3 do
-        local i=page*3+row
-        local clip=clips[i]
-        if clip then
-            local y=215+(row-1)*72
-            c.rect(268,y,430,64,clip.selected=="true" and "#0A1E32" or "bgLocalButton")
-            c.rect(268,y,430,64,"accentPrimary",clip.selected=="true" and 1 or 0.3,true,3,clip.selected=="true" and 1.5 or 1)
-            c.text(string.format("%02d",i),288,y+21,24,10,"textMuted")
-            c.text("> "..(clip.name or ""),312,y+21,348,12,clip.selected=="true" and "textPrimary" or "textSecondary")
-            local trimmed=n(clip.startSec)>0 or n(clip.endSec)<n(clip.durationSec)
-            c.text(trimmed and (ms(clip.startSec).." > "..ms(clip.endSec).."  "..ui.tr("[trimmed]")) or ui.tr("[full]"),312,y+39,348,10,"textMuted")
-            c.text((clip.resolution or "").." · "..(clip.codec or "").." · "..bytes(clip.bytes),312,y+53,348,9,"textMuted")
-            c.hit("mergeSelect",{index=tostring(i)},268,y,394,64)
-            c.text("×",670,y+33,20,16,"stateError")
-            c.hit("mergeRemove",{index=tostring(i)},662,y,36,64)
-            if mouse.x>=X(268) and mouse.x<X(662) and mouse.y>=Y(y) and mouse.y<Y(y+64) then hoverIndex=i end
-        end
-    end
-    -- Gesture state lives in Lua; C++ only moves a clip in the timeline.
-    if mouse.clicked and hoverIndex then state.set("mergeDrag",tostring(hoverIndex)) end
-    if not mouse.down and state.get("mergeDrag") then
-        local from=n(state.get("mergeDrag"))
-        if from>0 and hoverIndex and from~=hoverIndex then events.emit("mergeMove",{index=tostring(from),to=tostring(hoverIndex)}) end
-        state.set("mergeDrag","0")
-    end
-    if #clips==0 then c.text("Drop video files here",288,300,390,12,"textMuted","center") end
-    if #clips>3 then
-        c.button("<","setUiState",598,155,24,22,"textMuted",{key="mergePage",value=tostring(math.max(0,page-1))},0,10)
-        c.text(string.format("%d/%d",page+1,math.ceil(#clips/3)),626,171,40,10,"textMuted","center")
-        c.button(">","setUiState",674,155,24,22,"textMuted",{key="mergePage",value=tostring(page+1)},0,10)
-    end
-    c.rect(268,431,430,36,"accentPrimary",0.04)
-    for x=268,697,8 do c.line(x,431,math.min(x+4,698),431,"accentPrimary",1.5); c.line(x,467,math.min(x+4,698),467,"accentPrimary",1.5) end
-    for y=431,466,8 do c.line(268,y,268,math.min(y+4,467),"accentPrimary",1.5); c.line(698,y,698,math.min(y+4,467),"accentPrimary",1.5) end
-    c.text(ui.tr("+  ADD FILES"),268,453,430,12,"accentPrimary","center"); c.hit("mergeAddFiles",nil,268,431,430,36)
-    c.text(ui.tr("Resolution:"),268,490,430,10,"textMuted")
-    local function radio(label,x,y,active,key,value,size)
-        local color=active and "accentPrimary" or "#7792B2"
-        c.rect(x-6,y-6,12,12,color,1,true,6,1.5)
-        if active then c.dot(x,y,3,color) end
-        c.text(ui.tr(label),x+12,y+4,130,size or 11,color)
-        c.hit("mergeOption",{key=key,value=value},x-8,y-10,138,20)
-    end
-    radio("Keep Original",278,508,status.resolutionMode=="original","resolution","original")
-    radio("Unified",420,508,status.resolutionMode~="original","resolution","unified")
-    if status.resolutionMode~="original" then
-        radio("First clip",294,530,status.firstClip=="true","firstClip","true",10)
-        radio("Custom",294,550,status.firstClip~="true","firstClip","false",10)
-        if status.firstClip~="true" then
-            for _,field in ipairs({{"mergeWidth",360,60,status.customWidth},{"mergeHeight",445,60,status.customHeight},{"mergeGop",550,56,status.customGop}}) do
-                c.add("input",field[2],542,field[3],20,{id=field[1],value=field[4],size=S(10),background="bgField",border="textMuted",color="textSecondary",rounding=S(2)})
-            end
-            c.text("x",427,555,16,10,"#7792B2"); c.text("GOP",520,555,30,10,"#7792B2")
-        end
-        -- 输出格式：视频 H.264/HEVC、音频 AAC/PCM。首项「Same as clip 1」= 不干预，
-        -- 各源格式一致时仍走流拷贝；选具体格式则强制重编码（下方小字提示实际后果）。
-        -- y 传「圆心」，与上方 radio() 保持同一约定（文字基线 = 圆心 + 4）。
-        -- 若把 y 当圆的左上角，圆心会落到 y+6 而基线仍在 y+4，
-        -- 圆圈就比自己那一行文字低约 6px，整行看着不在一条线上。
-        local function formatRow(label,y,current,key,options)
-            c.text(ui.tr(label),268,y+4,80,10,"textMuted")
-            for _,opt in ipairs(options) do
-                local active = current==opt.value
-                local color = active and "accentPrimary" or "#7792B2"
-                c.rect(opt.x-5,y-5,10,10,color,1,true,5,1.5)
-                if active then c.dot(opt.x,y,2.5,color) end
-                c.text(ui.tr(opt.text),opt.x+12,y+4,110,10,color)
-                c.hit("mergeOption",{key=key,value=opt.value},opt.x-8,y-8,110,20)
-            end
-        end
-        -- 圆心取自 mockup_merge.svg：Video 578 / Audio 602（行距 24）
-        formatRow("Video:",578,status.videoCodec,"videoCodec",
-            {{text="Same as clip 1",value="source",x=356},{text="H.264",value="h264",x=493},{text="HEVC",value="hevc",x=584}})
-        formatRow("Audio:",602,status.audioCodec,"audioCodec",
-            {{text="Same as clip 1",value="source",x=356},{text="AAC",value="aac",x=493},{text="PCM",value="pcm",x=584}})
-        c.text(status.formatHint,268,625,430,9,"textMuted")
-    else c.text(ui.tr("Mixed resolutions may be incompatible with other players."),268,548,430,10,"stateWarning") end
-    c.rect(268,638,14,14,"accentPrimary",0.15,false,2); c.rect(268,638,14,14,"accentPrimary",1,true,2,1.5)
-    if status.hardwareEncode=="true" then c.line(271,645,275,649,"accentPrimary",2); c.line(275,649,281,640,"accentPrimary",2) end
-    c.text(ui.tr("Hardware Encoding"),288,649,410,11,"accentPrimary")
-    c.hit("mergeOption",{key="hardwareEncode",value=status.hardwareEncode=="true" and "false" or "true"},268,632,180,26)
-    c.button(ui.tr("S T A R T  M E R G E"),"mergeStart",268,668,430,44,"accentSecondary",nil,0.12,15)
-    c.button(ui.tr("BACK"),"mergeBack",268,720,430,30,"#7792B2")
-    c.text(status.error,268,756,430,10,"stateError")
-    c.rect(730,215,442,249,"#020508")
-    if selected and status.previewReady=="true" then
-        local ratio=n(status.previewWidth)/math.max(1,n(status.previewHeight))
-        local pw=math.min(442,249*ratio); local ph=pw/math.max(0.01,ratio)
-        c.add("image",730+(442-pw)/2,215+(249-ph)/2,pw,ph,{path="texture:mergePreview"})
-    else c.text(ui.tr(selected and (status.previewDecoding=="true" and "Decoding preview..." or "Preview unavailable") or "Select a clip"),730,345,442,11,"textMuted","center") end
-    c.rect(730,215,442,249,"accentPrimary",1,true,3,2)
-    local edge=status.previewEdge=="OUT" and "accentSecondary" or "accentPrimary"
-    c.line(732,217,762,217,edge,2.5); c.line(732,217,732,247,edge,2.5)
-    c.text(ui.tr(status.previewEdge or "IN"),738,233,100,9,edge)
-    c.text(selected and selected.name or "",730,485,442,11,"textPrimary")
-    if selected then
-        c.text(ui.tr("IN"),730,510,30,10,"accentPrimary")
-        c.slider("mergeIn",n(selected.startSec),0,n(selected.durationSec),760,498,412,18,"accentPrimary")
-        c.text(ms(selected.startSec),730,532,442,10,"#7792B2")
-        c.text(ui.tr("OUT"),730,560,30,10,"accentSecondary")
-        c.slider("mergeOut",n(selected.endSec),0,n(selected.durationSec),760,548,412,18,"accentSecondary")
-        c.text(ms(selected.endSec),730,582,442,10,"#7792B2")
-        c.text(string.format(ui.tr("Duration: %s (from %s)"),ms(n(selected.endSec)-n(selected.startSec)),ms(selected.durationSec)),730,608,442,10,"textMuted")
-        c.button(ui.tr("RESET"),"mergeReset",730,625,200,36,"#7792B2")
-        c.button(ui.tr("DUPLICATE CLIP"),"mergeDuplicate",940,625,232,36)
-    end
-    c.text(string.format(ui.tr("Total: %d clips · %s · Output: record directory"),#clips,bytes(total)),730,705,442,10,"textMuted")
-    c.button(ui.tr("CANCEL"),"mergeBack",730,720,442,24,"#7792B2",nil,0.02,11)
-    return c.finish()
-end
-
 skin.surfaces.subtitle.render = function()
     local width,height=ui.getWindowSize()
     local data=(ui.getData("subtitle") or {})[1] or {}
@@ -1556,657 +939,2270 @@ skin.surfaces.toast.render = function()
     return c.finish()
 end
 
--- 开场 splash。数据来自 ui.getData("opening")：mediaPath / phase / elapsed / needsExtract。
--- elapsed 是宿主给的启动秒数，皮肤据此驱动 dots 呼吸动画，不必依赖 ui.getTime()
--- （splash 期间皮肤可能刚热加载，getTime 的基准与本次打开不对齐）。
+-- Settings use logical pixels. Each scrolling viewport has its own local canvas.
+local groups={
+    {"Basics","general","appearance"},
+    {"Media","playback","picture","subtitle","danmaku"},
+    {"Tools","capture","panels"},
+    {"Advanced","proxy","logging"}
+}
+local pages={
+    general={"General","Startup window geometry and control visibility."},
+    appearance={"Appearance","Change the shell without interrupting playback."},
+    playback={"Playback","Playback behaviour, audio level and hardware decoding."},
+    picture={"Picture","Aspect ratio, deband dither and the quality preset."},
+    subtitle={"Subtitles","Subtitle decoding, font scale and custom font path."},
+    danmaku={"Danmaku","Use the player button or press D to toggle danmaku."},
+    capture={"Capture","Recording directory and screenshot options."},
+    panels={"Info panels","Toggle the media info and statistics overlays."},
+    proxy={"Proxy","Network proxy used when opening streaming sources."},
+    logging={"Logging","Diagnostics controls remain available while media keeps playing."}
+}
+local cyan,violet,white,muted="accentPrimary","#B599FF","textPrimary","#A2B6D3"
+local function identity(v) return v end
+local function label(c,str,x,mid,w,size,ink,align,font)
+    c.add("text",x,mid-size*.66,w,size*1.32,{content=str,size=size,color=ink or white,
+        textAlign=align or "left",font=font or "body",ellipsis=true})
+end
+local function action(c,name,payload,x,y,w,h,caption,ink)
+    ink=ink or cyan
+    c.rect(x,y,w,h,ink,.07,false,6)
+    c.rect(x,y,w,h,ink,.42,true,6)
+    label(c,caption,x+3,y+h/2,w-6,15,ink,"center")
+    c.hit(name,payload,x,y,w,h)
+end
+
+-- Navigation icons share an 18 px grid and stroke weight.
+local function navIcon(c,key,x,y,col)
+    local function line(x1,y1,x2,y2) c.line(x+x1,y+y1,x+x2,y+y2,col,1.7) end
+    local function box(a,b,w,h,r) c.rect(x+a,y+b,w,h,col,1,true,r or 2,1.6) end
+    local function dot(a,b,r) c.dot(x+a,y+b,r,col) end
+    if key=="general" then
+        for i,z in ipairs({5,13,7}) do
+            local h=i*6-3; line(0,h,z-2,h);line(z+2,h,18,h);box(z-2,h-2,4,4,2)
+        end
+    elseif key=="appearance" then
+        box(1,1,16,16,8);line(9,1,9,17)
+        for i=1,3 do line(9+i*2,2+i,9+i*2,16-i) end
+    elseif key=="playback" then
+        box(0,0,18,18,9);line(7,5,13,9);line(13,9,7,13);line(7,13,7,5)
+    elseif key=="picture" then
+        box(0,2,18,14);dot(5,6,1.4);line(1,14,6,10);line(6,10,9,12);line(9,12,14,7);line(14,7,18,11)
+    elseif key=="subtitle" then
+        box(0,2,18,14);line(3,8,6,8);line(8,8,15,8);line(3,12,10,12);line(12,12,15,12)
+    elseif key=="danmaku" then
+        box(0,4,18,13,3);line(5,0,9,4);line(9,4,13,0);line(4,9,14,9);line(4,13,10,13)
+    elseif key=="capture" then
+        box(0,4,18,13,3);box(6,7,6,6,3);line(5,4,7,1);line(7,1,11,1);line(11,1,13,4)
+    elseif key=="panels" then
+        box(0,1,18,16);line(6,1,6,17);line(6,7,18,7)
+    elseif key=="proxy" then
+        box(0,0,18,18,9);box(5,0,8,18,4);line(0,9,18,9)
+    elseif key=="logging" then
+        box(2,0,14,18);line(5,5,13,5);line(5,9,13,9);line(5,13,10,13)
+    end
+end
+
+-- Wheel and drag positions are tracked separately for each page.
+local function viewportScroll(c,key,x,y,w,h,total,input,draw)
+    local limit=math.max(0,total-h)
+    local pos=math.min(limit,tonumber(state.get(key)) or 0)
+    local thumb=math.min(h,math.max(26,h*h/math.max(1,total)))
+    local over=input.x>=x and input.x<x+w and input.y>=y and input.y<y+h
+    if limit>0 then
+        if over and input.wheel~=0 then pos=pos-(input.wheel or 0)*38 end
+        if over and input.clicked and input.x>x+w-11 then
+            local d=input.y-y-pos*(h-thumb)/limit
+            state.set("dragRegion",key)
+            state.set("dragGrab",tostring((d>=0 and d<thumb) and d or thumb/2))
+        end
+        if input.down and state.get("dragRegion")==key then
+            pos=(input.y-y-(tonumber(state.get("dragGrab")) or 0))*limit/math.max(1,h-thumb)
+        end
+        pos=math.floor(math.max(0,math.min(limit,pos))+.5)
+        c.rect(x+w-6,y,3,h,"lineSubtle",.8,false,2)
+        c.rect(x+w-7,y+pos*(h-thumb)/limit,5,thumb,over and cyan or "#5374A4",.85,false,3)
+    end
+    state.set(key,tostring(pos))
+    local layer=canvas(w,h,identity,function(v) return v-pos end,identity)
+    draw(layer,pos)
+    c.add("scroll",x,y,w,h,{id=key,contentHeight=total,layer.finish()})
+end
+
+-- Home: 1440 × 900 reference layout in mockup_home.svg. Shared helpers below
+-- use logical pixels, including the independent history and compact media scroll areas.
+local function over(m,x,y,w,h)
+    return m.x>=x and m.x<x+w and m.y>=y and m.y<y+h
+end
+
+local function glyph(c,x,y,s,col)
+    return function(...)
+        local points={...}
+        for i=3,#points,2 do
+            c.line(x+points[i-2]*s,y+points[i-1]*s,x+points[i]*s,y+points[i+1]*s,col,math.max(1.3,2*math.abs(s)))
+        end
+    end
+end
+
+local function toolIcon(c,icon,x,y,d,ink)
+    c.add("button",x-d/2,y-d/2,d,d,{text="",icon=icon,theme=ink,checked=true})
+end
+
+local function shell(c,x,y,w,h,s,history,gradient)
+    local inset,cut=10*s,29*s
+    local accent=history and "#BA72FF" or "#00DDFF"
+    local stroke=math.max(1.4,2*s)
+    c.add("gradientPanel",x,y,w,h,{color="#091329",gradient=gradient or (history and "homeVioletBorder" or "homeCyanBorder"),
+        cut=cut,thickness=stroke,glow=.44})
+    c.add("panel",x+inset,y+inset,w-2*inset,h-2*inset,{fill=false,cut=23*s,thickness=1,
+        border=history and "#3E3266" or "#154269"})
+    for _,sign in ipairs({1,-1}) do
+        local a=(sign==1 and x or x+w)+sign*inset
+        local b=(sign==1 and y or y+h)+sign*inset
+        glyph(c,a,b,sign*s,gradient and sign<0 and violet or accent)(0,77,0,23,23,0,129,0)
+    end
+end
+
+local function wordmark(c,cx,logoY,d)
+    c.add("image",cx-d/2,logoY-d/2,d,d,{path=ui.getAssetPath("logo.png"),rounding=.28*d})
+    local function letters(word,first)
+        for i=1,#word do
+            c.add("text",first+(i-1)*d*.345,logoY-d*.4,d*.345,d*.8,
+                {content=word:sub(i,i),color=white,textAlign="center",font="display",size=d*.61})
+        end
+    end
+    letters("FLUX",cx-d*2.18)
+    letters("PLAYER",cx+d*.8)
+end
+
+local function brand(c,width,height,s,left,right,top,input,small)
+    local cx=width/2
+    c.add("radialGradient",0,0,width,height,{cx=.42,cy=.22,radiusRatio=.65,
+        colorCenter="#09213B",colorMiddle="#070F24",colorOuter="#030511",middleStop=.54})
+    c.rail(0,1,width,"homeRail",2)
+    c.rail(0,height-2,width,"homeRail",2)
+    if not small then
+        for _,side in ipairs({1,-1}) do
+            local x=side==1 and 0 or width
+            local col=side==1 and "#116889" or "#623B98"
+            -- Leave the top corners clear when Settings shares the logo row.
+            for edge=height<460 and -1 or 1,-1,-2 do
+                local base=edge==1 and 0 or height
+                local a,b=x+side*27*s,base+edge*28*s
+                c.line(a,b+edge*40*s,a,b,col,1.5)
+                c.line(a,b,a+side*72*s,b,col,1.5)
+                c.line(a+side*72*s,b,a+side*89*s,b+edge*17*s,col,1.5)
+                c.line(a+side*89*s,b+edge*17*s,a+side*145*s,b+edge*17*s,col,1.5)
+                c.line(a,b,a+side*34*s,b,side==1 and cyan or violet,1.5)
+            end
+        end
+        local ly=height<460 and top/2 or top-88*s
+        local ink="#147BA1"
+        glyph(c,cx,ly,s,ink)(-441,15,-280,15,-265,0,-215,0)
+        glyph(c,cx,ly,s,ink)(-394,25,-271,25,-256,10,-237,10)
+        glyph(c,cx,ly,s,"#6942B7")(441,15,330,15,315,0,265,0)
+        glyph(c,cx,ly,s,"#6942B7")(394,25,321,25,306,10,287,10)
+        c.dot(cx-441*s,ly+15*s,3*s,cyan)
+        c.dot(cx+441*s,ly+15*s,3*s,violet)
+        if height>=460 then
+            local ver="By Amaz1ng · v"..app.version
+            label(c,ver,cx-166*s,ly+60*s,332*s,math.max(13,17*s),muted,"center","mono")
+            local foot=height-top+116*s
+            c.rect(left,foot,cx-241*s-left,1,"#136C8F",.66,false,0)
+            c.rect(cx+241*s,foot,right-cx-241*s,1,"#623B98",.66,false,0)
+            label(c,"MP4  MKV  MOV  FLV  WebM   /   RTSP  RTMP  HTTP  HLS",cx-255*s,foot,510*s,
+                math.max(11,15*s),"#7995BA","center","mono")
+        end
+    end
+    local logoY=(small or height<460) and top/2 or top-88*s
+    local d=small and math.min(34,width/9) or 80*s
+    wordmark(c,cx,logoY,d)
+    local bw=small and 34 or math.max(74,118*s)
+    local bh=small and 34 or math.max(29,46*s)
+    local x,y=right-bw,(small or height<460) and logoY-bh/2 or top-65*s-bh/2
+    local hovered=over(input,x,y,bw,bh)
+    c.rect(x,y,bw,bh,hovered and "#102746" or "#0D1A34",1,false,7)
+    c.rect(x,y,bw,bh,hovered and cyan or "#384E79",1,true,7)
+    toolIcon(c,"settings",x+(small and bw/2 or bw*.25),y+bh/2,math.min(30,bh*.74),"#60E9FF")
+    if not small then
+        label(c,ui.tr("Settings"),x+bw*.4,y+bh/2,bw*.59,math.max(14,20*s),white,"center")
+    end
+    c.hit("openSettings",nil,x,y,bw,bh)
+end
+
+local function dropZone(c,x,y,w,h,s,hover)
+    local radius=math.max(5,11*s)
+    c.rect(x,y,w,h,hover and "#0B3352" or "#09223F",1,false,radius)
+    local pitch=math.max(12,24*s)
+    for i=1,math.floor((w/2-radius)/pitch) do
+        for _,side in ipairs({1,-1}) do
+            c.rect(x+w/2+side*i*pitch,y+1,1,h-2,"#46C8FA",.09,false,0)
+        end
+    end
+    for i=1,math.floor((h-radius)/pitch) do
+        c.rect(x+1,y+i*pitch,w-2,1,"#46C8FA",.08,false,0)
+    end
+    local border=hover and cyan or "#24DFFF"
+    c.rect(x,y,w,h,border,hover and .9 or .23,true,radius,1.4)
+    if not hover then
+        local function dashes(length,horizontal)
+            local count=math.max(1,math.floor(length/math.max(7,13*s)))
+            local step=(length-2*radius)/count
+            for i=0,count-1 do
+                local pos=radius+step*(i+.22)
+                for _,side in ipairs({0,1}) do
+                    if horizontal then c.rect(x+pos,y+side*h-.5,step*.56,1.4,border,.7,false,0)
+                    else c.rect(x+side*w-.5,y+pos,1.4,step*.56,border,.7,false,0) end
+                end
+            end
+        end
+        dashes(w,true)
+        dashes(h,false)
+    end
+    local cx,cy=x+w/2,y+h*.33
+    local z=math.min(s,h/172)
+    local outline=glyph(c,cx,cy,z,"#56EFFF")
+    outline(-33,19,-33,-20,-29,-24,-10,-24,-3,-17,25,-17,29,-13,29,-6)
+    c.rect(cx-24*z,cy-10*z,46*z,5*z,"#89F6FF",1,false,2*z)
+    c.add("rectGradient",cx-27*z,cy-6*z,56*z,30*z,{colorTop="#1BA1C0",colorBottom="#116699",rounding=3*z})
+    for i=0,5 do
+        c.line(cx+(-26-i)*z,cy+(-5+5*i)*z,cx+(-26-i)*z,cy+5*i*z,"#177DA9",2*z)
+        c.line(cx+(35-i)*z,cy+(-5+5*i)*z,cx+(35-i)*z,cy+5*i*z,"#177DA9",2*z)
+    end
+    outline(-32,20,-26,-4,-22,-7,33,-7,36,-4,29,21,25,25,-28,25,-32,20)
+    toolIcon(c,"play",cx+3*z,cy+9*z,22*z,"#C4FDFF")
+    label(c,ui.tr("Open local file"),x,y+h*.64,w,math.max(18,33*s),"#38EAFF","center")
+    label(c,ui.tr("or drop media here"),x,y+h*.83,w,math.max(13,20*s),muted,"center")
+    c.hit("openLocalFile",nil,x,y,w,h)
+end
+local function hardwareInfo(c,x,y,w,h,s)
+    local data=(ui.getData("hardware") or {})[1] or {}
+    local compact=w<375
+    local font=math.max(13,23*s)
+    local title=math.max(17,31*s)
+    local cy=y+h*.2
+    local z=math.max(.59,s)
+    local edge=math.max(1.2,2*s)
+    local cx=x+13*z
+    c.rect(x,y,w,1,"#263C5E",1,false,0)
+    c.rect(cx-10*z,cy-10*z,20*z,20*z,cyan,1,true,3*z,edge)
+    c.rect(cx-4*z,cy-4*z,8*z,8*z,cyan,1,true,z,edge)
+    for _,i in ipairs({-1,1}) do
+        for _,j in ipairs({-1,1}) do
+            c.line(cx+i*5*z,cy+j*10*z,cx+i*5*z,cy+j*14*z,cyan,edge)
+            c.line(cx+i*10*z,cy+j*5*z,cx+i*14*z,cy+j*5*z,cyan,edge)
+        end
+    end
+    label(c,ui.tr("Hardware info"),x+41*z,cy,w*.55,title,white)
+    local tier=ui.tr(data.tierLabel or "Unknown")
+    local tierW=(utf8.len(tier) or #tier)*font*(#tier>utf8.len(tier) and .69 or .38)
+    local green="#60EAC2"
+    for i=0,2 do
+        c.rect(x+w-tierW-(32-7*i)*z,cy+(1-5*i)*z,4*z,(7+5*i)*z,green,1,false,z)
+    end
+    label(c,tier,x+w*.5,cy,w*.5,font,green,"right")
+    local stride=w*.523
+    local captionW=compact and 51 or math.min(w*.26,106*z)
+    local function item(idx,line,name,value,active)
+        local left=x+idx*stride
+        local mid=y+h*(.43+line*.225)
+        local start=left+captionW
+        label(c,ui.tr(name),left,mid,captionW-2,font,muted)
+        if active~=nil then
+            c.dot(start+4*z,mid,4*z,active and green or "#637693")
+            start=start+17*z
+        end
+        label(c,value,start,mid,w-stride-(start-left),font,active==false and muted or white)
+    end
+    local dec=data.enabled=="enabled"
+    local enc=data.encoder and data.encoder~=""
+    item(0,0,"GPU",data.gpu or ui.tr("Unknown"))
+    item(1,0,"Backend",ui.tr(data.backend or "Unknown"))
+    item(0,1,"Decoding",dec and data.decoder or ui.tr("Disabled"),dec)
+    item(1,1,"Encoding",enc and data.encoder or ui.tr("Unavailable"),enc)
+    local mid=y+h*.88
+    local speedX=x+captionW
+    local spacing=math.max(71,130*z)
+    label(c,ui.tr("Max speed"),x,mid,captionW,font,muted)
+    for i,res in ipairs({"1080p","4K"}) do
+        local start=speedX+(i-1)*spacing
+        local offset=(i==1 and 2.55 or 1.4)*font
+        label(c,res,start,mid,offset,font,white)
+        local speed=(i==1 and data.speed1080 or data.speed4k) or "-"
+        label(c,speed.."×",start+offset,mid,font*2.2,font,i==1 and cyan or violet)
+    end
+    c.rect(speedX+spacing-14*z,mid-7*z,1,15*z,"#355078",1,false,0)
+end
+
+local function mediaPanel(c,x,y,w,h,s,input)
+    local z=math.max(.6,s)
+    local top=y+h*.089
+    local stroke=math.max(1.3,2*s)
+    c.rect(x,top-10*z,26*z,20*z,cyan,1,true,4*z,stroke)
+    toolIcon(c,"play",x+13*z,top,13*z,cyan)
+    label(c,ui.tr("Media source"),x+41*z,top,w-41*z,math.max(17,31*s),white)
+    local dropY=y+h*.143
+    local dropH=h*.303
+    dropZone(c,x,dropY,w,dropH,s,over(input,x,dropY,w,dropH))
+
+    local fieldY=y+h*.477
+    local fieldH=math.max(26,h*.089)
+    local fieldMid=fieldY+fieldH/2
+    local gap=13*z
+    local playW=math.max(67,121*s)
+    local fieldW=w-gap-playW
+    local playX=x+w-playW
+    local radius=8*z
+    local hover=over(input,x,fieldY,fieldW,fieldH)
+    c.rect(x,fieldY,fieldW,fieldH,"#060F22",1,false,radius)
+    c.rect(x,fieldY,fieldW,fieldH,hover and cyan or "#35527C",1,true,radius,1.4)
+    local link=glyph(c,x+29*z,fieldMid,z,"#79A6CC")
+    link(-4,-4,1,-9,5,-10,9,-8,10,-4,9,0,5,4)
+    link(4,4,-1,9,-5,10,-9,8,-10,4,-9,0,-5,-4)
+    link(-5,5,5,-5)
+    local url=state.get("url") or ""
+    c.add("input",x+46*z,fieldY+2,fieldW-50*z,fieldH-4,{id="url",stateKey="url",value=url,
+        placeholder=ui.tr("Paste a video link or stream URL"),size=math.max(13,20*s),rounding=radius,
+        background="#060F22",borderOpacity=0,textColor=white})
+    local hot=over(input,playX,fieldY,playW,fieldH)
+    c.add("rectGradient",playX,fieldY,playW,fieldH,{colorTop=hot and "#91FAFF" or "#4AF4FF",
+        colorBottom=hot and "#1CE0FF" or "#00C9FB",direction="horizontal",rounding=radius})
+    toolIcon(c,"play",playX+playW*.27,fieldMid,22*z,"#03182D")
+    label(c,ui.tr("Play"),playX+playW*.38,fieldMid,playW*.48,math.max(15,23*s),"#03182D","center")
+    c.hit("playUrl",{url=url},playX,fieldY,playW,fieldH)
+
+    local toolY,toolH=y+h*.599,h*.109
+    local bw=(w-18*z)/2
+    for i,name in ipairs({"Merge videos",w<375 and "Upscale video" or "Video super resolution"}) do
+        local merge=i==1
+        local left=merge and x or x+w-bw
+        local hovered=over(input,left,toolY,bw,toolH)
+        local color=merge and "#68CAFF" or "#C398FF"
+        c.rect(left,toolY,bw,toolH,hovered and "#102746" or (merge and "#0F2241" or "#1B1B40"),1,false,radius)
+        c.rect(left,toolY,bw,toolH,hovered and cyan or (merge and "#36588A" or "#594593"),1,true,radius)
+        local mid=toolY+toolH/2
+        local caption=ui.tr(name)
+        local fs=math.max(14,25*s)
+        local textW=math.min(bw-76*z,utf8.len(caption)*fs*(#caption>utf8.len(caption) and .7 or .34))
+        local iconX=left+(bw-textW)/2-18*z
+        local line=glyph(c,iconX,mid,z,color)
+        if merge then
+            line(-14,-10,-8,-10,-5,-8,0,-1,3,0,14,0)
+            line(-14,10,-8,10,-5,8,0,1,3,0)
+            line(9,-5,14,0,9,5)
+        else
+            line(-13,-5,-13,-12,-6,-12)
+            line(6,-12,13,-12,13,-5)
+            line(13,5,13,12,6,12)
+            line(-6,12,-13,12,-13,5)
+            line(0,-9,2,-2,9,0,2,2,0,9,-2,2,-9,0,-2,-2,0,-9)
+        end
+        label(c,caption,left+38*z,mid,bw-38*z,fs,white,"center")
+        c.hit(merge and "openMerge" or "openSuperResolution",nil,left,toolY,bw,toolH)
+    end
+    hardwareInfo(c,x,y+h*.755,w,h*.302,s)
+end
+
+-- History uses a fixed minimum row height so narrow windows scroll instead of shrinking text.
+local function renderHistory(c,x,y,w,h,s,history,input)
+    local function S(v) return s*v end
+    local compact=w<245
+    local head=math.max(32,S(55))
+    local mid=y+head/2-1
+    local titleSize=math.max(17,S(31))
+    local itemSize=math.max(13,S(21))
+    local accent="#C69AFF"
+    local confirm=state.get("clearHistoryPending")=="yes"
+    if input.clicked or #history==0 then state.set("clearHistoryPending","") end
+
+    if confirm and #history>0 then
+        local bw=math.min(84,(w-12)/2)
+        if w>285 then label(c,ui.tr("Clear history?"),x+5,mid,w-2*bw-15,itemSize,white) end
+        action(c,"setUiState",{key="clearHistoryPending",value=""},x+w-2*bw-8,mid-13,bw,26,ui.tr("Cancel"),muted)
+        action(c,"clearHistory",nil,x+w-bw,mid-13,bw,26,ui.tr(compact and "Clear history?" or "Clear"),"stateError")
+    else
+        local pad=compact and 3 or math.max(35,53*s)
+        if not compact then
+            local z=math.max(.68,s)
+            local cx=x+11*s+14*z
+            c.rect(cx-12*z,mid-12*z,24*z,24*z,accent,1,true,12*z,2*z)
+            local hand=glyph(c,cx,mid,z,accent)
+            hand(0,-6,0,1,5,4)
+            hand(-14,-8,-14,-1,-7,-1)
+        end
+        local caption=ui.tr("Watch history")
+        local captionW=utf8.len(caption)*titleSize*(#caption>utf8.len(caption) and .74 or .36)
+        label(c,caption,x+pad,mid,w-pad-57,titleSize,white)
+        if not compact then
+            label(c,tostring(#history),x+pad+captionW+6,mid,43,itemSize,accent,"left","mono")
+        end
+        if #history>0 then
+            local right=x+w-math.max(6,S(21))
+            local hover=input.x>right-72 and input.x<right+4 and input.y>=y and input.y<y+head
+            local ink=hover and "stateError" or muted
+            label(c,ui.tr("Clear"),right-50,mid,50,itemSize,ink,"right")
+            if not compact then
+                local dx=right-math.max(40,52*s)
+                c.rect(dx-5,mid-4,10,11,ink,1,true,1,1.4)
+                c.line(dx-7,mid-5,dx+7,mid-5,ink,1.4)
+                c.line(dx-2,mid-8,dx+2,mid-8,ink,1.4)
+            end
+            c.hit("setUiState",{key="clearHistoryPending",value="yes"},right-64,y,68,head)
+        end
+    end
+    c.rect(x,y+head,w,1,accent,.28,false,0)
+    local top=y+head+math.max(4,S(9))
+    local listH=h-(top-y)
+    if #history==0 then
+        navIcon(c,"playback",x+w/2-9,top+listH*.42-9,accent)
+        label(c,ui.tr("No history yet"),x,top+listH*.42+26,w,itemSize,muted,"center")
+        return
+    end
+    local rowH=math.min(math.max(92,111*s),listH/math.max(1,math.min(5,math.floor(listH/62))))
+    local right=w-math.max(11,23*s)
+    local ph=math.floor(math.min(rowH*.78,w*.174))
+    local pw=math.floor(ph*16/9)
+    local inset=math.max(5,S(11))
+    local tx=pw+inset+math.max(7,S(19))
+    if not input.down then state.set("dragRegion","") end
+    viewportScroll(c,"historyScroll",x,top,w,listH,#history*rowH,input,function(layer,pos)
+        for i,e in ipairs(history) do
+            local ry=(i-1)*rowH
+            if ry+rowH>pos and ry<pos+listH then
+                local center=ry+rowH/2
+                local py=math.floor(center-ph/2)
+                local hover=input.x>=x and input.x<x+right and input.y>=top and input.y<top+listH
+                    and math.abs(input.y-top+pos-center)<rowH/2
+                if hover then
+                    layer.rect(0,ry+1,right,rowH-2,"#1A2449",1,false,7)
+                    layer.rect(0,ry+1,right,rowH-2,accent,.48,true,7)
+                end
+                layer.rect(inset,py,pw,ph,"#142745",1,false,5)
+                local hasImage=e.thumbnail and e.thumbnail~=""
+                if hasImage then
+                    layer.add("image",inset,py,pw,ph,{path=e.thumbnail,rounding=5})
+                end
+                if hover or not hasImage then
+                    local cx=inset+pw/2
+                    local cy=center-(compact and 0 or 3)
+                    local color=hover and white or "#789BC8"
+                    local radius=math.min(ph*.30,math.max(13,19*s))
+                    if hover then
+                        layer.dot(cx,cy,radius,"bgVoid",.76)
+                        layer.rect(cx-radius,cy-radius,radius*2,radius*2,white,.82,true,radius,1)
+                    end
+                    toolIcon(layer,"play",cx,cy,1.22*radius,color)
+                end
+                local duration=e.duration or "--:--"
+                if not compact and duration~="--:--" then
+                    local dw=math.min(pw-4,#duration*itemSize*.5+8)
+                    local dh=itemSize+3
+                    layer.rect(inset+pw-3-dw,py+ph-dh-5,dw,dh,"bgVoid",.85,false,3)
+                    label(layer,duration,inset+pw-3-dw,py+ph-dh/2-5,dw,itemSize-1,white,"center")
+                end
+                local progress=math.min(1,tonumber(e.progress) or 0)
+                if progress>0 then
+                    layer.rect(inset+1,py+ph-3,pw-2,3,"#354361",1,false,1)
+                    layer.rect(inset+1,py+ph-3,(pw-2)*progress,3,cyan,1,false,1)
+                end
+                local bili=(e.source or ""):lower()=="bilibili"
+                local source=bili and ui.tr("Bilibili") or e.source=="local" and ui.tr("Local video") or
+                    (e.source=="stream" and ui.tr("Network stream") or e.source)
+                local title=e.title~="" and e.title or e.path
+                local space=right-tx-5
+                local hasPosition=e.position and e.position~=""
+                local offset=math.min(rowH*.245,27*s+3)
+                label(layer,title,tx,center-offset,space-(hover and 21 or 0),math.max(16,S(26)),white)
+                local shift=0
+                if not compact then
+                    local z=math.max(.68,s)
+                    local ink=bili and "#FF85AE" or muted
+                    local line=glyph(layer,tx,center,z,ink)
+                    if bili then
+                        layer.rect(tx+z,center-5*z,16*z,12*z,ink,1,true,3*z,1.5*z)
+                        line(6,-8,9,-5,12,-8)
+                        line(6,0,6,2)
+                        line(12,0,12,2)
+                    else
+                        line(1,-6,7,-6,9,-4,17,-4,17,6,1,6,1,-6)
+                        line(1,-2,17,-2)
+                    end
+                    shift=27*z
+                end
+                label(layer,source,tx+shift,center,space-shift,itemSize,muted)
+                local watched=hasPosition and (ui.tr("Watched").." "..e.position) or duration
+                label(layer,watched,tx,center+offset,space,itemSize,muted)
+                layer.hit("replayHistory",{path=e.path},0,ry,right-(hover and 25 or 0),rowH)
+                if hover then
+                    local dx,dy=right-13,center-offset
+                    local ink=input.x>x+right-26 and "stateError" or white
+                    layer.line(dx-5,dy-5,dx+5,dy+5,ink,1.7)
+                    layer.line(dx+5,dy-5,dx-5,dy+5,ink,1.7)
+                    layer.hit("removeHistory",{id=e.id},right-25,dy-13,25,26)
+                end
+                if not hover and i<#history then layer.rect(4,ry+rowH-1,right-8,1,"lineSubtle",1,false,0) end
+            end
+        end
+    end)
+end
+
+local function render_home()
+    local width,height=ui.getWindowSize()
+    local input=ui.getInput()
+    local c=canvas(width,height,identity,identity,identity)
+    if width<240 or height<150 then return c.finish() end
+    local small=width<610 or height<350
+    local s=math.min(1.6,width/1440,height/900)
+    local side=small and 9 or math.max((width-1410*s)/2,(width<820 and 32 or 76)*s)
+    local top=small and 46 or (height<460 and 134 or 150)*s
+    local bottom=small and 8 or (height<460 and 29 or 72)*s
+    local h=math.min(height-top-bottom,math.max(420,820*s))
+    if not small then top=top+(height-top-bottom-h)/2 end
+    brand(c,width,height,s,side,width-side,top,input,small)
+    if not input.down then state.set("dragRegion","") end
+    local history=ui.getData("history") or {}
+    if small then
+        -- One panel at a time; all actions are reachable even at the 320 × 240 minimum.
+        local w=width-side*2
+        local showHistory=state.get("homeTab")=="history"
+        for i,key in ipairs({"media","history"}) do
+            local on=(i==2)==showHistory
+            local bw=(w-6)/2
+            action(c,"setUiState",{key="homeTab",value=key},side+(i-1)*(bw+6),top,bw,28,
+                ui.tr(i==1 and "Media source" or "Watch history"),on and cyan or muted)
+        end
+        local y=top+34
+        local remaining=height-bottom-y
+        shell(c,side,y,w,remaining,.4,showHistory)
+        if showHistory then
+            renderHistory(c,side+10,y+7,w-20,remaining-17,.55,history,input)
+        else
+            local total=math.max(336,math.min(remaining-20,w))
+            local scale=math.min(w/690,total/678)
+            viewportScroll(c,"mediaScroll",side+9,y+9,w-18,remaining-18,total,input,function(layer,pos)
+                mediaPanel(layer,5,0,w-40,total*.9,scale,{x=input.x-side-9,y=input.y-y-9+pos})
+            end)
+        end
+    else
+        local gap=40*s
+        local leftW=(width-2*side-gap)*690/1248
+        local rx=side+leftW+gap
+        local rightW=width-side-rx
+        local center=top+h/2
+        shell(c,side,top,leftW,h,s,false)
+        shell(c,rx,top,rightW,h,s,true)
+        c.rail(rx-gap,center,gap,"homeRail",2)
+        c.dot(rx-gap,center,3*s,"#40AFFF")
+        c.dot(rx,center,3*s,"#A670FF")
+        mediaPanel(c,side+41*s,top,leftW-82*s,h*608/678,s,input)
+        renderHistory(c,rx+30*s,top+27*s,rightW-52*s,h-60*s,s,history,input)
+    end
+    return c.finish()
+end
+
+-- Merge editor and queue share the same three panels (mockup_merge*.svg).
+local function mergeTime(seconds,precise)
+    local ms=math.max(0,math.floor(seconds*1000+.5))
+    local clock=string.format("%02d:%02d",ms//60000,ms//1000%60)
+    if precise then return clock..string.format(".%03d",ms%1000) end
+    return clock
+end
+
+local function mergeIcon(c,x,y,s,col)
+    local line=glyph(c,x,y,s,col or cyan)
+    line(-15,-10,-9,-10,-6,-9,0,-1,4,0,15,0)
+    line(9,-6,15,0,9,6)
+    glyph(c,x,y,s,col or violet)(-15,10,-9,10,-6,9,0,2)
+end
+
+local function mergeImage(c,src,x,y,w,h,ratio)
+    c.rect(x,y,w,h,"#03081A",1,false,6)
+    if not src or src=="" then return end
+    local pw=math.min(w,h*ratio)
+    local ph=pw/ratio
+    c.add("image",x+(w-pw)/2,y+(h-ph)/2,pw,ph,{path=src,rounding=5})
+end
+
+local function mergeHeader(c,m,x,y,w)
+    local s=m.s
+    local z=math.max(.65,s)
+    if w>=760 then
+        for _,side in ipairs({-1,1}) do
+            local col=side<0 and "#187DA4" or "#7744BF"
+            local line=glyph(c,x+w/2,y,s,col)
+            line(side*159,-4,side*216,-4,side*228,8,side*370,8)
+            line(side*186,5,side*207,5,side*219,17,side*318,17)
+            c.dot(x+w/2+side*370*s,y+8*s,3*s,side<0 and cyan or violet)
+        end
+    end
+    if w>440 then
+        mergeIcon(c,x+w/2-98*z,y,z*1.14)
+        label(c,ui.tr("Merge videos"),x+w/2-75*z,y,198*z,42*z,white,"center")
+    end
+    if m.running then
+        c.dot(x+8,y,5*z,"#55ECC0")
+        label(c,ui.tr(m.d.probing=="true" and "Probing clips" or "Merging"),x+21,y,150*z,21*z,"#55ECC0")
+    else
+        local bw=math.max(104,142*s)
+        local bh=math.max(28,42*s)
+        c.rect(x,y-bh/2,bw,bh,"#0D1A34",1,false,7)
+        c.rect(x,y-bh/2,bw,bh,over(m.mouse,x,y-bh/2,bw,bh) and cyan or "#354A70",1,true,7)
+        local line=glyph(c,x+28*z,y,z,cyan)
+        line(0,-7,-7,0,0,7);line(-7,0,10,0)
+        label(c,ui.tr("BACK HOME"),x+48*z,y,bw-51*z,20*z,white)
+        c.hit("mergeBack",nil,x,y-bh/2,bw,bh)
+    end
+    local bytes=m.bytes
+    local size=bytes>=1073741824 and string.format("%.2f GB",bytes/1073741824)
+        or bytes>0 and string.format("%.1f MB",bytes/1048576) or ""
+    local count=string.format(ui.tr("%d clips"),#m.clips)
+    label(c,count..(size~="" and "   ·   "..size or ""),x+w-225*z,y,225*z,20*z,muted,"right")
+end
+
+local function mergeQueue(c,m,x,y,w,h)
+    local s,input=m.s,m.mouse
+    local z=math.max(.74,s)
+    local head=math.max(43,73*s)
+    local mid=y+head*.57
+    local pad=math.max(14,30*s)
+    local lx=x+pad
+    local right=x+w-pad
+    for i=-1,1 do
+        c.dot(lx,mid+i*7*z,1.7*z,cyan)
+        c.rect(lx+6*z,mid+i*7*z-1,16*z,2,cyan)
+    end
+    label(c,ui.tr(m.running and "Merge queue" or "Clip list"),lx+34*z,mid,w*.41,26*z,white)
+    if m.running then
+        label(c,string.format(ui.tr("Done %d / %d"),m.done,#m.clips),right-140*z,mid,140*z,19*z,muted,"right")
+    else
+        local clear=state.get("mergeConfirm")=="yes" and #m.clips>0
+        if input.clicked or #m.clips==0 then state.set("mergeConfirm","") end
+        local bw=math.max(85,125*s)
+        local bh=math.max(26,36*s)
+        action(c,clear and "setUiState" or "mergeAddFiles",clear and {key="mergeConfirm",value=""} or nil,
+            right-60*z-bw,mid-bh/2,bw,bh,ui.tr(clear and "Cancel" or "+ Add files"),clear and muted or cyan)
+        label(c,ui.tr(clear and "Confirm" or "Clear"),right-60*z,mid,60*z,18*z,clear and "stateError" or muted,"right")
+        if #m.clips>0 then
+            c.hit(clear and "mergeClear" or "setUiState",{key="mergeConfirm",value="yes"},right-54*z,mid-15,58*z,30)
+        end
+    end
+    c.rect(lx,y+head,right-lx,1,"#2A405F")
+    local top=y+head+math.max(4,7*s)
+    local height=h-head-math.max(18,24*s)
+    if #m.clips==0 then
+        c.rect(lx,top+8,right-lx,height-22,"#0A213C",1,false,8)
+        c.rect(lx,top+8,right-lx,height-22,cyan,.34,true,8)
+        label(c,ui.tr("Drop videos here or click to add"),lx,top+height/2-4,right-lx,22*z,cyan,"center")
+        c.hit("mergeAddFiles",nil,lx,top+8,right-lx,height-22)
+        return
+    end
+    local row=height/math.max(1,math.min(5,math.floor(height/50)))
+    local left=lx-6*z
+    local ww=right-left+10*z
+    local key="mergeScroll"
+    local drag=tonumber(state.get("mergeDrag"))
+    local pos=tonumber(state.get(key)) or 0
+    local follow=m.running and m.focus or m.selected
+    local marker=(m.running and "m" or "e")..tostring(follow)
+    if state.get("mergeFocus")~=marker and follow and not drag then
+        state.set("mergeFocus",marker)
+        pos=math.max(follow*row-height,math.min(pos,(follow-1)*row))
+    end
+    if drag and input.down and input.x>=left and input.x<=right then
+        if input.y<top+12 then pos=pos-5 elseif input.y>top+height-12 then pos=pos+5 end
+    end
+    state.set(key,tostring(math.max(0,pos)))
+    viewportScroll(c,key,left,top,ww,height,#m.clips*row,input,function(layer,offset)
+        local rw=ww-19*z
+        local target=math.floor((input.y-top+offset)/row)+1
+        local overList=over(input,left,top,rw,height)
+        for i=math.floor(offset/row)+1,math.min(#m.clips,math.ceil((offset+height)/row)) do
+            local e=m.clips[i]
+            local ry=(i-1)*row
+            local cy=ry+row/2
+            local hover=overList and target==i
+            local active=i==m.focus
+            local ink=active and cyan or muted
+            if active or hover then
+                layer.rect(1,ry+2,rw-2,row-4,active and "#0C2946" or "#10223C",1,false,7)
+                layer.rect(1,ry+2,rw-2,row-4,cyan,active and .9 or .26,true,7)
+            elseif m.focus~=i+1 then layer.rect(6,ry+row-1,rw-12,1,"#203451") end
+            local idx=(m.running and 15 or 39)*z
+            if not m.running then
+                for j=-1,1 do
+                    layer.dot(16*z,cy+j*6*z,1.6*z,"#6782A2")
+                    layer.dot(22*z,cy+j*6*z,1.6*z,"#6782A2")
+                end
+            end
+            label(layer,string.format("%02d",i),idx,cy,30*z,18*z,ink,"left","mono")
+            local px=idx+33*z
+            local pw=math.min(row*1.31,ww*.217)
+            local ph=pw*9/16
+            mergeImage(layer,e.poster,px,cy-ph/2,pw,ph,e.ratio)
+            local stamp=e.length>0 and mergeTime(e.length) or "--:--"
+            local tw=math.min(pw,math.max(39,54*s))
+            local th=math.max(13,20*s)
+            layer.rect(px+pw-tw,cy+ph/2-th,tw,th,"#030B1E",.9,false,3)
+            label(layer,stamp,px+pw-tw,cy+ph/2-th/2,tw,math.max(11,14*s),white,"center","mono")
+            local tx=px+pw+14*z
+            local space=rw-tx-(m.running and 87 or 41)*z
+            local badge=not m.running and e.trimmed
+            local meta=e.error~="" and ui.tr("Cannot read clip") or e.width=="0" and ui.tr("Reading…")
+                or e.resolution.."  ·  "..e.codec
+            label(layer,e.name,tx,cy-13*z,space-(badge and 68*z or 0),22*z,active and cyan or white)
+            label(layer,meta,tx,cy+13*z,space,18*z,e.error~="" and "stateError" or muted)
+            if m.running then
+                local col=e.stage=="done" and "#55ECC0" or e.stage=="active" and cyan or muted
+                local caption=e.stage=="done" and "Done" or e.stage=="active" and "Processing" or "Waiting"
+                label(layer,ui.tr(caption),rw-90*z,cy,78*z,18*z,col,"right")
+                if e.stage=="active" then layer.rect(px,cy+ph/2-2,pw*e.fraction,2,cyan) end
+            else
+                if badge then
+                    layer.rect(tx+space-65*z,cy-26*z,65*z,24*z,"#312951",1,false,4)
+                    label(layer,ui.tr("Trimmed"),tx+space-65*z,cy-14*z,65*z,16*z,violet,"center")
+                end
+                local dx=rw-22*z
+                local cross=glyph(layer,dx,cy,z,hover and input.x>left+rw-36*z and "stateError" or muted)
+                cross(-5,-5,5,5);cross(-5,5,5,-5)
+                layer.hit("mergeRemove",{index=tostring(i)},rw-36*z,cy-15*z,36*z,30*z)
+                if hover and input.clicked and input.x<left+rw-36*z then
+                    state.set("mergeDrag",tostring(i))
+                    events.emit("mergeSelect",{index=tostring(i)})
+                elseif hover and drag and drag~=i then
+                    layer.rect(4,ry+(drag<i and row-3 or 0),rw-8,3,cyan)
+                end
+            end
+        end
+        if drag and not input.down and not m.running and overList and drag~=target and target<=#m.clips then
+            events.emit("mergeMove",{index=tostring(drag),to=tostring(target)})
+        end
+    end)
+    if not input.down then state.set("mergeDrag","") end
+end
+
+local function mergeTimeline(c,m,e,x,y,w,h)
+    local z=math.max(.7,m.s)
+    local total=tonumber(e.durationSec)
+    if total<=0 then return end
+    local a,b=tonumber(e.startSec)/total,tonumber(e.endSec)/total
+    local left,right=x+w*a,x+w*b
+    local input=m.mouse
+    local key=state.get("mergeTrim")
+    if input.clicked and over(input,x-7,y-6,w+14,h+12) then
+        key=input.x<(left+right)/2 and "mergeIn" or "mergeOut"
+        state.set("mergeTrim",key)
+    end
+    if input.down and (key=="mergeIn" or key=="mergeOut") then
+        local value=math.min(1,math.max(0,(input.x-x)/w))*total
+        if input.clicked or state.get("mergeTrimX")~=tostring(input.x) then
+            state.set("mergeTrimX",tostring(input.x))
+            events.emit("widgetChanged",{id=key,value=tostring(value)})
+        end
+    elseif not input.down then state.set("mergeTrim","") end
+    local marks=w>340 and 4 or 2
+    for i=0,marks do
+        local align=i==0 and "left" or i==marks and "right" or "center"
+        local tick=mergeTime(total*i/marks,total<4)
+        local center=x+i*w/marks
+        label(c,tick,center-(i==0 and 0 or i==marks and 74 or 37),y-27*z,74,16*z,muted,align,"mono")
+    end
+    for i=0,48 do c.rect(x+w*i/48,y-(i%4==0 and 14 or 10)*z,1,i%4==0 and 7*z or 3*z,"#536786") end
+    local frames=ui.getData("mergeFrames") or {}
+    c.rect(x,y,w,h,"#152947")
+    for i,frame in ipairs(frames) do
+        if frame.texture~="" then c.add("image",x+(i-1)*w/10,y,w/10,h,{path=frame.texture}) end
+    end
+    c.rect(x,y,w*a,h,"bgVoid",.72,false,0)
+    c.rect(right,y,x+w-right,h,"bgVoid",.72,false,0)
+    for _,yy in ipairs({y,y+h-2}) do
+        c.add("rectGradient",left,yy,right-left,2,{colorTop="#39EAFF",colorBottom="#CA85FF",direction="horizontal"})
+    end
+    for _,xx in ipairs({left,right}) do
+        c.rect(xx-8*z,y-4*z,16*z,h+8*z,xx==left and cyan or violet,1,false,4*z)
+        for _,d in ipairs({-2,2}) do c.rect(xx+d*z,y+h/2-6*z,1,12*z,"#09203C") end
+    end
+end
+
+
+local function mergeDetail(c,m,x,y,w,h)
+    local z=h<310 and .7 or math.max(.72,m.s)
+    local d=m.d
+    local e=m.clips[m.focus]
+    local tight=h<310
+    local heading=y+(tight and 29*z or 41*z)
+    local pad=30*m.s
+    x=x+pad;w=w-2*pad
+    c.rect(x,heading-9*z,24*z,18*z,violet,1,true,4,1.7)
+    toolIcon(c,"play",x+12*z,heading,14*z,violet)
+    local title=m.running and (m.done==#m.clips and "Finalizing" or "Current clip") or "Trim clip"
+    label(c,ui.tr(title),x+35*z,heading,w*.43,25*z,white)
+    if e then
+        local name=string.format("%02d / %02d    %s",m.focus,#m.clips,e.name)
+        label(c,name,x+w*.48,heading,w*.52,19*z,muted,"right")
+    end
+    local py=y+(tight and 56*z or 71*z)
+    local ph=h*(tight and .47 or .52)
+    local gap=math.max(10,24*m.s)
+    local pw=math.min(w*.69,w-gap-137*z)
+    if not e then
+        c.rect(x,py,w,h-101*z,"#050D20",1,false,8)
+        toolIcon(c,"play",x+w/2,y+h*.48,38*z,"#57708F")
+        label(c,ui.tr("Select a clip"),x,y+h*.48+38*z,w,23*z,muted,"center")
+        return
+    end
+    local tx=x+pw+gap
+    local tw=w-pw-gap
+    local ready=not m.running and d.previewReady=="true"
+    local src=ready and "texture:mergePreview" or e.poster
+    mergeImage(c,src,x,py,pw,ph,ready and tonumber(d.previewWidth)/tonumber(d.previewHeight) or e.ratio)
+    c.rect(x,py,pw,ph,"#525584",1,true,6)
+    if src=="" then
+        label(c,ui.tr(d.previewDecoding=="true" and "Reading…" or "Preview unavailable"),x,py+ph/2,pw,18*z,muted,"center")
+    elseif not m.running or e.stage=="active" then
+        local edge=d.previewEdge=="OUT"
+        local tag=m.running and "Processing" or edge and "Out preview" or "In preview"
+        local ink=m.running and "#55ECC0" or edge and violet or cyan
+        c.rect(x+9*z,py+10*z,114*z,29*z,"#071229",.94,false,5)
+        c.dot(x+23*z,py+24*z,4*z,ink)
+        label(c,ui.tr(tag),x+35*z,py+24*z,85*z,17*z,ink)
+    end
+    if m.running then
+        local ratio=e.fraction
+        label(c,ui.tr("Clip progress"),tx,py+17*z,tw,18*z,muted)
+        label(c,mergeTime(e.elapsed).." / "..mergeTime(e.length),tx,py+ph*.20,tw,17*z,cyan,"left","mono")
+        c.rect(tx,py+ph*.31,tw,5*z,"#22334F")
+        if ratio>0 then c.rect(tx,py+ph*.31,tw*ratio,5*z,cyan) end
+        label(c,ui.tr("Resolution"),tx,py+ph*.46,tw,18*z,muted)
+        label(c,e.resolution,tx,py+ph*.58,tw,20*z,white,"left","mono")
+        label(c,ui.tr("Source codec"),tx,py+ph*.76,tw,18*z,muted)
+        label(c,e.codec,tx,py+ph*.88,tw,20*z,white)
+        local progress=tonumber(d.progress)
+        local bar=y+h*.82
+        label(c,ui.tr("Overall progress"),x,bar-30*z,w*.6,26*z,white)
+        label(c,string.format("%.1f%%",progress*100),x+w*.5,bar-40*z,w*.5,52*z,cyan,"right","mono")
+        c.rect(x,bar,w,11*z,"#233455",1,false,6)
+        if progress>0 then c.add("rectGradient",x,bar,w*progress,11*z,
+            {colorTop="#01E4FF",colorBottom="#C776FF",direction="horizontal",rounding=6}) end
+        local elapsed=tonumber(d.elapsed)
+        local speed=elapsed>.2 and tonumber(d.processed)/elapsed or 0
+        local values={mergeTime(elapsed),speed>0 and string.format("%.1f×",speed) or "--",
+            speed>0 and mergeTime((tonumber(d.total)-tonumber(d.processed))/speed) or "--:--"}
+        for i,name in ipairs({"Elapsed","Rate","Time left"}) do
+            local align=({"left","center","right"})[i]
+            label(c,ui.tr(name).."  "..values[i],x+(i-1)*w/3,y+h*.919,w/3,19*z,white,align)
+        end
+    else
+        for i,edge in ipairs({"startSec","endSec"}) do
+            local yy=py+(i-1)*ph*.29
+            local col=i==1 and cyan or violet
+            c.rect(tx,yy,tw,ph*.25,col,.07,false,6)
+            c.rect(tx,yy,tw,ph*.25,col,.26,true,6)
+            label(c,ui.tr(i==1 and "In point" or "Out point"),tx+13*z,yy+ph*.074,tw-16*z,17*z,col)
+            label(c,mergeTime(tonumber(e[edge]),true),tx+13*z,yy+ph*.17,tw-16*z,21*z,white,"left","mono")
+            c.hit("mergePreviewEdge",{edge=edge},tx,yy,tw,ph*.25)
+        end
+        label(c,ui.tr("Kept"),tx,py+ph*.63,tw*.44,17*z,muted)
+        label(c,mergeTime(e.length,true),tx+tw*.4,py+ph*.63,tw*.6,16*z,white,"right","mono")
+        c.rect(tx,py+ph*.72,tw,1,"#283854")
+        action(c,"mergeReset",nil,tx,py+ph*.8,tw*.43,ph*.18,ui.tr("RESET"),muted)
+        action(c,"mergeDuplicate",nil,tx+tw*.48,py+ph*.8,tw*.52,ph*.18,ui.tr("Duplicate"),white)
+        mergeTimeline(c,m,e,x,y+h*.774,w,h*.092)
+        label(c,ui.tr("Drag handles to trim"),x,y+h*.922,w*.51,18*z,muted)
+        label(c,ui.tr("Original").."  "..mergeTime(tonumber(e.durationSec),true),x+w*.51,y+h*.922,w*.49,18*z,muted,"right")
+    end
+end
+
+local function mergeCombo(c,key,value,opts,x,y,w,h,s)
+    c.add("combo",x,y,w,h,{id=key,action="mergeOption",value=value,options=opts,chevron=true,
+        background="#091328",border="#344C72",textColor=white,size=math.max(13,20*s),rounding=6})
+end
+
+local function mergeSettings(c,m,x,y,w,h)
+    local d=m.d
+    local s=m.s
+    local z=math.max(.7,s)
+    local narrow=w<670
+    local original=d.resolutionMode=="original"
+    local custom=not original and d.firstClip~="true"
+    local explicit=m.trimmed or custom or (not original and m.codecMismatch)
+    local mode=m.running and (d.probing=="true" and "Reading…" or d.transcoded=="true" and "Transcode · MP4" or "Stream copy · MKV")
+        or (explicit and "Transcode · MP4" or "Auto · MKV / MP4")
+    local titleY=y+(narrow and 21 or h*.42)
+    navIcon(c,"general",x,titleY-9,cyan)
+    label(c,ui.tr(m.running and "Pipeline" or "Output settings"),x+math.max(26,34*z),titleY,170*z,24*z,white)
+    if narrow then
+        label(c,ui.tr(mode),x+w*.53,titleY,w*.47,17*z,muted,"right")
+    else
+        label(c,ui.tr(mode),x,y+h*.75,w*.15,17*z,muted)
+    end
+    if m.running then
+        local hw=d.transcoded=="true" and d.probing~="true"
+        local function codec(name)
+            return hw and name~="" and name or "—"
+        end
+        local columns={
+            {"Backend",hw and (d.hwDeviceType~="" and d.hwDeviceType or "CPU") or "—"},
+            {"Decode",codec(d.decoderName),hw and d.hwDecoding=="true"},
+            {"Encode",codec(d.encoderName),hw and d.hwEncoding=="true"},
+            {"Zero-copy",ui.tr(d.zeroCopy=="true" and "Enabled" or "Inactive"),hw and d.zeroCopy=="true"}}
+        for i,v in ipairs(columns) do
+            local base=narrow and x+((i-1)%2)*w*.5 or x+w*({.16,.37,.63,.864})[i]
+            local yy=narrow and y+56+math.floor((i-1)/2)*55 or y+h*.36
+            local span=narrow and w*.48 or w*({.17,.22,.20,.135})[i]
+            local col=v[3] and "#55ECC0" or muted
+            if not narrow then c.rect(base-24*s,yy-5*z,1,h*.43,"#304361") end
+            if i>1 then c.dot(base+5*z,yy,5*z,col) end
+            label(c,ui.tr(v[1]),base+(i>1 and 18*z or 0),yy,span,20*z,col)
+            label(c,v[2],base,yy+(narrow and 22 or h*.30),span,19*z,(v[3] or i==1) and white or muted)
+        end
+        return
+    end
+    local first=m.clips[1]
+    local firstName=ui.tr("Match first")
+    if first and first.width~="0" and not narrow then firstName=firstName.."  "..first.resolution end
+    local function option(value,caption) return {value=value,label=caption} end
+    local function formatOptions(video)
+        return {option("source",ui.tr("Match source")),option(video and "h264" or "aac",video and "H.264" or "AAC"),
+                option(video and "hevc" or "pcm",video and "HEVC" or "PCM")}
+    end
+    local fields={
+        {"Resolution","mergeResolution",original and "original" or custom and "custom" or "first",
+            {option("first",firstName),option("original",ui.tr("Keep Original")),option("custom",ui.tr("Custom"))}},
+        {"Video codec","videoCodec",d.videoCodec,formatOptions(true)},
+        {"Audio codec","audioCodec",d.audioCodec,formatOptions(false)}}
+    local bh=narrow and 29 or math.max(23,(custom and 34 or 42)*s)
+    local mid=narrow and y+74 or y+h*((custom or original) and .44 or .60)
+    for i,f in ipairs(fields) do
+        local fx=narrow and x+((i-1)%2)*(w+10)/2 or x+w*({.148,.39,.574})[i]
+        local fw=narrow and (w-10)/2 or w*(i==1 and .216 or .153)
+        local cy=mid+(narrow and i==3 and 59 or 0)
+        label(c,ui.tr(f[1]),fx,cy-bh/2-14*z,fw,18*z,muted)
+        if original and i>1 then
+            label(c,ui.tr("Automatic"),fx,cy,fw,18*z,muted)
+        else mergeCombo(c,f[2],f[3],f[4],fx,cy-bh/2,fw,bh,s) end
+    end
+    local hx=narrow and x+(w+10)/2 or x+w*.765
+    local hy=narrow and mid+59 or mid
+    local hw=math.min(x+w-hx,176*z)
+    local on=d.hardwareEncode=="true"
+    local sw=46*z
+    local chip=not narrow and hw>=160*z
+    if chip then
+        local left=hx+9*z
+        c.rect(left-8*z,hy-8*z,16*z,16*z,cyan,1,true,2,1.6)
+        c.rect(left-3*z,hy-3*z,6*z,6*z,cyan,1,true,1)
+        for _,a in ipairs({-1,1}) do
+            for _,b in ipairs({-1,1}) do
+                c.line(left+8*a*z,hy+4*b*z,left+12*a*z,hy+4*b*z,cyan,1.5)
+                c.line(left+4*b*z,hy+8*a*z,left+4*b*z,hy+12*a*z,cyan,1.5)
+            end
+        end
+    end
+    local offset=chip and 31*z or 0
+    label(c,ui.tr("HW encode"),hx+offset,hy,hw-sw-6-offset,20*z,white)
+    c.rect(hx+hw-sw,hy-12*z,sw,24*z,on and cyan or "#344667",1,false,12*z)
+    c.dot(hx+hw-(on and 12 or 34)*z,hy,9*z,white)
+    c.hit("mergeOption",{key="hardwareEncode",value=on and "false" or "true"},hx,hy-16,hw,32)
+    if custom then
+        local yy=narrow and y+174 or y+h-17*z
+        local stride=math.min(w/3,196*z)
+        for i,f in ipairs({{"Width","mergeWidth",d.customWidth},{"Height","mergeHeight",d.customHeight},{"GOP","mergeGop",d.customGop}}) do
+            local left=x+(narrow and 0 or w*.148)+(i-1)*stride
+            local textW=math.min(stride*.42,65*z)
+            label(c,ui.tr(f[1]),left,yy,textW,16*z,muted)
+            c.add("numberInput",left+textW,yy-11,stride-textW-7,22,{id=f[2],value=tonumber(f[3]),size=14,
+                min=i==3 and 1 or 2,max=i==3 and 10000 or 16384,background="#091328",border="#344C72",textColor=white,rounding=4})
+        end
+    elseif original then
+        label(c,ui.tr("Mixed resolutions may be incompatible with other players."),x+(narrow and 0 or .145*w),
+            narrow and y+172 or y+h-11*z,w*.85,15*z,"stateWarning")
+    end
+end
+
+
+local function mergeFooter(c,m,x,y,w,h)
+    local s=m.s
+    local z=math.max(.73,s)
+    local narrow=w<670
+    local bw=math.min(w*.49,243*z)
+    local bh=math.min(h*.66,55*z)
+    local mid=y+h*.5
+    c.rect(x,y,w,1,"#263B58")
+    local clock=glyph(c,x,mid,z,cyan)
+    c.rect(x+z,mid-10*z,20*z,20*z,cyan,1,true,10*z,1.6)
+    clock(11,-5,11,0,15,2)
+    label(c,ui.tr("Merged length").."   "..mergeTime(m.duration,m.duration%1>.001),x+31*z,mid,(narrow and w-bw-34*z or w*.184),19*z,white)
+    local dx=narrow and x or x+w*.224
+    local dy=narrow and y-18 or mid
+    if not narrow then c.rect(dx-40*z,mid-16*z,1,32*z,"#374A68") end
+    local folder=glyph(c,dx,dy,z,muted)
+    folder(0,-9,8,-9,12,-5,22,-5,22,9,0,9,0,-9)
+    folder(1,-2,21,-2)
+    label(c,ui.tr("Output folder").."    "..m.d.outputDir,dx+30*z,dy,(narrow and w or w-bw-w*.224)-39*z,18*z,muted)
+    local bx=x+w-bw
+    local cancel=m.d.cancelling=="true"
+    local enabled=m.running and not cancel or not m.running and #m.clips>=2
+    local hover=over(m.mouse,bx,mid-bh/2,bw,bh)
+    if m.running then
+        c.rect(bx,mid-bh/2,bw,bh,hover and "#461B37" or "#26172F",1,false,7)
+        c.rect(bx,mid-bh/2,bw,bh,"#9B506B",1,true,7)
+        c.rect(bx+bw*.18,mid-7*z,14*z,14*z,"#FF91AB",1,false,3)
+        label(c,ui.tr(cancel and "Cancelling…" or "Cancel merge"),bx+bw*.26,mid,bw*.68,21*z,"#FF98AC","center")
+    else
+        c.add("rectGradient",bx,mid-bh/2,bw,bh,{colorTop=enabled and (hover and "#94FAFF" or "#4AF4FF") or "#405675",
+            colorBottom=enabled and "#00C9FB" or "#273A5B",direction="horizontal",rounding=8})
+        local ink=enabled and "#03182A" or muted
+        mergeIcon(c,bx+bw*.22,mid,z*.8,ink)
+        label(c,ui.tr("Start merge"),bx+bw*.3,mid,bw*.62,23*z,ink,"center")
+    end
+    if enabled then c.hit(m.running and "mergeCancel" or "mergeStart",nil,bx,mid-bh/2,bw,bh) end
+end
+
+local function mergeModel(d,clips)
+    local m={d=d,clips=clips,running=d.phase=="merging",duration=0,bytes=0,done=0,mouse=ui.getInput()}
+    for i,e in ipairs(clips) do
+        e.length=math.max(0,tonumber(e.endSec)-tonumber(e.startSec))
+        e.trimmed=tonumber(e.startSec)>0 or tonumber(e.endSec)<tonumber(e.durationSec)
+        e.ratio=tonumber(e.width)>0 and tonumber(e.width)/math.max(1,tonumber(e.height)) or 16/9
+        e.elapsed=math.min(tonumber(e.processed),e.length)
+        e.fraction=e.length>0 and e.elapsed/e.length or 0
+        if e.selected=="true" then m.selected=i end
+        if e.stage=="done" then m.done=m.done+1 end
+        if e.stage=="active" and not m.focus then m.focus=i end
+        m.duration=m.duration+e.length
+        m.bytes=m.bytes+tonumber(e.bytes)
+        m.trimmed=m.trimmed or e.trimmed
+        m.codecMismatch=m.codecMismatch or e.resolution~=clips[1].resolution or e.codec~=clips[1].codec
+            or (d.videoCodec=="hevc" and e.codec~="HEVC") or (d.videoCodec=="h264" and e.codec~="H.264")
+    end
+    if m.running then
+        m.focus=m.focus or math.min(#clips,m.done+1)
+        if tonumber(d.total)>0 then m.duration=tonumber(d.total) end
+    else m.focus=m.selected end
+    return m
+end
+
+local function toolBackdrop(c,width,height,s,small)
+    c.add("radialGradient",0,0,width,height,{cx=.42,cy=.22,radiusRatio=.65,
+        colorCenter="#09213B",colorMiddle="#070F24",colorOuter="#030511",middleStop=.54})
+    c.rail(0,1,width,"homeRail",2);c.rail(0,height-2,width,"homeRail",2)
+    if not small then
+        for _,side in ipairs({-1,1}) do
+            local origin=side==1 and 0 or width
+            local color=side==1 and "#116889" or "#623B98"
+            for _,edge in ipairs({1,-1}) do
+                local yy=edge==1 and 22*s or height-22*s
+                local xx=origin+side*27*s
+                c.line(xx,yy,xx,yy+edge*43*s,color,1.4)
+                c.line(xx,yy,xx+side*72*s,yy,color,1.4)
+                c.line(xx,yy,xx+side*34*s,yy,side==1 and cyan or violet,1.4)
+                c.line(xx+side*72*s,yy,xx+side*83*s,yy+edge*11*s,color,1.4)
+                c.line(xx+side*83*s,yy+edge*11*s,xx+side*145*s,yy+edge*11*s,color,1.4)
+            end
+        end
+    end
+end
+
+local function fileSizeLabel(bytes)
+    local n=tonumber(bytes) or 0
+    if n<=0 then return "—" end
+    local unit=1
+    while n>=1024 and unit<4 do n=n/1024;unit=unit+1 end
+    return string.format("%.1f %s",n,({"B","KB","MB","GB"})[unit])
+end
+
+-- Opening uses the original source label throughout resolution and probing.
+local function openingStages(c,x,y,span,z,steps,current,cancelling)
+    local gap=span/(#steps-1)
+    local complete="#55ECC0"
+    c.line(x,y,x+span,y,"#314567",2*z)
+    if current>1 then c.line(x,y,x+(current-1)*gap,y,complete,2*z) end
+    for i,name in ipairs(steps) do
+        local a=x+(i-1)*gap
+        local done=i<current or current==#steps
+        local active=i==current and not cancelling
+        local col=done and complete or active and cyan or muted
+        if done then
+            c.dot(a,y,10*z,col)
+            glyph(c,a,y,z,"#07152D")(-5,0,-1,4,6,-4)
+        elseif active then
+            c.dot(a,y,15*z,"#0B314D");c.dot(a,y,8*z,cyan)
+        else
+            c.dot(a,y,8*z,"#526789");c.dot(a,y,5.5*z,"#0A142B")
+        end
+        local w=math.min(gap-4,160*z)
+        label(c,ui.tr(name),a-w/2,y+32*z,w,math.max(14,24*z),col,"center")
+    end
+end
+
+local function openingFooter(c,d,control,cx,y,w,z)
+    local enabled=control.enabled=="true"
+    local pending=control.pending=="true"
+    local bw,bh=math.min(w,math.max(148,196*z)),math.max(30,46*z)
+    local bx,by=cx-bw/2,y-bh/2
+    local side=(w-bw)/2-6
+    local fs=math.max(14,23*z)
+    if side>=75 then
+        local left,right=cx-w/2,cx+w/2
+        local network=d.network=="true"
+        local kind=network and (d.needsExtract=="true" and "Network video" or "Network stream") or "Local file"
+        local icons=side>=145*z
+        if icons then
+            local a,b=left+12*z,right-117*z
+            local line=glyph(c,a,y,z,cyan)
+            if network then
+                c.rect(a-10*z,y-10*z,20*z,20*z,cyan,1,true,10*z,1.6*z)
+                c.rect(a-4*z,y-10*z,8*z,20*z,cyan,1,true,4*z,1.6*z)
+                line(-10,0,10,0)
+            else
+                line(-11,-9,-4,-9,0,-5,11,-5,11,8,-11,8,-11,-9);line(-11,-1,11,-1)
+            end
+            c.rect(b-10*z,y-10*z,20*z,20*z,violet,1,true,10*z,1.8*z)
+            glyph(c,b,y,z,violet)(0,-5,0,0,4,3)
+        end
+        local inset=icons and 34*z or 0
+        label(c,ui.tr(kind),left+inset,y,side-inset,fs,muted)
+        local elapsed=tonumber(d.elapsed) or 0
+        local time=elapsed<60 and string.format("%.1f s",elapsed) or mergeTime(elapsed)
+        if icons then label(c,ui.tr("Time"),right-98*z,y,49*z,fs,muted) end
+        label(c,time,right-72*z,y,72*z,math.max(12,18*z),elapsed>=3 and white or muted,"right","mono")
+    end
+    if not enabled then return end
+    local hot=not pending and over(ui.getInput(),bx,by,bw,bh)
+    c.rect(bx,by,bw,bh,hot and "#102746" or "#102039",1,false,8*z)
+    c.rect(bx,by,bw,bh,hot and cyan or "#395579",1,true,8*z,1.3*z)
+    if pending then
+        label(c,ui.tr("Cancelling…"),bx,y,bw,fs,muted,"center")
+        return
+    end
+    local k=bw/196
+    local pen=glyph(c,bx+27*k,y,k,cyan)
+    pen(0,-7,-7,0,0,7);pen(-7,0,10,0)
+    local caption=ui.tr("Cancel & return")
+    label(c,caption,bx+40*k,y,101*k,(utf8.len(caption)>8 and 17 or 23)*k,white,"center")
+    c.rect(bx+143*k,y-12*k,34*k,24*k,"#09152B",1,false,4*k)
+    c.rect(bx+143*k,y-12*k,34*k,24*k,"#435B7D",1,true,4*k)
+    label(c,"Esc",bx+143*k,y,34*k,math.max(11,13*k),muted,"center","mono")
+    c.hit("cancelOpening",nil,bx,by,bw,bh)
+end
+
 skin.surfaces.opening.render = function()
     local width,height=ui.getWindowSize()
-    local data=(ui.getData("opening") or {})[1] or {}
-    local cfg=skin.surfaces.opening
-    local n=function(v) return tonumber(v) or 0 end
-    local t=n(data.elapsed)
-    local c=canvas(width,height,function(v) return v end,function(v) return v end,
-        function(v) return v end)
-
-    c.rect(0,0,width,height,"bgVoid",cfg.overlayAlpha)
-
-    local cardW=math.min(560,width*cfg.maxWidthRatio)
-    local cardH=190
-    local cx=(width-cardW)/2
-    local cy=(height-cardH)/2
-    c.rect(cx,cy,cardW,cardH,"bgPanel",0.96,false,6)
-    c.rect(cx,cy,cardW,cardH,"accentPrimary",0.85,true,6,1.5)
-    -- 四角短切线
-    local L=cfg.cornerLength
-    c.line(cx,cy,cx+L,cy,"accentPrimary",cfg.cornerThickness,1)
-    c.line(cx,cy,cx,cy+L,"accentPrimary",cfg.cornerThickness,1)
-    c.line(cx+cardW,cy,cx+cardW-L,cy,"accentPrimary",cfg.cornerThickness,1)
-    c.line(cx+cardW,cy,cx+cardW,cy+L,"accentPrimary",cfg.cornerThickness,1)
-    c.line(cx,cy+cardH,cx+L,cy+cardH,"accentPrimary",cfg.cornerThickness,1)
-    c.line(cx,cy+cardH,cx,cy+cardH-L,"accentPrimary",cfg.cornerThickness,1)
-    c.line(cx+cardW,cy+cardH,cx+cardW-L,cy+cardH,"accentPrimary",cfg.cornerThickness,1)
-    c.line(cx+cardW,cy+cardH,cx+cardW,cy+cardH-L,"accentPrimary",cfg.cornerThickness,1)
-
-    c.text(ui.tr("OPENING"),cx,cy+cfg.titleOffsetY+cfg.titlePx,cardW,cfg.titlePx,"accentPrimary","center")
-    c.text(data.phase or "",cx,cy+cfg.phaseOffsetY,cardW,12,"textPrimary","center")
-
-    local shown=data.mediaPath or ""
-    if #shown>64 then
-        local start=#shown-59
-        while start<=#shown and shown:byte(start)>=0x80 and shown:byte(start)<0xC0 do start=start+1 end
-        shown="..."..shown:sub(start)
+    local c=canvas(width,height,identity,identity,identity)
+    local d=(ui.getData("opening") or {})[1] or {}
+    local control=(ui.getData("openingCancel") or {})[1] or {}
+    local web=d.needsExtract=="true"
+    local direct=d.network=="true" and not web
+    local ready=d.phase=="READY"
+    local resolving=d.phase=="RESOLVING SOURCE..."
+    local pending=control.pending=="true"
+    local steps=web and {"Resolve source","Open media","READY"} or {direct and "Connect" or "Open media","READY"}
+    local current=ready and #steps or resolving and 1 or #steps-1
+    local heading=pending and "Cancelling…" or ready and "READY" or resolving and "Resolving video source"
+        or direct and "Connecting to stream" or "Opening media"
+    local cx,cy=width/2,height/2
+    local s=math.min(1.4,math.max(.86,math.min(width/1440,height/900)),(width-24)/680,(height-20)/448)
+    local compact=s<.7
+    local z=math.max(.65,s)
+    local w=compact and math.min(500,width-16) or 680*s
+    local h=compact and math.min(310,height-14) or 448*s
+    local left,top=cx-w/2,cy-h/2
+    local inner=w-2*(compact and 20 or 57*s)
+    toolBackdrop(c,width,height,z,compact or left<64)
+    if w<160 or h<110 then return c.finish() end
+    if left>130 then
+        for _,side in ipairs({-1,1}) do
+            local x=cx+side*w/2
+            local col=side<0 and cyan or violet
+            local length=math.min(290*s,left-32)
+            c.line(x,cy,x+side*length*.29,cy,col,1.3,.5)
+            c.line(x+side*length*.29,cy,x+side*length*.37,cy-side*24*s,col,1.3,.42)
+            c.line(x+side*length*.37,cy-side*24*s,x+side*length,cy-side*24*s,col,1.3,.19)
+            c.line(x+side*length*.16,cy-side*15*s,x+side*length*.25,cy-side*15*s,col,1.2,.32)
+            c.line(x+side*length*.25,cy-side*15*s,x+side*length*.33,cy-side*37*s,col,1.2,.24)
+            c.line(x+side*length*.33,cy-side*37*s,x+side*length*.65,cy-side*37*s,col,1.2,.14)
+        end
     end
-    c.text(shown,cx,cy+cfg.sourceOffsetY,cardW,12,"textMuted","center")
-
-    local dy=cy+cardH-cfg.dotsBottomOffset
-    for i=0,2 do
-        local alpha=0.35+0.55*(0.5+0.5*math.sin(t*2-i*0.4))
-        c.dot(cx+cardW*0.5+(i-1)*cfg.dotsGap,dy,cfg.dotRadius,"accentPrimary",alpha)
+    shell(c,left,top,w,h,math.min(z,h/220),false,"primaryRail")
+    if left>130 then c.dot(left,cy,3.5*s,cyan);c.dot(left+w,cy,3.5*s,violet) end
+    local brandY=top+h*.16
+    if h>=245 then
+        if not compact then
+            glyph(c,cx,brandY,s,"#147BA1")(-272,6,-191,6,-181,-4,-153,-4)
+            glyph(c,cx,brandY,s,"#147BA1")(-251,14,-185,14,-175,4,-163,4)
+            glyph(c,cx,brandY,s,"#784ABB")(272,6,231,6,221,-4,193,-4)
+            glyph(c,cx,brandY,s,"#784ABB")(251,14,225,14,215,4,203,4)
+            c.dot(cx-272*s,brandY+6*s,2.5*s,cyan);c.dot(cx+272*s,brandY+6*s,2.5*s,violet)
+        end
+        wordmark(c,cx,brandY,math.min(60*z,w/6))
     end
+    local headY=top+h*(h<245 and .18 or .32)
+    local sourceY=top+h*(h<245 and .37 or .435)
+    label(c,ui.tr(heading),cx-inner/2,headY,inner,math.min(inner/8,46*z),ready and "#55ECC0" or white,"center")
+    local source=d.mediaPath or ""
+    local size=tonumber(d.fileBytes) or 0
+    if size>0 then source=source.."  ·  "..fileSizeLabel(size) end
+    local font=math.max(13,20*z)
+    local bili=d.bilibili=="true"
+    local offset=bili and 34*z or 0
+    local tw=bili and math.min(inner-offset,#source*font*.51) or inner
+    local tx=cx+(offset-tw)/2
+    if bili then
+        local iconX=tx-23*z
+        local pen=glyph(c,iconX,sourceY,z,"#FF85AE")
+        c.rect(iconX-11*z,sourceY-6*z,22*z,16*z,"#FF85AE",1,true,4*z,1.8*z)
+        pen(-5,-11,0,-6,5,-11);pen(-4,0,-4,4);pen(4,0,4,4)
+    end
+    label(c,source,tx,sourceY,tw+2,font,muted,"center","mono")
+    local bar=top+h*.525
+    local bh=math.max(4,7*z)
+    c.rect(cx-inner/2,bar-bh/2,inner,bh,ready and "#55ECC0" or "#203452",1,false,bh/2)
+    -- The resolver has no numerical progress. Clip the moving light to the track.
+    if not ready and not pending then
+        local beam=canvas(inner,bh,identity,identity,identity)
+        local x=inner*(.267+.417*math.sin((tonumber(d.elapsed) or 0)*math.pi/1.85))
+        local colors={"#203452","#00E8FF","#81DCFF","#9B73FF","#203452"}
+        local segment=inner*.466/4
+        for i=1,4 do
+            beam.add("rectGradient",x+(i-1)*segment,0,segment,bh,
+                {colorTop=colors[i],colorBottom=colors[i+1],direction="horizontal"})
+        end
+        c.add("scroll",cx-inner/2,bar-bh/2,inner,bh,{id="openingActivity",contentHeight=bh,beam.finish()})
+    end
+    if h>=215 then
+        local span=inner*(web and .665 or .46)
+        openingStages(c,cx-span/2,top+h*.63,span,z,steps,current,pending)
+        c.line(cx-inner/2,top+h*.785,cx+inner/2,top+h*.785,"#253959",1.5)
+    end
+    openingFooter(c,d,control,cx,top+h*(h>=215 and .877 or .76),inner,z)
     return c.finish()
 end
 
--- 设置面板。按 main 分支 src/ui/Controller.cpp::renderSettingsModal() 的结构重建：
---
---   标题行（SETTINGS + X + 说明行 + 渐变细线）
---   ├─ 左侧固定导航：GENERAL / CAPTURE / LOGGING / APPEARANCE（四页，与 main 一致）
---   └─ 右侧：当前页的滚动内容；页内用 settingsSection 分小节，小节间一条分隔线
---   底部固定状态栏：三态文案（INVALID / WATCHING / APPLIED）+ 错误详情
---
--- 设置项全部来自 ui.getData("settings")；皮肤不硬编码字段名，C++ 注册表加一项就多一行。
--- 数据提供器的 group 是 playback/capture/logging/appearance，其中旧版把
--- PLAYBACK+SUBTITLES+NETWORK 都放在 GENERAL 页里，所以这里做一次页内归类。
-skin.surfaces.settings.render = function()
+local function render_merge()
     local width,height=ui.getWindowSize()
-    local rows=ui.getData("settings") or {}
-    local skinRows=ui.getData("skins") or {}
-    local input=ui.getInput()
-    local n=function(v) return tonumber(v) or 0 end
-    local cfg=skin.surfaces.settings
-
-    -- 与主页共用 1440×900 设计基准；布局和滚动状态保留设计单位，只在提交控件时缩放。
-    local scale=math.min(width/designW,height/designH)
-    if scale<=0 then return ui.container { layout="absolute",width=width,height=height } end
-    local S=function(v) return v*scale end
-    local layoutW,layoutH=width/scale,height/scale
-    -- 面板上限是设计尺寸，不再限制全屏后的实际尺寸；宽高比不同的窗口仍保持居中。
-    local panelW=math.min(cfg.maxWidth,layoutW*cfg.widthRatio)
-    local panelH=math.min(cfg.maxHeight,layoutH*cfg.heightRatio)
-    local px=(layoutW-panelW)/2
-    local py=(layoutH-panelH)/2
-    -- 滚轮命中在设计坐标中判断，不修改 ui.getInput() 返回的原始输入。
-    local inputX,inputY=input.x/scale,input.y/scale
-
-    -- 四页导航（与 main 的 SettingsPage 枚举一一对应）
-    -- 五页。旧版把播放/字幕/网络都塞进 GENERAL，内容高 772px 超出视口 444px，
-    -- 代理被挤到滚动区里看不见；这里按主题拆开，每页都能一屏放下。
-    local pages={ "general","playback","picture","subtitle","danmaku","proxy","capture","panels","logging","appearance" }
-    local pageLabels={ general="GENERAL", playback="PLAYBACK", picture="PICTURE", subtitle="SUBTITLE", danmaku="DANMAKU",
-                       proxy="PROXY", capture="CAPTURE", panels="PANELS",
-                       logging="LOGGING", appearance="APPEARANCE" }
-
-    -- 内容区顶部的页头说明（版式图 y=263 那行）
-    local pageSummary={
-        general="Startup window geometry and control visibility.",
-        playback="Playback behaviour, audio level and hardware decoding.",
-        picture="Aspect ratio, deband dither and the quality preset.",
-        subtitle="Subtitle decoding, font scale and custom font path.",
-        danmaku="Use the player button or press D to toggle danmaku.",
-        proxy="Network proxy used when opening streaming sources.",
-        capture="Recording directory and screenshot options.",
-        panels="Toggle the media info and statistics overlays.",
-        logging="Diagnostics controls remain available while media keeps playing.",
-        appearance="Change the shell without interrupting playback.",
-    }
-
-    local c=canvas(width,height,S,S,S)
-    -- 原生输入控件的字号、圆角也在同一边界缩放，避免只放大外框。
-    local add=c.add
-    function c.add(kind,x,y,w,h,props)
-        if props and (kind=="input" or kind=="numberInput" or kind=="combo") then
-            if props.size then props.size=S(props.size) end
-            if props.rounding then props.rounding=S(props.rounding) end
-        end
-        add(kind,x,y,w,h,props)
+    local c=canvas(width,height,identity,identity,identity)
+    local d=(ui.getData("merge") or {})[1]
+    if not d or width<240 or height<150 then return c.finish() end
+    local m=mergeModel(d,ui.getData("mergeClips") or {})
+    local small=width<820 or height<520
+    local s=small and math.max(.54,math.min(.85,width/680)) or math.min(1.6,width/1440,height/900)
+    m.s=s
+    if #m.clips==0 then
+        state.set("mergeDrag","");state.set("mergeFocus","")
+        state.set("mergeConfirm","")
     end
-
-    -- 遮罩覆盖实际窗口，传入的宽高需先换回设计单位。
-    c.rect(0,0,layoutW,layoutH,"bgVoid",cfg.overlayAlpha)
-
-    -- 面板本体
-    c.rect(px,py,panelW,panelH,"bgPanel",cfg.panelAlpha,false,6)
-    c.rect(px,py,panelW,panelH,"accentPrimary",0.9,true,6,1)
-
-    -- ── 标题行 ────────────────────────────────────────────────
-    c.text(ui.tr("SETTINGS"),px+cfg.paddingX,py+33,300,15,"accentPrimary")
-    c.rail(px+cfg.paddingX,py+44,panelW-cfg.paddingX*2,"primaryRail",cfg.titleRailHeight)
-    c.button("X","closeSettings",px+panelW-cfg.paddingX-cfg.closeButtonW,py+16,
-             cfg.closeButtonW,22,"accentPrimary",nil,0.06,12)
-    c.text(ui.tr("Live tweaks. Persisted to fluxplayer.ini on change."),
-           px+cfg.paddingX,py+64,panelW-cfg.paddingX*2,11,"textMuted")
-    c.line(px+cfg.paddingX,py+76,px+panelW-cfg.paddingX,py+76,"linePrimary",1,0.22)
-
-    -- ── 左侧导航（固定，不随右侧滚动）──────────────────────────
-    -- 版式图：面板顶 → nav 首项 = 100px
-    local bodyTop=py+100
-    -- 垂直预算：panelH = bodyTop偏移(100) + 列表区 + 状态栏预留(footerReserve)
-    -- footerReserve 已含状态栏高与底部内边距，不能再额外扣边距——否则列表底部
-    -- 会离状态栏留出一大段空白（之前多扣了 24，页面因此显得矮、容易误触发滚动）。
-    local footerReserve=cfg.footerReserve
-    local bodyH=math.max(120,panelH-(bodyTop-py)-footerReserve)
-    local navX=px+cfg.paddingX
-    local navW=math.min(cfg.navWidth,panelW*0.30)
-    local contentX=navX+navW+cfg.navGap
-    -- 内容区右侧预留滚动条宽度：控件宽度上限按扣除后的宽度算，
-    -- 否则 wide 比例（0.75）的输入框会压到滚动条上。
-    local contentW=panelW-cfg.paddingX*2-navW-cfg.navGap-cfg.scrollBarW
-
-    local page=state.get("settingsPage") or "general"
-    local known=false
-    for _,name in ipairs(pages) do if name==page then known=true end end
-    if not known then page="general" end
-
-    for i,name in ipairs(pages) do
-        local by=bodyTop+(i-1)*(cfg.navButtonH+cfg.navButtonGap)
-        local active=(name==page)
-        c.rect(navX,by,navW,cfg.navButtonH,
-               active and "accentPrimary" or "linePrimary",active and 0.16 or 0.0,false,3)
-        c.rect(navX,by,navW,cfg.navButtonH,
-               active and "accentPrimary" or "lineSubtle",1,true,3,1)
-        c.text(ui.tr(pageLabels[name]),navX,by+cfg.navButtonH/2+4,navW,11,
-               active and "accentPrimary" or "textSecondary","center")
-        c.hit("setUiState",{key="settingsPage",value=name},navX,by,navW,cfg.navButtonH)
+    if not m.mouse.down then state.set("dragRegion","");state.set("mergeTrim","") end
+    toolBackdrop(c,width,height,s,small)
+    if d.phase=="done" or d.phase=="failed" then
+        local done=d.phase=="done"
+        local w,h=math.min(660,width-20),math.min(280,height-16)
+        local x,y=(width-w)/2,(height-h)/2
+        shell(c,x,y,w,h,.6,true)
+        label(c,ui.tr(done and "MERGE COMPLETE" or "MERGE FAILED"),x,y+h*.2,w,29,done and "#55ECC0" or "stateError","center")
+        label(c,done and d.resultPath or d.error,x+20,y+h*.4,w-40,18,white,"center")
+        label(c,d.resultHint,x+20,y+h*.55,w-40,16,muted,"center")
+        action(c,"mergeAgain",nil,x+22,y+h*.72,w*.56-28,36,ui.tr("MERGE AGAIN"),cyan)
+        action(c,"mergeBack",nil,x+w*.56,y+h*.72,w*.44-22,36,ui.tr("BACK HOME"),muted)
+        return c.finish()
     end
-
-
-
-    -- ── 右侧内容：按页归类 ──────────────────────────────────────
-    -- C++ 的 group 是数据分组；GENERAL 页收 playback（含 SUBTITLES / NETWORK 两个小节）
-    local inPage=function(row) return (row.group or "")==page end
-    local visible={}
-    for _,row in ipairs(rows) do if inPage(row) then visible[#visible+1]=row end end
-
-    -- section 标题占位（对应 main 的 settingsSection：上留 sectionGap、下有细线）
-    local sectionH=30
-    local rowH={}
-    local hintH={}
-    local rowSection={}
-    local contentH=0
-    local lastSection=nil
-    for i,row in ipairs(visible) do
-        local sec=row.section or ""
-        if sec~="" and sec~=lastSection then
-            lastSection=sec
-            rowSection[i]=true
-            contentH=contentH+sectionH
+    local side=small and 9 or math.max(28*s,(width-1312*s)/2)
+    local w=width-2*side
+    local y=small and 44 or math.max(108*s,(height-742*s)/2-21*s)
+    mergeHeader(c,m,side,small and 22 or y-47*s,w)
+    if small then
+        local tab=state.get("mergeTab") or "clips"
+        if state.get("mergePhase")~=d.phase then tab=m.running and "detail" or "clips";state.set("mergeTab",tab) end
+        local tabs={{"clips",m.running and "Merge queue" or "Clip list"},{"detail",m.running and "Progress" or "Trim clip"},
+                    {"output",m.running and "Pipeline" or "Output settings"}}
+        for i,v in ipairs(tabs) do
+            action(c,"setUiState",{key="mergeTab",value=v[1]},side+(i-1)*(w+6)/3,y,(w-12)/3,27,
+                ui.tr(v[2]),tab==v[1] and cyan or muted)
         end
-        local h=(row.type=="bool") and 34 or 54
-        if (row.hint or "")~="" then
-            local hintW=math.max(80,contentW-((row.type=="bool") and 32 or 0))
-            -- Conservative byte-width budget also reserves enough space for CJK.
-            hintH[i]=math.max(14,math.ceil(#row.hint*10/hintW)*14)
-            h=h+hintH[i]+6
-        end
-        rowH[i]=h
-        contentH=contentH+h+cfg.itemGapY
-    end
-    -- APPEARANCE 页额外占位：皮肤卡片 + 三栏按钮 + 下拉
-    if page=="appearance" then contentH=contentH+120+cfg.activeCardH+60 end
+        y=y+33
+        local h=height-y-8
+        shell(c,side,y,w,h,.37,tab~="clips")
+        if tab=="clips" then mergeQueue(c,m,side,y,w,h)
+        else
+            local output=tab=="output"
+            local custom=d.resolutionMode=="original" or d.firstClip~="true"
+            local settingsH=m.running and 161 or custom and 195 or 152
+            local total=output and settingsH or math.max(250,math.min(h-20,435,w*.68))
+            local viewH=h-20-(output and 82 or 0)
 
-    -- 内容区页头（版式图：页名 15px、说明 11px、下方一条细线）
-    local headH=60
-    c.text(ui.tr(pageLabels[page]),contentX,bodyTop+22,contentW,15,"accentPrimary")
-    c.text(ui.tr(pageSummary[page] or ""),contentX,bodyTop+44,contentW,11,"textMuted")
-    c.line(contentX,bodyTop+headH,contentX+contentW,bodyTop+headH,"linePrimary",1,0.22)
-
-    -- 页头占 headH，剩余全部给列表（不再额外留 12px）
-    local listY=bodyTop+headH
-    local listH=bodyH-headH
-    local scrollKey="settingsScroll_"..page
-    local maxScroll=math.max(0,contentH-listH)
-    local offset=math.min(n(state.get(scrollKey)),maxScroll)
-
-    if input.wheel and input.wheel~=0 then
-        local inside=(inputX>=contentX and inputX<=contentX+contentW and
-                      inputY>=listY and inputY<=listY+listH)
-        if inside then
-            offset=math.max(0,math.min(maxScroll,offset-input.wheel*30))
-            state.set(scrollKey,tostring(offset))
-        end
-    end
-
-    -- ── APPEARANCE：当前皮肤卡片 + 皮肤下拉 + 三栏按钮（贴住内容顶部）──
-    if page=="appearance" then
-        local cardY=listY-offset
-        local cardH=cfg.activeCardH
-        if cardY+cardH>=listY and cardY<=listY+listH then
-            -- 当前皮肤信息：取 skins 数据里的 current=true 那一行
-            local cur=nil
-            for _,r in ipairs(skinRows) do if r.current=="true" then cur=r end end
-            c.rect(contentX,cardY,contentW,cardH,"bgPanelRaised",1,false,6)
-            c.rect(contentX,cardY,contentW,cardH,"accentPrimary",0.7,true,6,1)
-            if cur then
-                c.text(cur.displayName or cur.id,contentX+cfg.activeCardPadding,
-                       cardY+cfg.activeCardPadding+14,contentW*0.6,13,"textPrimary")
-                c.text(string.format(ui.tr("v%s  /  %s  /  gen %s"),
-                       cur.version or "?",cur.source or "?",
-                       tostring(cur.generation or "0")),
-                       contentX+cfg.activeCardPadding,
-                       cardY+cfg.activeCardPadding+cfg.activeCardTextGap+34,
-                       contentW*0.6,11,"textMuted")
-                -- 右侧 APPLIED chip
-                local chipW,chipH=76,20
-                local chipX=contentX+contentW-cfg.activeCardPadding-chipW
-                local chipY=cardY+cfg.activeCardPadding
-                c.rect(chipX,chipY,chipW,chipH,"accentPrimary",0.18,false,3)
-                c.rect(chipX,chipY,chipW,chipH,"accentPrimary",1,true,3,1)
-                c.text(ui.tr("APPLIED"),chipX,chipY+14,chipW,10,"accentPrimary","center")
-            end
-        end
-        -- 皮肤选择下拉：候选项来自 skins 数据，带来源与 INVALID 标记
-        local comboY=cardY+cardH+cfg.activeCardAfterGap
-        if comboY+30>=listY and comboY<=listY+listH then
-            local opts={}
-            local currentId=""
-            for _,r in ipairs(skinRows) do
-                if r.current=="true" then currentId=r.id end
-            end
-            for _,r in ipairs(skinRows) do
-                if r.current~="true" then
-                    opts[#opts+1]={value=r.id,label=r.label or r.id}
-                end
-            end
-            c.add("combo",contentX,comboY,contentW,30,{
-                id="skinId",action="configChanged",value=currentId,options=opts,
-                background="bgField",border="textMuted",textColor="textPrimary",
-                size=11,rounding=2})
-        end
-        -- 三栏动作按钮：RELOAD NOW / RESTORE DEFAULT / OPEN SKINS FOLDER
-        local btnY=comboY+40
-        if btnY+34>=listY and btnY<=listY+listH then
-            local gap=8
-            local btnW=(contentW-gap*2)/3
-            c.button(ui.tr("RELOAD NOW"),"skinReload",contentX,btnY,btnW,32,"textPrimary")
-            c.button(ui.tr("RESTORE DEFAULT"),"skinRestoreDefault",contentX+btnW+gap,btnY,btnW,32,"textPrimary")
-            c.button(ui.tr("OPEN FOLDER"),"openSkinsFolder",contentX+(btnW+gap)*2,btnY,btnW,32,"textPrimary")
-        end
-    end
-
-    -- ── 设置项行 ────────────────────────────────────────────────
-    -- 版式对照 mockup_skin_settings.svg 与 cd4d28a 的 renderSettingsModal：
-    --   * 标签与控件**同一行**（ImGui 的 "Label + widget" 默认语义）
-    --   * 布尔项：复选框在左、文字紧跟其后
-    --   * 控件宽度 = 内容宽 × ratio（对应 pageContentW * xxxFieldRatio）
-    local y=(page=="appearance" and (listY-offset+cfg.activeCardH+120) or (listY-offset))
-    for i,row in ipairs(visible) do
-        if rowSection[i] then
-            if y+sectionH>=listY and y<=listY+listH then
-                -- settingsSection：上留 sectionGap、标题用 accentPrimary、下方留 sectionLabelGap
-                c.text(ui.tr(row.section),contentX,y+cfg.sectionGap+11,contentW,11,"accentPrimary")
-                c.line(contentX,y+cfg.sectionGap+17,contentX+contentW,y+cfg.sectionGap+17,
-                       "linePrimary",1,0.22)
-            end
-            y=y+sectionH
-        end
-        local h=rowH[i]
-        if y+h>=listY and y<=listY+listH then
-            local label=row.label or row.key
-            -- 标签列宽：mockup 里 "Log File Path" 到 x=566 起控件，约等于左列 28%
-            local labelW=contentW*0.28
-            local ctrlX=contentX+labelW
-            -- 控件宽度：main 用 pageContentW * ratio（相对整个内容区），
-            -- 这里同样按整个内容区算，但不允许超出标签列之后的剩余宽度。
-            local wantW=contentW*(n(row.ratio)>0 and n(row.ratio) or 0.75)
-            local ctrlW=math.min(wantW,contentW-labelW)
-
-            if row.type=="bool" then
-                -- 复选框在左、标签在右，同行居中（ImGui::Checkbox("Text", &v) 的语义）
-                c.add("checkbox",contentX,y+7,24,22,{
-                    id=row.key,action="configChanged",text="",value=(row.value=="true")})
-                c.text(label,contentX+32,y+18,contentW-32,12,"textPrimary")
-                if (row.hint or "")~="" then
-                    c.add("text",contentX+32,y+34,contentW-32,hintH[i],{
-                        content=row.hint,size=S(10),color="textMuted",textAlign="left",wrap=true})
-                end
-            else
-                -- 标签与控件同一行，垂直居中对齐
-                -- 动作类设置的标签直接做按钮文字，避免「标题 + 同名按钮」重复
-                if row.type~="action" then
-                    c.text(label,contentX,y+22,labelW-12,12,"textPrimary")
-                end
-                local ctrlY=y+8
-
-                if row.key=="danmakuDensity" then
-                    local opts=optionsFromRow(row)
-                    local w=ctrlW/#opts
-                    for j,opt in ipairs(opts) do
-                        local selected=row.value==opt.value
-                        c.button(opt.label,"configChanged",ctrlX+(j-1)*w,ctrlY,w-3,28,
-                            selected and "accentPrimary" or "textSecondary",
-                            {key=row.key,value=opt.value},selected and 0.2 or 0.04)
-                    end
-                elseif page=="danmaku" then
-                    local value,lo,hi=n(row.value),n(row.min),n(row.max)
-                    local w=ctrlW-86
-                    local cy=ctrlY+14
-                    local rail=ctrlX+7
-                    local length=w-14
-                    local filled=length*(value-lo)/(hi-lo)
-                    c.rect(rail,cy-3,length,6,"lineSubtle",1,false,3)
-                    c.rect(rail,cy-3,filled,6,"accentPrimary",1,false,3)
-                    if row.key=="danmakuArea" or row.key=="danmakuSpeed" then
-                        for j=0,4 do c.dot(rail+length*j/4,cy,2,"textPrimary") end
-                    end
-                    c.dot(rail+filled,cy,7,"textPrimary")
-                    c.add("slider",ctrlX,ctrlY,w,28,{id=row.key,action="configChanged",
-                        value=value,min=lo,max=hi,invisible=true})
-                    local names={"Very slow","Slow","Medium","Fast","Very fast"}
-                    local display=row.key=="danmakuSpeed" and ui.tr(names[value]) or row.value.."%"
-                    c.text(display,ctrlX+w+10,cy+4,76,12,"textSecondary","right")
-                elseif row.type=="action" then
-                    -- 动作类：点击后发 configChanged，value 固定为 "1"，具体行为由 C++ 按 key 决定
-                    c.button(label,"configChanged",ctrlX,ctrlY,math.min(ctrlW,240),28,
-                             "textPrimary",{key=row.key,value="1"},0.06,11)
-                elseif row.type=="option" then
-                    c.add("combo",ctrlX,ctrlY,ctrlW,28,{
-                        id=row.key,action="configChanged",value=row.value,
-                        options=optionsFromRow(row),
-                        background="bgField",border="textMuted",textColor="textPrimary",
-                        size=11,rounding=2})
-                    local opts=optionsFromRow(row)
-                    local matched=false
-                    for _,o in ipairs(opts) do if o.value==row.value then matched=true end end
-                    if not matched and row.value~="" then
-                        c.text("("..row.value..")",ctrlX+ctrlW+10,ctrlY+20,140,11,"stateWarning")
-                    end
-                elseif row.type=="int" then
-                    -- 纯文本框，无 -/+ 步进按钮（后端按失焦/回车提交）。step 已不再被后端读取。
-                    c.add("numberInput",ctrlX,ctrlY,ctrlW,28,{
-                        id=row.key,action="configChanged",value=n(row.value),
-                        min=n(row.min),max=n(row.max),
-                        background="bgField",border="textMuted",textColor="textPrimary",
-                        size=11,rounding=2})
-                elseif row.type=="number" then
-                    -- main 用 SliderFloat(..., "%.2f")，数值贴在滑块右侧
-                    local sliderW=ctrlW
-                    c.slider(row.key,n(row.value),n(row.min),n(row.max),
-                             ctrlX,ctrlY+4,sliderW,20,"accentPrimary",true,"configChanged")
-                    c.text(string.format("%.2f",n(row.value)),
-                           ctrlX+sliderW+10,ctrlY+20,70,11,"textSecondary")
+            if output and viewH<80 then viewH=h-20;total=total+82 end
+            viewportScroll(c,"mergeView"..tab,side+9,y+10,w-18,viewH,total,m.mouse,function(layer,pos)
+                if output then
+                    mergeSettings(layer,m,6,0,w-40,settingsH)
+                    if h<182 then mergeFooter(layer,m,6,total-54,w-40,54) end
                 else
-                    -- 路径类设置：控件右侧跟一个 Browse 按钮。是否显示、弹文件还是目录选择器
-                    -- 都由 C++ 下发的 row.pathKind 决定（none/file/dir），皮肤不硬编码 key。
-                    -- 先把输入框收窄，保证「输入框 + 间距 + 按钮」恰好落在内容区内，
-                    -- 不会压到右侧滚动条上。
-                    local kind=row.pathKind or "none"
-                    local hasBrowse=(kind=="file" or kind=="dir")
-                    local btnW,btnGap=76,8
-                    if hasBrowse then
-                        ctrlW=math.max(120,ctrlW-btnW-btnGap)
-                    end
-                    c.add("input",ctrlX,ctrlY,ctrlW,28,{
-                        id=row.key,value=row.value,stateKey=row.key,action="configChanged",
-                        background="bgField",border="textMuted",textColor="textPrimary",
-                        size=11,rounding=2})
-                    if hasBrowse then
-                        c.button(ui.tr("Browse"),"browsePath",ctrlX+ctrlW+btnGap,ctrlY,btnW,28,
-                                 "textPrimary",{key=row.key},0.06,11)
-                    end
+                    local input=m.mouse
+                    m.mouse={x=input.x-side-9,y=input.y-y-10+pos,clicked=input.clicked and over(input,side+9,y+10,w-29,viewH),down=input.down}
+                    mergeDetail(layer,m,0,0,w-27,total)
                 end
-
-                if (row.hint or "")~="" then
-                    c.add("text",contentX,y+44,contentW,hintH[i],{
-                        content=row.hint,size=S(10),color="textMuted",textAlign="left",wrap=true})
-                end
-            end
+            end)
+            if output and h>=182 then mergeFooter(c,m,side+14,y+h-63,w-28,54) end
         end
-        y=y+h+cfg.itemGapY
-    end
-
-    -- 滚动条：内容超出视口时给出位置反馈
-    if maxScroll>0 then
-        -- 滚动条落在预留带内（内容区已扣掉 scrollBarW），故不会压住控件
-        local trackX=px+panelW-cfg.paddingX-cfg.scrollBarW+4
-        c.rect(trackX,listY,3,listH,"linePrimary",0.22,false,2)
-        local thumbH=math.max(24,listH*listH/contentH)
-        local thumbY=listY+(listH-thumbH)*(offset/maxScroll)
-        c.rect(trackX,thumbY,3,thumbH,"accentPrimary",0.75,false,2)
-    end
-
-    -- ── 底部状态栏 ────────────────────────────────────────────
-    -- 三态与 main 一致：皮肤加载失败 / 热加载中 / 已应用
-    local curStatus=nil
-    for _,r in ipairs(skinRows) do if r.current=="true" then curStatus=r end end
-    local skinError=curStatus and (curStatus.error or "") or ""
-    local hotReload=curStatus and curStatus.hotReload=="true"
-    local isErr=(skinError~="")
-    local statusText
-    if not curStatus then
-        statusText=ui.tr("NO SKIN STATUS")   -- 数据提供器未就绪时不要崩，给出显式占位
-    elseif isErr then
-        statusText=ui.tr("INVALID - USING PREVIOUS SKIN")
-    elseif hotReload then
-        statusText=string.format(ui.tr("WATCHING / %s / GEN %s"),
-                                 curStatus.id or "",tostring(curStatus.generation or "0"))
     else
-        statusText=string.format(ui.tr("APPLIED / %s / GEN %s"),
-                                 curStatus.id or "",tostring(curStatus.generation or "0"))
+        local gap=24*s
+        local left=550*s
+        local right=side+left+gap
+        local h=504*s
+        shell(c,side,y,left,h,s,false)
+        shell(c,right,y,w-left-gap,h,s,true)
+        c.rail(right-gap,y+h/2,gap,"homeRail",2)
+        c.dot(right-gap,y+h/2,3*s,cyan);c.dot(right,y+h/2,3*s,violet)
+        mergeQueue(c,m,side,y,left,h)
+        mergeDetail(c,m,right,y,w-left-gap,h)
+        local by=y+526*s
+        shell(c,side,by,w,216*s,s,false,"primaryRail")
+        mergeSettings(c,m,side+31*s,by+9*s,w-62*s,104*s)
+        mergeFooter(c,m,side+31*s,by+113*s,w-62*s,88*s)
     end
-
-    local footY=py+panelH-cfg.paddingY-cfg.statusBarH
-    local barX=px+cfg.paddingX
-    local barW=panelW-cfg.paddingX*2
-    c.rect(barX,footY,barW,cfg.statusBarH,isErr and "stateError" or "accentPrimary",
-           isErr and 0.15 or 0.10,false,3)
-    c.rect(barX,footY,barW,cfg.statusBarH,isErr and "stateError" or "accentPrimary",
-           isErr and 0.55 or 0.55,true,3,1)
-    c.dot(barX+cfg.statusDotInsetX,footY+cfg.statusBarH/2,cfg.statusDotRadius,
-          isErr and "stateError" or "accentPrimary")
-    c.text(statusText,barX+cfg.statusTextInsetX,footY+21,barW-cfg.statusTextInsetX-10,11,
-           isErr and "stateError" or "accentPrimary")
-    -- 错误详情（main 在状态栏下方追加一行 lastError）
-    if isErr then
-        c.text(skinError,barX,footY+cfg.statusBarH+16,barW,10,"textMuted")
+    state.set("mergePhase",d.phase)
+    if d.error~="" and not m.running then
+        c.rect(side,height-27,w,25,"#15132A")
+        label(c,ui.tr(d.error),side,height-15,w,16,"stateError","center")
     end
-
     return c.finish()
 end
 
--- 独立离线工具：配置、真实任务进度与终态分别绘制。
-local function sr_duration(seconds)
-    local value=tonumber(seconds)
-    if not value or value~=value or value<0 or value==math.huge then return "unknown" end
-    local total=math.floor(value+0.5)
-    if total>=3600 then return string.format("%dh %02dm %02ds",total//3600,(total//60)%60,total%60) end
-    if total>=60 then return string.format("%dm %02ds",total//60,total%60) end
-    return string.format("%ds",total)
+
+local function preview(c,page,y,w,values)
+    local h=page=="subtitle" and 78 or 96
+    c.rect(0,y,w,h,"#091A34",1,false,8)
+    c.rect(0,y,w,h,"#5277AD",.46,true,8)
+    for i=1,7 do c.rect(i*w/8,y+1,1,h-2,"lineSubtle",.32,false,0) end
+    for i=1,3 do c.rect(1,y+i*h/4,w-2,1,"lineSubtle",.32,false,0) end
+    if page=="subtitle" then
+        local sz=math.min(34,16*tonumber(values.subtitleFontScale))
+        c.rect(8,y+h/2-sz*.7,w-16,sz*1.4,"bgVoid",.72,false,6)
+        label(c,ui.tr("Subtitle preview"),12,y+h/2,w-24,sz,white,"center","subtitle")
+    else
+        local size=math.max(11,17*tonumber(values.danmakuFontScale)/100)
+        local area=tonumber(values.danmakuArea)/100
+        local rows=math.max(1,math.floor((h-5)*area/(size+4)))
+        local speed=tonumber(values.danmakuSpeed)
+        local density=tonumber(values.danmakuDensity)
+        local samples={"FluxPlayer",ui.tr("Danmaku preview"),"1080P",ui.tr("What a view!")}
+        local colors={white,cyan,white,violet}
+        local now=ui.getTime()
+        local view=canvas(w-4,h-4,identity,identity,identity)
+        for i=1,rows*(density+1) do
+            local k=(i-1)%4+1
+            local length=math.max(120,10*size)
+            local x=w-(w+length)*((now*(.6+.2*speed)/7+(i-1)*.37+.48)%1)
+            view.add("text",x,((i-1)%rows)*(size+4),length,size+3,{content=samples[k],color=colors[k],
+                size=size,textAlign="left",opacity=tonumber(values.danmakuOpacity)/100})
+        end
+        c.add("scroll",2,y+2,w-4,h-4,{id="previewMask",view.finish()})
+        if area<1 then c.rect(1,y+area*h,w-2,1,cyan,.65,false,0) end
+    end
+end
+
+local function skinTile(c,r,x,y,w,active)
+    local minimal=r.id=="minimal-lua"
+    local tint=minimal and "#31D7C8" or cyan
+    local accent=minimal and "#FFB84D" or violet
+    local bg=minimal and "#071A21" or "#0B1330"
+    c.rect(x,y,w,92,bg,1,false,8)
+    c.rect(x,y,w,92,active and cyan or "#34496B",1,true,8,active and 1.7 or 1)
+    local sz=math.min(55,w*.34)
+    if r.id=="cyberpunk-neon" or minimal then
+        c.rect(x+11,y+11,sz,25,tint,.16,false,3)
+        c.rect(x+w-11-sz,y+11,sz,25,accent,.16,false,3)
+        for i=0,2 do
+            c.rect(x+16,y+16+6*i,sz*.55,2,tint,.72,false,1)
+            c.rect(x+w-6-sz,y+16+6*i,sz*.6,2,accent,.72,false,1)
+        end
+        c.rect(x+11,y+50,w-22,3,"lineSubtle",1,false,2)
+        c.rect(x+11,y+50,(w-22)*.58,3,tint,1,false,2)
+        c.dot(x+11+(w-22)*.58,y+51,3.5,accent)
+    else
+        label(c,r.source or "",x+12,y+34,w-24,14,muted)
+    end
+    local name=(r.displayName and r.displayName~="") and r.displayName or r.id
+    if r.valid=="false" then
+        label(c,name.."   ·   "..ui.tr("Unavailable"),x+12,y+72,w-24,15,"stateError")
+        return
+    end
+    label(c,name,x+12,y+72,w-36,15,active and cyan or white)
+    if active then
+        c.line(x+w-26,y+72,x+w-22,y+76,cyan,2);c.line(x+w-22,y+76,x+w-14,y+67,cyan,2)
+    else c.hit("configChanged",{key="skinId",value=r.id},x,y,w,92) end
+end
+
+local function slider(c,r,x,y,w)
+    local lo,hi,val=tonumber(r.min),tonumber(r.max),tonumber(r.value)
+    local key=r.key
+    local value
+    if key=="danmakuSpeed" then
+        value=ui.tr(({"Very slow","Slow","Medium","Fast","Very fast"})[val])
+    elseif r.group=="danmaku" then value=r.value.."%"
+    elseif key=="volume" or key=="subtitleFontScale" then value=string.format("%.0f%%",val*100)
+    elseif key=="targetPeakNits" then value=string.format("%.0f nit",val)
+    elseif key=="colorTemperature" then value=string.format("%.0f K",val)
+    else value=string.format("%.2f",val) end
+    local width=math.max(20,w-86)
+    local fill=width*math.max(0,math.min(1,(val-lo)/(hi-lo)))
+    c.rect(x+7,y-2.5,width,5,"#263C5F",1,false,3)
+    if fill>0 then c.rect(x+7,y-2.5,fill,5,cyan,1,false,3) end
+    if key=="danmakuArea" or key=="danmakuSpeed" then
+        for i=0,4 do c.dot(x+7+width*i/4,y,2,white) end
+    end
+    c.dot(x+7+fill,y,10,cyan,.15); c.dot(x+7+fill,y,6.5,white)
+    c.add("slider",x+7,y-16,width,32,{id=key,action="configChanged",value=val,min=lo,max=hi,invisible=true})
+    label(c,value,x+width+16,y,w-width-16,15,cyan,"right")
+end
+
+local function field(c,r,x,mid,w)
+    local key=r.key
+    if r.type=="bool" then
+        local on=r.value=="true"
+        local left=x+w-44
+        c.rect(left,mid-12,44,24,on and cyan or "#344667",1,false,12)
+        c.dot(left+(on and 32 or 12),mid,8,on and "#06162D" or "#CCDAED")
+        c.hit("configChanged",{key=key,value=on and "false" or "true"},left-6,mid-18,50,36)
+    elseif key=="danmakuDensity" then
+        local opts=optionsFromRow(r)
+        local stride=w/#opts
+        c.rect(x,mid-17,w,34,"#111F3B",1,false,7)
+        for i,opt in ipairs(opts) do
+            local left=x+(i-1)*stride
+            local active=opt.value==r.value
+            if active then
+                c.rect(left+2,mid-15,stride-4,30,cyan,.15,false,6)
+                c.rect(left+2,mid-15,stride-4,30,cyan,.75,true,6)
+            end
+            label(c,opt.label,left,mid,stride,15,active and cyan or muted,"center")
+            c.hit("configChanged",{key=key,value=opt.value},left,mid-17,stride,34)
+        end
+    elseif r.type=="number" then slider(c,r,x,mid,w)
+    else
+        local props={id=key,action="configChanged",value=r.value,
+            background="#101E38",border="#354D70",textColor=white,size=16,rounding=6}
+        if r.type=="option" then
+            props.options=optionsFromRow(r)
+            props.chevron=true
+            c.add("combo",x,mid-17,w,34,props)
+        elseif r.type=="int" then
+            props.value=tonumber(r.value);props.min=tonumber(r.min);props.max=tonumber(r.max)
+            c.add("numberInput",x,mid-17,w,34,props)
+        else
+            if r.pathKind=="file" or r.pathKind=="dir" then
+                w=w-78
+                action(c,"browsePath",{key=key},x+w+8,mid-17,70,34,ui.tr("Browse"))
+            end
+            c.add("input",x,mid-17,w,34,props)
+        end
+    end
+end
+
+-- Show the actual startup proportions and overlay switches at a glance.
+local function windowPreview(c,y,w,page,values)
+    local general=page=="general"
+    local width,height=tonumber(values.windowWidth) or 960,tonumber(values.windowHeight) or 600
+    local ratio=general and width/height or 16/9
+    local pw=math.min(w*.4,104*ratio)
+    local ph=pw/ratio
+    local px,py=w*.26-pw/2,y+65-ph/2
+    c.rect(0,y,w,130,"#0C1A35",1,false,8)
+    c.rect(0,y,w,130,"#354D70",.75,true,8)
+    for i=1,11 do c.rect(w*i/24,y+1,1,128,"lineSubtle",.45,false,0) end
+    for i=1,5 do c.rect(1,y+130*i/6,w*.5,1,"lineSubtle",.45,false,0) end
+    c.rect(px,py,pw,ph,"#050C21",1,false,4)
+    c.rect(px,py,pw,ph,cyan,.84,true,4,1.4)
+    if math.min(pw,ph)>37 then
+        local cx,cy=px+pw/2,py+ph/2
+        c.line(cx-4,cy-6,cx+6,cy,cyan,1.5)
+        c.line(cx+6,cy,cx-4,cy+6,cyan,1.5)
+        c.line(cx-4,cy+6,cx-4,cy-6,cyan,1.5)
+        if values.uiVisible~="false" then
+            c.rect(px+5,py+ph-10,pw-10,6,"#1D3057",1,false,2)
+            c.rect(px+5,py+ph-10,(pw-10)*.4,2,violet,1,false,1)
+        end
+        for i,key in ipairs({"showMediaInfo","showStats"}) do
+            if values[key]=="true" then
+                local lx=i==1 and px+5 or px+pw*.73-5
+                local col=i==1 and cyan or violet
+                c.rect(lx,py+5,pw*.27,ph*.55,col,.18,false,2)
+                c.rect(lx,py+5,pw*.27,ph*.55,col,1,true,2)
+                for j=1,4 do c.rect(lx+4,py+5+j*8,pw*.27-10,2,col,.7,false,1) end
+            end
+        end
+    end
+    local tx=w*.53
+    if general then
+        label(c,ui.tr("Startup window"),tx,y+35,w-tx-10,16,muted)
+        label(c,width.." × "..height,tx,y+66,w-tx-10,24,white)
+        local a,b=width,height
+        while b~=0 do a,b=b,a%b end
+        label(c,string.format("%d : %d",width/a,height/a),tx,y+97,w-tx-10,17,cyan)
+    else
+        label(c,ui.tr("Media information").."   [I]",tx,y+49,w-tx-10,17,values.showMediaInfo=="true" and cyan or muted)
+        label(c,ui.tr("Playback statistics").."   [S]",tx,y+81,w-tx-10,17,values.showStats=="true" and violet or muted)
+    end
+end
+
+local function settingsBody(c,page,x,y,w,h,status,input)
+    local all=ui.getData("settings") or {}
+    local values,sections,order={},{},{}
+    for _,r in ipairs(all) do
+        if r.group==page and r.key~="skinId" then
+            local group=r.section or ""
+            if page=="picture" and r.key=="picturePreset" then group="Preset" end
+            if page=="playback" and (r.key=="frameInterpolation" or r.key=="hwaccel") then group="Video" end
+            if not sections[group] then
+                sections[group]={}
+                order[#order+1]=group
+            end
+            table.insert(sections[group],r)
+            values[r.key]=r.value
+        end
+    end
+    local narrow=w<460
+    local tight=h<457
+    local rows,total={},4
+    local function add(height,draw)
+        rows[#rows+1]={y=total,h=height,draw=draw}
+        total=total+height
+    end
+    local function section(name)
+        add(tight and 25 or 37,function(layer,top,height)
+            label(layer,ui.tr(name),0,top+height*.5,w,15,violet)
+        end)
+    end
+    if (page=="general" or page=="panels") and w>380 and h>=340 then
+        add(144,function(layer,top) windowPreview(layer,top+6,w,page,values) end)
+    elseif page=="appearance" then
+        local skins=ui.getData("skins") or {}
+        local cur=skins[1] or {}
+        local choices={}
+        for _,r in ipairs(skins) do
+            if r.current~="true" then choices[#choices+1]=r end
+        end
+        if #choices==0 then choices[1]=cur end
+        local columns=w>390 and 2 or 1
+        local thumbW=(w-(columns-1)*12)/columns
+        add(math.ceil(#choices/columns)*104,function(layer,top)
+            for i,r in ipairs(choices) do
+                skinTile(layer,r,((i-1)%columns)*(thumbW+12),top+4+math.floor((i-1)/columns)*104,thumbW,r.id==cur.id)
+            end
+        end)
+        local skinState=cur.error or ""
+        add(32,function(layer,top)
+            local version=(cur.displayName or "").."   v"..(cur.version or "").."   ·   "..(cur.source or "")..
+                "   ·   "..string.format(ui.tr("Load %s"),cur.generation or "0")
+            label(layer,skinState~="" and skinState or version,0,top+13,w,14,skinState~="" and "stateError" or muted)
+        end)
+        local stack=w<390
+        add(stack and 128 or 48,function(layer,top)
+            local bw=stack and w or (w-16)/3
+            local dx,dy=stack and 0 or bw+8,stack and 40 or 0
+            action(layer,"skinReload",nil,0,top+4,bw,32,ui.tr("Reload skin"))
+            action(layer,"skinRestoreDefault",nil,dx,top+4+dy,bw,32,ui.tr("Default skin"),muted)
+            action(layer,"openSkinsFolder",nil,2*dx,top+4+2*dy,bw,32,ui.tr("Skins folder"),muted)
+        end)
+    elseif page=="danmaku" or page=="subtitle" then
+        add(page=="subtitle" and 92 or 110,function(layer,top) preview(layer,page,top+5,w,values) end)
+    end
+    local titles={["PICTURE / GEOMETRY"]="Aspect & scaling",["PICTURE / HDR"]="HDR",
+        ["PICTURE / COLOR"]="Color",["APPEARANCE / SKINS"]="Skin",INTERFACE="Interface",
+        AUDIO="Audio",RECORDING="Recording",SCREENSHOT="Screenshots"}
+    for _,key in ipairs(order) do
+        if #order>1 and key~="PLAYBACK" then section(titles[key] or key) end
+        for _,r in ipairs(sections[key]) do
+            local stacked=r.type~="bool" and r.type~="action" and (narrow or r.type=="text")
+            local hint=r.hint or ""
+            if r.key=="hwaccel" then
+                local current=status.device~="" and status.device and (status.device.." · "..status.backend) or ui.tr("Software")
+                hint=ui.tr("Next video or task")
+                if status.playingVideo=="true" then hint=ui.tr("In use").."  "..current.."    /    "..hint end
+            elseif r.key=="uiVisible" then hint=ui.tr("Applied on next launch.")
+            elseif r.key=="playbackSpeed" then hint=ui.tr("Next video")
+            elseif r.key=="picturePreset" then hint=""
+            elseif r.key=="subtitleFontPath" then hint=ui.tr("TTF, TTC or OTF. Restart to apply.")
+            elseif r.key=="pictureReset" then hint=""
+            elseif r.restart=="true" and hint=="" then hint=ui.tr("Requires restart.") end
+            local title=r.label
+            if r.key=="uiLanguage" then title=ui.tr("Interface language") end
+            if r.key=="showMediaInfo" then title=title.."   ·   I" end
+            if r.key=="showStats" then title=title.."   ·   S" end
+            local base=stacked and 76 or (tight and 42 or 54)
+            local hintW=w-(r.type=="bool" and 62 or 0)
+            local hintH=0
+            if hint~="" then
+                local chars=utf8.len(hint) or #hint
+                local pixels=chars*8+(#hint-chars)*3
+                hintH=math.max(1,math.ceil(pixels/math.max(60,hintW-18)))*15+4
+            end
+            add(base+hintH,function(layer,top,rh)
+                local mid=top+(stacked and 16 or base/2)-(hint~="" and (stacked and 0 or 3) or 0)
+                if r.type=="action" then
+                    action(layer,"configChanged",{key=r.key,value="1"},0,top+8,math.min(210,w),34,title,muted)
+                else
+                    local fieldW=stacked and w or (r.type=="bool" and 52 or
+                        math.floor(w*(r.type=="number" and .58 or r.type=="int" and .31 or .46)))
+                    local labelW=stacked and w or w-fieldW-12
+                    label(layer,title,0,mid,labelW,narrow and 17 or 18,white)
+                    field(layer,r,w-fieldW,stacked and top+51 or mid,fieldW)
+                    if hint~="" then
+                        layer.add("text",0,stacked and top+72 or mid+14,hintW,hintH,
+                            {content=hint,size=14,textAlign="left",color=muted,wrap=true})
+                    end
+                end
+                layer.rect(0,top+rh-1,w,1,"lineSubtle",.78,false,0)
+            end)
+        end
+    end
+    viewportScroll(c,"settingsScroll_"..page,x,y,w+16,h,total+6,input,function(layer,pos)
+        for _,r in ipairs(rows) do
+            if r.y+r.h>pos and r.y<pos+h then r.draw(layer,r.y,r.h) end
+        end
+    end)
+end
+
+skin.surfaces.settings.render=function()
+    local width,height=ui.getWindowSize()
+    local input=ui.getInput()
+    local status=(ui.getData("settingsStatus") or {})[1] or {}
+    local cfg=skin.surfaces.settings
+    local c=canvas(width,height,identity,identity,identity)
+    if width<160 or height<128 then return c.finish() end
+    local small=width<700 or height<460
+    local margin=small and 6 or 18
+    local w=math.min(cfg.maxWidth,width-margin*2)
+    local h=math.min(cfg.maxHeight,height-margin*2)
+    local x,y=math.floor((width-w)/2),math.floor((height-h)/2)
+    local nav=small and 0 or (w<820 and 164 or cfg.navWidth)
+    local pad=small and 14 or cfg.paddingX
+    local head=small and 48 or 62
+    local foot=small and 44 or 56
+    local page=state.get("settingsPage")
+    if not pages[page] then page="general" end
+    if status.opening=="true" or state.get("resetPending")~=page then state.set("resetPending","") end
+    if not input.down then state.set("dragRegion","") end
+    local bodyY=y+head
+    local bodyH=h-head-foot
+    local right=x+w-pad
+    local contentX=x+nav+pad
+    local contentW=right-contentX
+    local mid=y+head/2
+
+    c.rect(0,0,width,height,"bgVoid",cfg.overlayAlpha,false,0)
+    c.rect(x,y,w,h,"#080F24",.99,false,11)
+    c.rect(x,y,w,head,"#0C1833",1,false,11)
+    c.rect(x,y+head-12,w,12,"#0C1833",1,false,0)
+    c.rect(x,y,w,h,cyan,.13,true,11,5)
+    c.rect(x,y,w,h,"#4CA5EF",.84,true,11,1.5)
+    c.rail(x+1,bodyY,w-2,"panelHeader",2)
+    c.add("button",x+pad-3,mid-15,30,30,{icon="settings",theme=cyan,checked=true,text=""})
+    if not small or w>440 then label(c,ui.tr("Settings"),x+pad+36,mid,136,small and 19 or 23) end
+    local closeX=right-9
+    c.line(closeX-6,mid-6,closeX+6,mid+6,muted,2)
+    c.line(closeX-6,mid+6,closeX+6,mid-6,muted,2)
+    c.hit("closeSettings",nil,closeX-17,mid-17,34,34)
+
+    if small then
+        local opts={}
+        for _,group in ipairs(groups) do
+            for i=2,#group do
+                local id=group[i]
+                opts[#opts+1]={value=id,label=ui.tr(pages[id][1])}
+            end
+        end
+        local start=w>440 and x+162 or x+pad+34
+        c.add("combo",start,mid-16,math.min(222,closeX-start-22),32,
+            {id="settingsPage",value=page,action="setUiState",options=opts,chevron=true,
+             background="#102240",border="#36537A",textColor=white,size=16,rounding=6})
+    else
+        c.rect(x+1,bodyY+1,nav-1,bodyH-1,"#09142A",1,false,0)
+        c.rect(x+nav,bodyY+1,1,bodyH-1,"lineSubtle",1,false,0)
+        local groupH=bodyH>=480 and 30 or 24
+        local navH=math.min(42,math.max(32,math.floor((bodyH-4*groupH-16)/10)))
+        viewportScroll(c,"settingsNav",x+1,bodyY+2,nav-1,bodyH-4,10*navH+4*groupH+12,input,
+            function(layer)
+                local top=4
+                for _,group in ipairs(groups) do
+                    label(layer,ui.tr(group[1]),22,top+groupH*.53,nav-40,15,"#93ACD2")
+                    top=top+groupH
+                    for i=2,#group do
+                        local id=group[i]
+                        local active=page==id
+                        local ink=active and cyan or "#C2D2ED"
+                        if active then
+                            layer.rect(11,top+1,nav-24,navH-2,cyan,.11,false,6)
+                            layer.rect(11,top+7,3,navH-14,cyan,1,false,2)
+                        end
+                        navIcon(layer,id,25,top+navH/2-9,ink)
+                        label(layer,ui.tr(pages[id][1]),55,top+navH/2,nav-72,18,ink)
+                        layer.hit("setUiState",{key="settingsPage",value=id},11,top+1,nav-24,navH-2)
+                        top=top+navH
+                    end
+                end
+            end)
+        label(c,ui.tr(pages[page][1]),contentX,bodyY+24,contentW,22)
+        label(c,ui.tr(pages[page][2]),contentX,bodyY+49,contentW,15,muted)
+        c.rect(contentX,bodyY+68,contentW,1,"lineSubtle",1,false,0)
+    end
+    local dy=small and 6 or 71
+    settingsBody(c,page,contentX,bodyY+dy,contentW-4,bodyH-dy-6,status,input)
+
+    local bottom=y+h-foot
+    c.rect(x+1,bottom,w-2,1,"accentSecondary",.38,false,0)
+    local fy=bottom+foot/2
+    local pending=state.get("resetPending")==page
+    if pending then
+        if w>430 then label(c,ui.tr("Reset this page?"),x+pad,fy,w-268,16,white) end
+        local bw=math.min(108,(w-pad*2-10)/2)
+        action(c,"setUiState",{key="resetPending",value=""},right-bw*2-10,fy-16,bw,32,ui.tr("Cancel"),muted)
+        action(c,"resetSettingsPage",{group=page},right-bw,fy-16,bw,32,ui.tr("Reset"),"stateWarning")
+        if input.clicked then state.set("resetPending","") end
+    else
+        local message=({saved="Saved",error="Save failed",reset="Defaults restored"})[status.feedback] or "Auto-save"
+        local color=status.feedback=="error" and "stateError" or "#62E6C7"
+        local bw=w<430 and 102 or 166
+        local sx=x+pad
+        if status.feedback=="error" then
+            c.line(sx+7,fy-7,sx+7,fy+1,color,2)
+            c.dot(sx+7,fy+6,1.6,color)
+        else
+            c.line(sx,fy,sx+5,fy+5,color,2)
+            c.line(sx+5,fy+5,sx+14,fy-5,color,2)
+        end
+        label(c,ui.tr(message),sx+24,fy,math.max(1,w-2*pad-bw-33),15,color)
+        action(c,"setUiState",{key="resetPending",value=page},right-bw,fy-16,bw,32,
+            ui.tr(w<430 and "Reset" or "Reset this page"),muted)
+    end
+    return c.finish()
+end
+
+-- Super resolution. Panels use the local coordinates of mockup_super_resolution*.svg.
+local srGreen,srRed,srLine="#51EDC1","#FF91AB","#263955"
+local function srPanel(root,m,x,y,w,h,s)
+    local scale=function(v) return v*s end
+    local c=canvas(w*s,h*s,scale,scale,scale)
+    c.s=s
+    c.mouse={x=(m.mouse.x-x)/s,y=(m.mouse.y-y)/s,clicked=m.mouse.clicked,down=m.mouse.down}
+    function c.write(a,b,width,str,size,ink,align,font)
+        local fs=math.max(12,size*s*(font=="mono" and 1 or 1.08))
+        c.add("text",a,b-fs*.66/s,width,fs*1.32/s,{content=str,size=fs,font=font or "body",
+            color=ink or white,ellipsis=true,textAlign=align or "left"})
+    end
+    function c.key(a,b,width,height,caption,name,payload,color,selected,primary)
+        local hover=name and over(c.mouse,a,b,width,height)
+        local ink=color or white
+        if primary then
+            c.add("rectGradient",a,b,width,height,{colorTop=hover and "#94FAFF" or "#4AF4FF",
+                colorBottom="#00C9FB",direction="horizontal",rounding=8*s})
+            ink="#03182D"
+        else
+            c.rect(a,b,width,height,selected and ink or "#0D1B35",selected and (hover and .23 or .13) or 1,false,8)
+            c.rect(a,b,width,height,selected and ink or hover and cyan or "#355277",1,true,8,1.25)
+        end
+        local icon=name=="srStart" or name=="srPlayResult" or name=="srCancel" or name=="srAgain" or
+                   name=="srOpenFolder" or name=="srBack"
+        local offset=icon and 30 or 0
+        local size=primary and 27 or 22
+        if icon then
+            local chars=utf8.len(caption)
+            local tw=math.min(width-42,chars*size*(#caption>chars and .7 or .34))
+            local ix,iy=a+(width-tw)/2-15,b+height/2
+            local pen=glyph(c,ix,iy,1,name=="srBack" and cyan or ink)
+            if name=="srPlayResult" then toolIcon(c,"play",ix,iy,22,ink)
+            elseif name=="srStart" then
+                pen(-2,-11,1,-3,9,0,1,3,-2,11,-5,3,-13,0,-5,-3,-2,-11)
+                pen(7,-12,7,-6);pen(4,-9,10,-9)
+            elseif name=="srCancel" then c.rect(ix-7,iy-7,14,14,ink,1,false,3)
+            elseif name=="srAgain" then
+                pen(-9,-8,-9,-1,-2,-1);pen(-9,-1,-6,-7,0,-9,6,-7,9,-2,9,3,5,8,-2,9,-7,6)
+            elseif name=="srOpenFolder" then
+                pen(-11,-9,-4,-9,0,-5,11,-5,11,8,-11,8,-11,-9);pen(-11,-1,11,-1)
+            else pen(0,-7,-7,0,0,7);pen(-7,0,10,0) end
+        end
+        c.write(a+offset+4,b+height/2,width-offset-8,caption,size,ink,"center")
+        if name then c.hit(name,payload,a,b,width,height) end
+    end
+    function c.mount()
+        root.add("scroll",x,y,w*s,h*s,{contentHeight=h*s,c.finish()})
+    end
+    return c
+end
+
+local function srArrow(c,x,y)
+    glyph(c,x,y,1,"#819AC0")(-10,0,9,0,3,-6,9,0,3,6)
+end
+
+local function srSettings(c,m)
+    local d,t=m.d,c.write
+    navIcon(c,"general",3,36,violet)
+    t(38,44,530,ui.tr("Enhancement settings"),26)
+    local function combo(x,y,w,id,value,options)
+        c.add("combo",x,y,w,44,{id="sr"..id,action="srSet"..id,value=value,options=options,
+            chevron=true,background="#091529",border="#355277",textColor=white,size=math.max(12,c.s*22),rounding=7*c.s})
+    end
+    t(0,96,106,ui.tr("Model"),20)
+    local models={{value="4",label=ui.tr("Built-in").."   general-x4v3 · 4×"}}
+    if d.modelSource=="external" then models[2]={value="external",label=d.modelName} end
+    combo(109,74,323,"Model",models[2] and "external" or "4",models)
+    c.key(446,74,138,44,ui.tr("Import ONNX"),"srChooseModel")
+    c.line(0,139,584,139,srLine,1.4)
+    t(0,167,230,ui.tr("Output resolution"),21)
+    t(234,167,350,ui.tr("Keep aspect ratio, pad if needed"),18,muted,"right")
+    local modes={{"source","Source size"},{"native","Native model size"},{"720p","720p"},
+                 {"1080p","1080p"},{"4k","4K · 3840 × 2160"},{"custom","Custom"}}
+    for i,pair in ipairs(modes) do
+        local selected=d.resolutionMode==pair[1]
+        c.key((i-1)%3*198,192+((i-1)//3)*53,188,42,ui.tr(pair[2]),"srSetResolution",
+              {value=pair[1]},selected and cyan or white,selected)
+    end
+    c.rect(0,306,584,70,"#050F20",.8,false,7)
+    if d.resolutionMode=="custom" then
+        for i,f in ipairs({"Width","Height"}) do
+            local x=(i-1)*292
+            t(x+18,341,102,ui.tr(f),20,muted)
+            c.add("numberInput",x+120,319,152,44,{id="sr"..f,action="srSet"..f,value=tonumber(d["custom"..f]),
+                min=2,max=8192,background="#0D1B35",border="#355277",textColor=white,rounding=6*c.s,size=20*c.s})
+        end
+    else
+        local stages={{ui.tr("Source frame"),m.size,white},{ui.tr("AI upscale").." "..m.factor,m.intermediate,violet},
+                      {ui.tr("Final output"),m.output,cyan}}
+        for i,stage in ipairs(stages) do
+            local x=(i-1)*197
+            t(x,326,190,stage[1],18,muted,"center")
+            t(x,353,190,stage[2],20,stage[3],"center","mono")
+            if i<3 then srArrow(c,x+194,341) end
+        end
+    end
+    t(0,410,282,ui.tr("Inference device"),20,muted)
+    t(302,410,282,ui.tr("Audio processing"),20,muted)
+    combo(0,430,282,"Device",d.device,{{value="auto",label=ui.tr(d.autoDeviceLabel)},{value="cpu",label=ui.tr("CPU (slow)")}})
+    combo(302,430,282,"Audio",d.audioMode,{{value="copy",label=ui.tr("Keep original audio")},{value="aac",label=ui.tr("Convert to AAC / MP4")}})
+    local on=d.hardwareEncode=="true"
+    local col=on and cyan or muted
+    c.rect(3,500,18,18,col,1,true,3,2);c.rect(8,505,8,8,col,1,true,1,2)
+    for _,n in ipairs({8,16}) do
+        c.line(n,497,n,500,col,2);c.line(n,518,n,521,col,2)
+        c.line(0,501+n,3,501+n,col,2);c.line(21,501+n,24,501+n,col,2)
+    end
+    t(37,509,174,ui.tr("Hardware Encoding"),20)
+    t(215,509,305,on and ui.tr("H.264 · Software fallback") or "H.264 · libx264 · CRF 18",18,muted,"right")
+    c.rect(533,496,51,26,on and cyan or "#41516E",1,false,13)
+    c.dot(on and 571 or 546,509,10,"#F2FCFF")
+    c.hit("srSetHardwareEncode",{value=tostring(not on)},0,487,584,44)
+end
+
+local function srGraphs(c)
+    local samples=ui.getData("srSamples") or {}
+    c.line(287,473,287,517,srLine,1.5)
+    for i,key in ipairs({"cpu","memory"}) do
+        local x=i==1 and 0 or 317
+        local ink=i==1 and cyan or violet
+        local value=tonumber((samples[#samples] or {})[key]) or -1
+        c.write(x,478,110,ui.tr(i==1 and "CPU usage" or "Memory"),18,muted)
+        c.write(x,506,110,value<0 and "—" or i==1 and string.format("%.1f%%",value) or fileSizeLabel(value),23,ink,"left","mono")
+        local peak=i==1 and 100 or 1
+        for _,row in ipairs(samples) do peak=math.max(peak,tonumber(row[key])) end
+        local a,b=x+113,i==1 and 256 or 574
+        for k=0,2 do c.line(a,474+19*k,b,474+19*k,srLine,1.4) end
+        local prev
+        for k,row in ipairs(samples) do
+            local v=tonumber(row[key])
+            local px=b-(#samples-k)*(b-a)/29
+            local py=512-36*v/peak
+            if v>=0 then
+                if prev then c.line(prev[1],prev[2],px,py,ink,2) end
+                if k==#samples then c.dot(px,py,3,ink) end
+                prev={px,py}
+            else prev=nil end
+        end
+    end
+end
+
+local function srViewer(c,m,x,y,w,h,expanded)
+    local d,t,input=m.d,c.write,c.mouse
+    local live=m.running and d.liveReady=="true"
+    local comparing=not m.running and d.comparisonReady=="true"
+    local split=tonumber(state.get("srSplit")) or .5
+    local bar=y+h+28
+    local duration,ts=tonumber(d.seconds),tonumber(d.position)
+    local start,span=x+74,w-180
+    if duration>=3600 then start,span=x+108,w-248 end
+    local aspect=tonumber(d.width)*tonumber(d.sourceSar)/math.max(1,tonumber(d.height))
+    local outer=m.done and comparing and tonumber(d.outputAspect) or aspect
+    if not outer or outer<=0 then outer=w/h end
+    local pw=math.min(w,h*outer)
+    local ph=pw/outer
+    local dx,dy=x+(w-pw)/2,y+(h-ph)/2
+    local contentW=aspect>0 and math.min(pw,ph*aspect) or pw
+    local contentX=x+(w-contentW)/2
+    if input.clicked and not m.running then
+        if comparing and over(input,x,y,w,h) then state.set("srDrag","divider")
+        elseif duration>0 and over(input,start-9,bar-18,span+18,36) then state.set("srDrag","seek") end
+    end
+    if input.down and not m.running then
+        if state.get("srDrag")=="divider" then
+            split=math.max(.04,math.min(.96,(input.x-contentX)/contentW))
+            state.set("srSplit",tostring(split))
+        elseif state.get("srDrag")=="seek" then
+            local target=math.max(0,math.min(1,(input.x-start)/span))*duration
+            if math.abs(target-ts)>.0001 then events.emit("srSeek",{value=tostring(target)}) end
+            ts=target
+        end
+    end
+    c.rect(x,y,w,h,"#03091A",1,false,10)
+    if live or d.previewReady=="true" then
+        local path=live and "texture:srLive" or comparing and "texture:srEnhanced" or "texture:srPreview"
+        c.add("image",dx,dy,pw,ph,{path=path,rounding=8*c.s})
+        if comparing then
+            -- Clip the original without stretching either frame. For padded exports,
+            -- fit it inside the output canvas using the same display aspect ratio.
+            local left=canvas(w*c.s,h*c.s,identity,identity,identity)
+            local contentH=contentW/aspect
+            local mid=contentX+contentW*split
+            left.rect((dx-x)*c.s,(dy-y)*c.s,pw*c.s,ph*c.s,"#000000",1,false,8*c.s)
+            left.add("image",(contentX-x)*c.s,(h-contentH)*c.s/2,contentW*c.s,contentH*c.s,{path="texture:srPreview",rounding=8*c.s})
+            c.add("scroll",x,y,mid-x,h,{id="srWipe",contentHeight=h*c.s,left.finish()})
+            c.line(mid,dy,mid,dy+ph,"#F4FCFF",2)
+            c.dot(mid,y+h/2,18,"#F4FCFF")
+            for _,sign in ipairs({-1,1}) do glyph(c,mid,y+h/2,sign,"#0A2142")(3,-6,9,0,3,6) end
+        end
+        local function tag(xx,ww,str,ink)
+            c.rect(xx,y+14,ww,32,"#060F25",.95,false,6)
+            t(xx+3,y+30,ww-6,str,18,ink,"center")
+        end
+        tag(x+14,m.running and 190 or 105,live and ui.tr("Enhancing").." · "..m.output or ui.tr("Source frame"),live and srGreen or cyan)
+        if comparing then tag(x+w-136,122,ui.tr("AI enhanced"),violet) end
+    elseif not m.running and d.path=="" then
+        local hot=over(input,x,y,w,h)
+        c.rect(x+18,y+18,w-36,h-36,cyan,hot and .09 or .025,false,8)
+        local line=glyph(c,x+w/2,y+h/2-36,1.5,cyan)
+        line(-15,0,15,0);line(0,-15,0,15)
+        t(x,y+h/2+24,w,ui.tr("Drop a video here or click to select"),24,hot and cyan or white,"center")
+        t(x,y+h/2+62,w,"MP4   ·   MKV   ·   MOV   ·   AVI   ·   WebM   ·   M4V   ·   TS",16,muted,"center")
+        c.hit("srChooseFile",nil,x,y,w,h)
+    elseif m.running then
+        t(x,y+h/2,w,ui.tr("Waiting for the first frame"),21,muted,"center")
+    end
+    if not m.running and d.path~="" and (d.comparing=="true" or d.previewError~="" or d.previewReady~="true") then
+        local problem=d.previewError~="" or (d.error~="" and d.previewReady~="true")
+        local message=problem and ui.tr("Preview unavailable · View diagnostics") or
+            ui.tr((m.done or d.previewReady~="true") and "Reading frame…" or "Enhancing frame…")
+        c.rect(x+12,y+h-50,w-24,38,"#061027",.9,false,6)
+        t(x+16,y+h-31,w-32,message,18,problem and srRed or cyan,"center")
+        if problem then c.hit("srDetails",nil,x,y+h-55,w,55) end
+    end
+    c.rect(x,y,w,h,"#435578",1,true,10,1.2)
+    if m.running then
+        t(x,bar,w*.48,ui.tr("Source progress"),20,muted)
+        t(x+w*.48,bar,w*.52,mergeTime(tonumber(d.sourceSeconds)).." / "..m.duration,20,white,"right","mono")
+        return
+    end
+    t(x,bar,start-x-6,mergeTime(ts),19,white,"left","mono")
+    t(start+span+4,bar,x+w-39-start-span,m.duration,18,muted,"center","mono")
+    c.rect(start,bar-2,span,4,"#2F496D",1,false,2)
+    local length=duration>0 and math.min(1,ts/duration)*span or 0
+    if length>0 then c.add("rectGradient",start,bar-2,length,4,{colorTop=cyan,colorBottom=violet,direction="horizontal"}) end
+    if duration>0 then c.dot(start+length,bar,6,white) end
+    local col=over(input,x+w-35,bar-18,36,36) and cyan or muted
+    for _,i in ipairs({-1,1}) do
+        for _,j in ipairs({-1,1}) do
+            local a,b=x+w-13+i*10,bar+j*10
+            local sign=expanded and -1 or 1
+            if expanded then a,b=a-i*6,b-j*6 end
+            c.line(a,b,a-sign*i*6,b,col,2);c.line(a,b,a,b-sign*j*6,col,2)
+        end
+    end
+    if expanded or d.previewReady=="true" then
+        c.hit("setUiState",{key="srExpanded",value=expanded and "" or "yes"},x+w-35,bar-19,38,38)
+    end
+end
+
+local function srLeft(c,m,w)
+    local d,t=m.d,c.write
+    if m.running then navIcon(c,"picture",2,36,cyan)
+    else
+        local pen=glyph(c,12,44,1,cyan)
+        pen(-4,-9,-10,-9,-10,9,-4,9);pen(4,-9,10,-9,10,9,4,9)
+        pen(0,-13,0,13);pen(-10,0,-4,0);pen(4,0,10,0)
+    end
+    t(37,44,165,ui.tr(m.leftTitle),27)
+    if m.running or m.done then t(235,44,w-235,d.fileName,20,muted,"right")
+    else
+        t(204,44,w-339,d.path~="" and d.fileName or "",19,muted)
+        c.key(w-117,24,117,39,ui.tr(d.path~="" and "Replace" or "Choose video"),"srChooseFile")
+    end
+    srViewer(c,m,0,m.done and 70 or 76,w,m.done and 432 or 324)
+    if m.done then return end
+    c.line(0,455,w,455,srLine,1.5)
+    if m.running then srGraphs(c);return end
+    local info={{0,178,"Source resolution",m.size},{185,112,"Frame rate",m.fps},
+                {305,138,"Video codec",m.codec},{453,123,"File size",fileSizeLabel(d.sourceBytes)}}
+    for _,row in ipairs(info) do
+        t(row[1],480,row[2],ui.tr(row[3]),18,muted)
+        t(row[1],510,row[2],row[4],22)
+    end
+end
+
+local function srProgress(c,m)
+    local d,t=m.d,c.write
+    glyph(c,12,44,1,violet)(-12,0,-6,0,-3,-10,2,10,6,-3,9,0,12,0)
+    t(37,44,280,ui.tr("Processing progress"),26)
+    t(320,44,264,(d.modelSource=="builtin" and "general-x4v3" or d.modelName).." · "..m.factor,19,muted,"right")
+    local step=({loading=2,processing=3,finalizing=4})[d.phase] or 1
+    local progress=math.max(0,math.min(.999,tonumber(d.progress)))
+    if d.phase=="cancelling" then
+        t(0,120,584,ui.tr("Cancelling..."),23,srRed,"center")
+    else
+        c.line(54,106,528,106,srLine,3)
+        if step>1 then c.line(54,106,54+158*(step-1),106,cyan,3) end
+        for i,title in ipairs({"Check video","Load model","Enhance & encode","Save file"}) do
+            local x=54+(i-1)*158
+            local col=i<step and cyan or i==step and violet or muted
+            if i==step then c.dot(x,106,17,"#35265E") end
+            c.dot(x,106,i<step and 12 or 9,i>step and "#495A7A" or col)
+            if i<step then glyph(c,x,106,.88,"#051827")(-7,0,-2,5,7,-5) end
+            t(x-78,141,156,ui.tr(title),19,col,"center")
+        end
+    end
+    t(0,203,295,ui.tr("Overall progress"),24)
+    t(296,193,288,string.format("%.1f%%",100*progress),56,cyan,"right","mono")
+    c.rect(0,234,584,13,srLine,1,false,6)
+    if progress>0 then c.add("rectGradient",0,234,584*progress,13,
+        {colorTop=cyan,colorBottom=violet,direction="horizontal",rounding=6*c.s}) end
+    local elapsed=m.elapsed
+    local total=tonumber(d.sourceFrames)
+    local estimated=total<=0
+    if estimated then total=math.floor(tonumber(d.taskDuration)*tonumber(d.rate)+.5) end
+    local function metric(x,y,w,key,value,ink)
+        t(x,y,w,ui.tr(key),18,muted)
+        t(x,y+31,w,value,26,ink,"left","mono")
+    end
+    metric(0,283,224,"Frames processed",d.frames..(total>0 and total>=m.frames and (estimated and " / ~" or " / ")..total or ""))
+    metric(232,283,190,"Processing speed",m.speed)
+    metric(434,283,150,"Real-time rate",elapsed>0 and string.format("%.3f×",tonumber(d.sourceSeconds)/elapsed) or "—")
+    metric(0,367,220,"Elapsed time",mergeTime(elapsed))
+    metric(232,367,193,"Time remaining",progress>0 and m.frames>=3 and mergeTime(math.ceil(elapsed*(1-progress)/progress)) or "—",cyan)
+    if d.phase=="audio_preflight" then metric(434,367,150,"Audio check",mergeTime(tonumber(d.audioCheckedSeconds))) end
+    c.line(0,433,584,433,srLine,1.4)
+    local function status(x,w,key,on,value)
+        c.dot(x+5,472,5,on and srGreen or "#5E708C")
+        t(x+20,472,w-20,ui.tr(key),19,on and srGreen or muted)
+        t(x,507,w,on and value or ui.tr("Inactive"),20,on and white or muted)
+    end
+    local device=d.actualDevice:match("^%S+")
+    status(0,160,"Inference device",device~=nil,device=="CoreML" and "Core ML" or device)
+    status(165,145,"HW decode",d.hwDecoding=="true",m.codec)
+    status(315,139,"HW encode",d.hwEncoding=="true","H.264")
+    status(460,124,"Zero-copy",false)
+end
+
+local function srResult(c,m)
+    local d,t=m.d,c.write
+    c.dot(26,68,26,"#103136")
+    glyph(c,26,68,1.4,srGreen)(-9,0,-2,6,10,-7)
+    t(71,68,230,ui.tr("Upscale complete"),32)
+    t(301,68,79,"100%",24,srGreen,"right","mono")
+    t(0,126,218,d.fileName,21)
+    t(218,126,162,m.duration.." · "..m.fps,19,muted,"right")
+    c.line(0,155,380,155,srLine,1.5)
+    for i,row in ipairs({{"Resolution",m.size,m.output},{"File size",fileSizeLabel(d.sourceBytes),fileSizeLabel(d.bytes)}}) do
+        local y=185+(i-1)*79
+        t(0,y,380,ui.tr(row[1]),18,muted)
+        t(0,y+34,170,row[2],20,muted,"left","mono")
+        srArrow(c,188,y+34)
+        t(205,y+34,175,row[3],20,cyan,"right","mono")
+    end
+    c.line(0,332,380,332,srLine,1.5)
+    for i,row in ipairs({{"Elapsed time",mergeTime(m.elapsed)},{"Average speed",m.speed},
+                         {"Completed frames",d.frames},{"Video / audio","H.264"..m.audio}}) do
+        local y=329+43*i
+        t(0,y,188,ui.tr(row[1]),20,muted)
+        t(189,y,191,row[2],21,white,"right")
+    end
+end
+
+local function srFooter(c,m)
+    local d,t=m.d,c.write
+    local limit=m.done and 633 or 944
+    local pen=glyph(c,12,47,1,cyan)
+    pen(-11,-9,-4,-9,0,-5,11,-5,11,8,-11,8,-11,-9);pen(-11,-1,11,-1)
+    t(37,46,117,ui.tr(m.done and "Saved to" or "Output folder"),23)
+    t(159,46,limit-159,d.outputDir,19,muted,"left","mono")
+    if m.done then
+        t(0,94,limit,d.outputFile,20,white,"left","mono")
+        t(0,127,m.notice and 445 or limit,m.notice or ui.tr("Original retained"),18,m.notice and srRed or muted)
+        c.key(642,53,170,58,ui.tr("PROCESS AGAIN"),"srAgain")
+        c.key(828,53,185,58,ui.tr("Open folder"),"srOpenFolder",nil,violet,true)
+        c.key(1029,53,219,58,ui.tr("Play output"),"srPlayResult",nil,cyan,true,true)
+    else
+        c.line(0,76,944,76,srLine,1.5)
+        if m.running then
+            t(0,115,430,m.output.." · H.264 · "..m.audioLabel,21)
+            t(441,115,500,ui.tr("Cancel removes temporary files, keeping the original"),18,muted)
+            c.key(1002,33,246,53,ui.tr(d.phase=="cancelling" and "Cancelling..." or "CANCEL TASK"),
+                  "srCancel",nil,srRed,true)
+        else
+            t(0,115,125,ui.tr("Expected output"),19,muted)
+            t(134,115,370,m.plan,21)
+            if not m.notice then t(510,115,434,ui.tr("Main video and default audio only"),18,muted) end
+            local ready=d.canStart=="true"
+            c.key(1002,m.notice and 33 or 51,246,63,ui.tr("Start upscale"),ready and "srStart" or nil,nil,
+                ready and cyan or muted,ready,ready)
+            if m.notice then t(0,143,985,m.notice,17,ready and "stateWarning" or srRed) end
+        end
+    end
+    if m.running or m.notice then
+        local x=m.done and 448 or 1002
+        t(x,126,200+(m.done and 0 or 46),ui.tr("Diagnostics"),19,muted,"center")
+        c.hit("srDetails",nil,x,107,200+(m.done and 0 or 46),38)
+    end
+end
+
+local function srModel(d)
+    local m={d=d,mouse=ui.getInput(),running=d.running=="true",done=d.phase=="done",elapsed=tonumber(d.elapsed),
+             frames=tonumber(d.frames),duration=tonumber(d.seconds)>0 and mergeTime(tonumber(d.seconds)) or "—"}
+    m.leftTitle=m.running and "Current frame" or m.done and "Compare results" or "Frame comparison"
+    m.rightTitle=m.running and "Processing progress" or m.done and "Upscale complete" or "Enhancement settings"
+    m.speed=m.elapsed>0 and m.frames>0 and string.format("%.1f fps",m.frames/m.elapsed) or "—"
+    m.fps=tonumber(d.rate)>0 and string.format("%.4g fps",tonumber(d.rate)) or "—"
+    m.codec=({h264="H.264",hevc="H.265",mpeg4="MPEG-4",[""]="—"})[d.sourceCodec] or d.sourceCodec:upper()
+    m.factor=d.scale=="0" and "" or d.scale.."×"
+    m.size=d.width~="0" and d.width.." × "..d.height or "—"
+    m.intermediate=d.scale=="0" and "—" or d.intermediateSize
+    m.output=d.outputSize=="Pending model inference" and "—" or d.outputSize
+    m.audio=d.sourceAudio~="" and (" / "..(d.audioMode=="aac" and "AAC" or d.sourceAudio:upper())) or ""
+    m.audioLabel=ui.tr(d.sourceAudio=="" and "Video only" or d.audioMode=="copy" and "Keep original audio" or "AAC")
+    local container=d.audioMode=="aac" or d.sourceAudio=="" or d.sourceAudio=="aac"
+    m.plan=d.width=="0" and "—" or ((d.resolutionMode=="4k" and "4K" or m.output).." · H.264"..m.audio..
+        (container and " · MP4" or " · MP4 / MKV"))
+    if m.done then
+        m.notice=d.operationError~="" and ui.tr(d.operationError) or d.taskError~="" and ui.tr(d.taskError) or nil
+    elseif not m.running then
+        m.notice=d.runtimeReady~="true" and ui.tr("ONNX Runtime is unavailable") or d.error~="" and ui.tr(d.error) or nil
+    end
+    return m
+end
+
+local function srCompact(root,m,width,height)
+    local d=m.d
+    local right=state.get("srTab")=="right"
+    local wide=m.done and not right
+    local w=right and (m.done and 380 or 584) or wide and 768 or 576
+    local s=math.min((width-38)/w,math.max(.66,math.min(.98,(height-143)/554)))
+    local viewH=math.max(20,height-135)
+    if not m.running then action(root,"srBack",nil,9,8,84,29,ui.tr("BACK HOME"),muted) end
+    label(root,ui.tr("Video super resolution"),97,23,width-194,21,white,"center")
+    action(root,"srDetails",nil,width-93,8,84,29,ui.tr("Diagnostics"),muted)
+    for i,tab in ipairs({m.leftTitle,m.rightTitle}) do
+        action(root,"setUiState",{key="srTab",value=i==1 and "left" or "right"},9+(i-1)*(width-12)/2,45,
+            (width-24)/2,29,ui.tr(tab),(right==(i==2)) and cyan or muted)
+    end
+    shell(root,8,80,width-16,viewH,.55,right)
+    viewportScroll(root,"srBody",14,84,width-28,viewH-8,554*s,m.mouse,function(layer,pos)
+        local x=(width-28-w*s)/2
+        local y=math.max(0,(viewH-8-554*s)/2)-pos
+        local c=srPanel(layer,m,x,y,w,554,s)
+        c.mouse.x,c.mouse.y=c.mouse.x-14/s,c.mouse.y-84/s
+        c.mouse.clicked=m.mouse.clicked and over(m.mouse,14,84,width-28,viewH-8)
+        if not right then srLeft(c,m,w) elseif m.done then srResult(c,m) else srSettings(c,m) end
+        c.mount()
+    end)
+    local y=height-44
+    if m.done then
+        for i,row in ipairs({{"srAgain","PROCESS AGAIN"},{"srOpenFolder","Open folder"},{"srPlayResult","Play output"}}) do
+            action(root,row[1],nil,9+(i-1)*(width-12)/3,y,(width-30)/3,34,ui.tr(row[2]),i==3 and cyan or muted)
+        end
+    else
+        label(root,m.notice or (m.running and m.output or m.plan).." · "..d.outputDir,10,y+17,width-156,15,m.notice and srRed or muted)
+        if m.running then action(root,"srCancel",nil,width-135,y,126,34,ui.tr("CANCEL TASK"),srRed)
+        elseif d.canStart=="true" then action(root,"srStart",nil,width-135,y,126,34,ui.tr("Start upscale"))
+        else label(root,ui.tr("Start upscale"),width-135,y+17,126,16,"textMuted","center") end
+    end
 end
 
 local function render_super_resolution()
     local width,height=ui.getWindowSize()
-    local _,X,Y,S=viewport(width,height)
-    local c=canvas(width,height,X,Y,S)
-    local d=(ui.getData("superResolution") or {})[1] or {}
-    c.add("radialGradient",0,0,1440,900,{colorCenter="bgRadialCenter",colorMiddle="bgRadialMiddle",colorOuter="bgRadialOuter",cx=.5,cy=.5,radiusRatio=.7})
-    c.rail(0,2,1440,"homeRail",2); c.rail(0,898,1440,"homeRail",2)
-    local phase=d.phase or "idle"
-    local running=d.running=="true"
-    if not running then c.button("BACK HOME","srBack",64,42,124,36) end
-    c.text("VIDEO SUPER RESOLUTION",320,66,800,24,"textPrimary","center")
-    if phase~="idle" then
-        local elapsed=tonumber(d.elapsed) or 0
-        local frames=tonumber(d.frames) or 0
-        local source=tonumber(d.sourceSeconds) or 0
-        local duration=tonumber(d.taskDuration) or 0
-        local sizes="Source "..(d.width or "0").." × "..(d.height or "0")..
-            " → "..(d.modelScaleLabel or "Native scale: pending").." model "..(d.intermediateSize or "—").." → Output "..(d.outputSize or "—")
-        local inference=(d.actualDevice or "")~="" and d.actualDevice or "Not initialized"
-        local encoder=(d.encoder or "")~="" and d.encoder or "Not initialized"
-        local audio=(d.audioPolicy or "")~="" and d.audioPolicy or "Pending probe"
-        local function panel(y,h,color)
-            c.rect(180,y,1080,h,"bgPanel",1,false,6)
-            c.rect(180,y,1080,h,color,.7,true,6)
-        end
-        if running then
-            c.text("Offline enhancement / "..string.upper(phase).." / Configuration locked",320,97,800,13)
-            panel(132,646,"accentSecondary")
-            c.rail(204,134,1032,"homeRail",2)
-            c.text(d.fileName,212,174,816,18,"textPrimary")
-            c.rect(1052,151,176,30,"accentSecondary",.12)
-            c.rect(1052,151,176,30,"accentSecondary",.7,true)
-            c.text("ONE LOCAL TASK",1052,171,176,12,"accentSecondary","center")
-            c.text(sizes,212,204,1016,13)
-            c.line(212,226,1228,226,"accentSecondary",1,.5)
-            local step=({probing=1,audio_preflight=1,loading=2,processing=3,finalizing=4})[phase] or 0
-            local xs={340,590,850,1100}
-            local labels={"01 PROBE","02 LOAD MODEL","03 ENHANCE / ENCODE","04 FINALIZE"}
-            c.line(340,267,1100,267,"textMuted",2,.3)
-            if step>1 then c.line(340,267,xs[step],267,"accentPrimary",2) end
-            for i,x in ipairs(xs) do
-                local color=i==step and "accentSecondary" or (i<step and "accentPrimary" or "textMuted")
-                c.dot(x,267,i==step and 10 or 7,color,i>step and .4 or 1)
-                c.text(labels[i],x-120,298,240,13,color,"center")
-            end
-            -- 只有最终提交成功的结果页允许显示100%，包括小数舍入也不能提前到100。
-            local progress=math.max(0,math.min(.999,tonumber(d.progress) or 0))
-            c.text("Progress by source time",212,350,700,15,"textPrimary")
-            c.text(duration>0 and string.format("%.1f%%",progress*100) or "unknown",1008,350,220,30,"accentPrimary","right")
-            c.rect(212,370,1016,14,"bgField",1,false,4)
-            if progress>0 then
-                c.add("gradientLine",212,377,1016*progress,0,{x2=S(1016*progress),y2=0,gradient="srProgress",thickness=S(14)})
-            end
-            c.text(phase=="audio_preflight" and ("Audio checked through "..sr_duration(d.audioCheckedSeconds).." / Model not loaded; no output file created") or
-                ("Source time processed "..sr_duration(source).." / "..(duration>0 and sr_duration(duration) or "unknown").." / Every decoded frame enhanced"),212,411,1016,12)
-            c.rect(212,435,1016,88,"bgField",1,false,4)
-            local eta=phase=="processing" and progress>0 and duration>0 and elapsed>=10 and
-                ("~"..sr_duration(elapsed*(1-progress)/progress)) or "unknown"
-            local titles={"FRAMES COMPLETED","PROCESSING RATE","ELAPSED","EST. REMAINING"}
-            local values={tostring(frames),string.format("%.2f fps",frames/math.max(1,elapsed)),sr_duration(elapsed),eta}
-            for i=1,4 do
-                c.text(titles[i],236+(i-1)*254,460,230,12)
-                c.text(values[i],236+(i-1)*254,494,230,20,"textPrimary")
-            end
-            c.text(string.format("Source-relative speed %.3fx / ETA is an estimate. Slower than real time is normal.",source/math.max(1,elapsed)),212,548,1016,12,"textMuted")
-            c.line(212,568,1228,568,"accentSecondary",1,.5)
-            c.text("Inference: "..inference,212,596,1016,13,"accentSecondary")
-            c.text("Encoder: "..encoder.." / Audio: "..audio,212,623,1016,13)
-            c.text("Output folder: "..(d.outputDir or ""),212,657,1016,12)
-            c.text("Temporary file: "..((d.temporary or "")~="" and d.temporary or "Not created"),212,681,1016,12,"textMuted")
-            c.rect(212,707,1016,43,"accentSecondary",.07)
-            c.text(phase=="cancelling" and "Waiting for worker shutdown and temporary-file cleanup; result actions remain unavailable." or
-                "Encoding must finalize and the file must be committed before progress reaches 100% and PLAY RESULT is available.",228,734,984,12,"accentSecondary")
-            c.text(d.stage,180,817,836,12)
-            c.text("Input and settings are locked. Cancellation waits for safe cleanup.",180,841,836,12,"textMuted")
-            if phase=="cancelling" then
-                c.rect(1040,800,220,48,"textMuted",.5,true)
-                c.text("CANCELLING...",1040,830,220,14,"textMuted","center")
-            else c.button("CANCEL TASK","srCancel",1040,800,220,48,"stateError",nil,nil,14) end
-        elseif phase=="done" then
-            panel(128,480,"accentPrimaryDim")
-            c.dot(720,188,25,"accentPrimary",.08)
-            c.rect(695,163,50,50,"accentPrimary",1,true,25)
-            c.line(707,188,716,197,"accentPrimary",3);c.line(716,197,734,179,"accentPrimary",3)
-            c.text("Enhanced video saved",320,246,800,24,"textPrimary","center")
-            c.text("100% / Encoding finalized and output file committed",320,276,800,13,"accentPrimary","center")
-            c.rect(212,302,1016,98,"bgField",1,false,4)
-            c.text("Final output path / Shared output folder with Merge Videos",232,330,976,12)
-            c.text(d.outputPath,232,358,976,12,"textPrimary")
-            c.text("Source preserved; no file overwritten. H.264 video re-encoded; audio copied unless AAC selected.",232,383,976,12,"textMuted")
-            c.text(sizes,212,431,1016,13,"textPrimary")
-            c.text(string.format("%d frames completed / Source duration %s / File size %.2f MiB / Total time %s",frames,
-                duration>0 and sr_duration(duration) or "unknown",(tonumber(d.bytes) or 0)/1048576,sr_duration(elapsed)),212,459,1016,13)
-            c.text("Inference: "..inference.." / Encoder: "..encoder.." / Audio: "..audio,212,487,1016,12)
-            c.button("OPEN OUTPUT FOLDER","srOpenFolder",212,527,320,48,"accentPrimary",nil,nil,14)
-            c.button("PLAY RESULT","srPlayResult",560,527,320,48,"accentSecondary",nil,.16,14)
-            c.button("PROCESS AGAIN","srAgain",908,527,320,48,"accentSecondary",nil,nil,14)
-            -- 成功页不显示设计稿的失败/取消说明面板，仅展示真实收尾或操作警告。
-            if (d.taskError or "")~="" then c.text(d.taskError,180,650,1080,13,"stateWarning") end
-            if (d.operationError or "")~="" then c.text(d.operationError,180,680,1080,13,"stateError") end
-        else
-            local failed=phase=="failed"
-            local color=failed and "stateError" or "accentSecondary"
-            panel(128,480,color)
-            c.text(failed and "EXPORT FAILED" or "EXPORT CANCELLED",320,210,800,24,color,"center")
-            c.text("No completed output is available",320,246,800,13,"textSecondary","center")
-            c.rect(212,278,1016,180,"bgField")
-            c.text("Last stage: "..(d.stage or "unknown"),232,310,976,13)
-            c.text(d.taskError or d.error,232,346,976,13,color)
-            c.text("Temporary-file cleanup was attempted. Any cleanup failure is included in the diagnostic above.",232,390,976,12)
-            c.text("Use FULL DIAGNOSTICS to scroll and copy the complete error and any remaining temporary path.",232,426,976,12,"textMuted")
-            c.text(string.format("%d frames completed / Elapsed %s",frames,sr_duration(elapsed)),212,490,1016,13)
-            c.button("EDIT AND RETRY","srAgain",212,527,320,48,"accentSecondary",nil,nil,14)
-            c.button("BACK HOME","srBack",908,527,320,48,"accentPrimary",nil,nil,14)
-            c.text("Retry starts a new full task. Select CPU in configuration to retry without GPU acceleration.",180,650,1080,12,"textMuted")
-        end
-        c.button("FULL DIAGNOSTICS / AUDIO REPAIRS","srDetails",180,862,420,30,"accentSecondary")
-        c.text(d.audioRepairs,212,running and 770 or 730,1016,11,"stateWarning")
-        return c.finish()
+    local root=canvas(width,height,identity,identity,identity)
+    local d=(ui.getData("superResolution") or {})[1]
+    if not d or width<240 or height<150 then return root.finish() end
+    local m=srModel(d)
+    local small=width<870 or height<540
+    local s=math.min(1.6,width/1440,height/900)
+    local x,y=(width-1440*s)/2,(height-900*s)/2
+    if not m.mouse.down then state.set("srDrag","");state.set("dragRegion","") end
+    if d.path=="" or m.running then state.set("srExpanded","") end
+    if state.get("srPath")~=d.path then
+        state.set("srPath",d.path);state.set("srSplit","0.5");state.set("srDrag","")
     end
-    c.text("Offline enhancement / Enhance each frame and save",320,92,800,13,"textSecondary","center")
-    c.rect(64,112,488,598,"bgPanel",1,false,6); c.rect(64,112,488,598,"accentPrimaryDim",.8,true,6)
-    c.text("01 / SOURCE VIDEO",88,145,280,13,"accentPrimary")
-    c.button("SELECT FILE","srChooseFile",410,126,118,30)
-    c.rect(88,172,440,220,"bgField")
-    if d.previewReady=="true" then
-        local ratio=(tonumber(d.width) or 1)/math.max(1,tonumber(d.height) or 1)
-        local pw=math.min(440,220*ratio); local ph=pw/ratio
-        c.add("image",88+(440-pw)/2,172+(220-ph)/2,pw,ph,{path="texture:srPreview"})
-    else c.text(d.path~="" and "Waiting for preview" or "Select one local video",88,286,440,14,"textMuted","center") end
-    c.text("Drop one local video here, or select a file to replace it",88,419,440,12,"textSecondary","center")
-    c.text(d.fileName,88,454,440,16,"textPrimary")
-    c.text(d.path,88,478,440,11,"textMuted")
-    c.line(88,494,528,494,"accentPrimaryDim")
-    c.text("Source size   "..(d.width or "0").." × "..(d.height or "0"),88,522,440,13)
-    c.text("Duration   "..(d.duration or "—"),88,550,440,13)
-    c.text(d.fps,88,578,440,12)
-    c.text(d.audio,88,612,440,12)
-    c.text(d.sourceStatus,88,646,440,11,"textMuted")
-    c.text(d.geometry,88,678,440,11,"textMuted")
-    c.rect(576,112,800,598,"bgPanel",1,false,6); c.rect(576,112,800,598,"accentSecondary",.45,true,6)
-    c.text("02 / ENHANCEMENT MODEL",600,145,752,13,"accentSecondary")
-    c.button("Built-in general-x4v3 / Native 4x","srSetModel",600,164,368,34,"accentSecondary",{value="4"},d.modelSource=="builtin" and .18 or .04)
-    c.button("CHOOSE EXTERNAL ONNX MODEL","srChooseModel",984,164,368,34,"accentSecondary",nil,d.modelSource=="external" and .18 or .04)
-    c.text("Selected: "..(d.modelName or "—"),600,220,370,12,"accentSecondary")
-    c.text(d.modelScaleLabel or "Native scale: auto-detect at export",984,220,368,12,"textMuted")
-    c.text("Intermediate size (read-only)  "..(d.intermediateSize or "—"),600,243,752,13,"accentSecondary")
-    c.line(600,261,1352,261,"accentSecondary",1,.4)
-    c.text("03 / OUTPUT RESOLUTION (independent of model scale)",600,288,752,13,"accentPrimary")
-    local modes={{"source","Keep source size (default)"},{"native","Native model size"},{"720p","720p · 1280 × 720"},{"1080p","1080p · 1920 × 1080"},{"4k","4K · 3840 × 2160"},{"custom","Custom dimensions"}}
-    for i,m in ipairs(modes) do
-        c.button(m[2],"srSetResolution",600+((i-1)%3)*256,302+math.floor((i-1)/3)*44,240,34,"accentPrimary",{value=m[1]},d.resolutionMode==m[1] and .2 or .02)
+    local phase=m.running and "working" or d.phase
+    if state.get("srPhase")~=phase then
+        if d.phase=="idle" or m.done or m.running then
+            state.set("srTab",m.running and "right" or "left");state.set("srBody","0")
+        end
+        state.set("srPhase",phase)
     end
-    c.text("Custom W / H",600,410,150,12,"textMuted")
-    if d.resolutionMode=="custom" then
-        c.add("input",760,390,120,30,{id="srWidth",value=d.customWidth,action="srSetWidth",size=S(12),background="bgField",textColor="textPrimary"})
-        c.add("input",910,390,120,30,{id="srHeight",value=d.customHeight,action="srSetHeight",size=S(12),background="bgField",textColor="textPrimary"})
-    else c.text("Select Custom to edit; portrait sizes supported",760,410,580,12,"textMuted") end
-    c.text("Output canvas  "..(d.outputSize or "—").." / Keep aspect ratio; pad if needed",600,444,752,13,"textPrimary")
-    c.text("AI enhancement, then resize. Beyond the intermediate size, extra scaling is interpolation.",600,467,752,11,"textMuted")
-    c.line(600,486,1352,486,"accentSecondary",1,.4)
-    c.text("04 / PROCESSING AND ENCODING",600,513,752,13,"accentSecondary")
-    c.button(d.autoDeviceLabel or "Auto","srSetDevice",600,526,368,34,"accentSecondary",{value="auto"},d.device=="auto" and .18 or .02)
-    c.button("CPU (slow)","srSetDevice",984,526,368,34,"accentSecondary",{value="cpu"},d.device=="cpu" and .18 or .02)
-    c.text("Inference: not initialized; runtime not loaded",600,582,752,12)
-    c.add("checkbox",600,591,215,22,{id="srHardwareEncode",action="srSetHardwareEncode",
-        text=ui.tr("Hardware Encoding"),value=d.hardwareEncode=="true"})
-    c.text(ui.tr(d.hardwareEncode=="true" and "H.264 / Fall back to libx264 if unavailable" or "H.264 / libx264 / CRF 18"),836,607,516,12,"textMuted")
-    c.button("Keep original audio / Auto MP4 or MKV","srSetAudio",600,622,368,30,"accentSecondary",{value="copy"},d.audioMode~="aac" and .18 or .02)
-    c.button("Convert audio to AAC / MP4","srSetAudio",984,622,368,30,"accentSecondary",{value="aac"},d.audioMode=="aac" and .18 or .02)
-    c.text("Offline processing may be slow. No promise of lossless restoration or authentic detail.",600,671,752,12,"textMuted")
-    c.rect(64,726,1312,74,"bgPanel"); c.rect(64,726,1312,74,"accentPrimaryDim",.7,true)
-    c.text("Output folder / Shared with Merge Videos",88,752,560,12,"accentPrimary")
-    c.text(d.outputDir,88,780,560,12,"textPrimary")
-    c.text("Planned filename / Never overwrite existing files",680,752,670,12)
-    c.text(d.outputName,680,780,670,12,"textPrimary")
-    c.text(d.status,64,830,1050,13,"stateWarning")
-    c.text(d.error,64,856,1050,12,"stateError")
-    if d.canStart=="true" then
-        c.button("START EXPORT","srStart",1140,820,236,48,"accentSecondary")
+    toolBackdrop(root,width,height,s,small)
+    if d.phase=="failed" or d.phase=="cancelled" then
+        local w,h=math.min(690,width-20),math.min(300,height-16)
+        local a,b=(width-w)/2,(height-h)/2
+        local failed=d.phase=="failed"
+        shell(root,a,b,w,h,.65,true)
+        label(root,ui.tr(failed and "Upscale failed" or "CANCELLED"),a,b+h*.22,w,28,failed and srRed or muted,"center")
+        label(root,d.taskError~="" and ui.tr(d.taskError) or ui.tr("Original retained"),a+18,b+h*.44,w-36,17,white,"center")
+        action(root,"srDetails",nil,a+w*.3,b+h*.53,w*.4,30,ui.tr("Diagnostics"),muted)
+        action(root,"srAgain",nil,a+22,b+h*.74,w*.56-28,36,ui.tr("EDIT AND RETRY"))
+        action(root,"srBack",nil,a+w*.56,b+h*.74,w*.44-22,36,ui.tr("BACK HOME"),muted)
+    elseif state.get("srExpanded")=="yes" then
+        local z=math.max(.6,math.min(1.4,width/900))
+        local c=srPanel(root,m,0,0,width/z,height/z,z)
+        srViewer(c,m,16,16,width/z-32,height/z-80,true)
+        c.mount()
+    elseif small then srCompact(root,m,width,height)
     else
-        c.rect(1140,820,236,48,"textMuted",.4,true)
-        c.text("START EXPORT (unavailable)",1140,850,236,13,"textMuted","center")
+        local function panel(a,b,w,h,history,gradient)
+            shell(root,x+s*a,y+s*b,s*w,s*h,s*.82,history,gradient)
+        end
+        local function section(a,b,w,h)
+            return srPanel(root,m,x+a*s,y+b*s,w,h,s)
+        end
+        local top=section(0,0,1440,108)
+        for _,sign in ipairs({-1,1}) do
+            local pen=glyph(top,720,60,1,sign<0 and "#187DA4" or "#7744BF")
+            pen(sign*159,-4,sign*216,-4,sign*228,8,sign*370,8)
+            pen(sign*186,5,sign*207,5,sign*219,17,sign*318,17)
+            top.dot(720+sign*370,68,3,sign<0 and cyan or violet)
+            for _,v in ipairs({-1,1}) do
+                local a,b=596+17*sign,60+17*v
+                glyph(top,a,b,1.3,sign<0 and cyan or violet)(-10*sign,0,0,0,0,-10*v)
+            end
+        end
+        local title=ui.tr("Video super resolution")
+        top.write(624,60,248,title,utf8.len(title)>10 and 30 or 46,white,"center")
+        top.write(1110,64,264,ui.tr(m.running and "Offline  ·  Settings locked" or m.done and "Offline  ·  Complete" or "Offline  ·  Single video"),19,muted,"right")
+        glyph(top,596,60,1.2,violet)(0,-9,3,-3,9,0,3,3,0,9,-3,3,-9,0,-3,-3,0,-9)
+        if m.running then
+            top.dot(73,64,5,srGreen);top.write(90,64,230,ui.tr("Processing"),21,srGreen)
+        else
+            top.key(64,43,142,42,ui.tr("BACK HOME"),"srBack")
+        end
+        top.mount()
+        local right=m.done and 920 or 728
+        panel(64,108,right-88,554,false)
+        panel(right,108,1376-right,554,true)
+        root.rail(x+(right-24)*s,y+385*s,24*s,"primaryRail",2*s)
+        root.dot(x+(right-24)*s,y+385*s,3*s,cyan)
+        root.dot(x+right*s,y+385*s,3*s,violet)
+        panel(64,684,1312,166,false,"primaryRail")
+        local w=m.done and 768 or 576
+        local left=section(96,108,w,554)
+        srLeft(left,m,w);left.mount()
+        local detail=section(m.done and 964 or 760,108,m.done and 380 or 584,554)
+        if m.running then srProgress(detail,m) elseif m.done then srResult(detail,m) else srSettings(detail,m) end
+        detail.mount()
+        local footer=section(96,684,1248,166)
+        srFooter(footer,m);footer.mount()
     end
-    return c.finish()
+    return root.finish()
 end
 skin.surfaces.superResolution = { render = render_super_resolution }
 

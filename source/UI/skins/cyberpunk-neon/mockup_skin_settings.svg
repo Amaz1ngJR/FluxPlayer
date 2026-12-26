@@ -1,142 +1,162 @@
-<svg width="1440" height="900" viewBox="0 0 1440 900" fill="none" xmlns="http://www.w3.org/2000/svg">
-  <!--
-    cyberpunk-neon :: surfaces.settings 设计稿
-    与 cyberpunk-neon.lua 的 skin.surfaces.settings.render() 逐项对齐。
-    参考坐标 1440x900；面板 920x640 居中（widthRatio/heightRatio 未触发上限。
-
-    几何来源（皮肤 cfg，见 lua 第 182-225 行）：
-      panel      = min(920, W*0.92) x min(640, H*0.88) 居中 → x=260 y=130 920x640
-      paddingX   = 24      navWidth = 136   navGap = 16   scrollBarW = 14
-      bodyTop    = py+100  footerReserve = 80   statusBarH = 32
-      navButtonH = 34      navButtonGap = 6      navHintGap = 40   navHintBlockH = 68
-      headH      = 60（页头：页名 15px / 说明 11px / 细线）
-      labelW     = contentW*0.28 = 197.7  → 控件列 x = 633.7
-      行高       = bool 34 / 其它 54（有 hint 再加 20）；section 占位 30
-      控件       = combo/numberInput/input 高 28；slider 高 20；按钮 32
-
-    本页选定 LOGGING（4 项），它是路径类 + 下拉 + 数字输入 + 布尔四类控件
-    各出现一次的那一页，能同时展示 Browse 按钮与失焦提交的数字框。
-  -->
-  <defs>
-    <!-- gradients.primaryRail: 标题下与 section 下的渐变细线 -->
-    <linearGradient id="rail" x1="0" y1="0" x2="1" y2="0">
-      <stop stop-color="#00E8FF" stop-opacity="0"/>
-      <stop offset=".25" stop-color="#00E8FF"/>
-      <stop offset=".72" stop-color="#A855FF"/>
-      <stop offset="1" stop-color="#FF3DF2" stop-opacity="0"/>
-    </linearGradient>
-  </defs>
-
-  <!-- 底层画面（真实运行时这里是播放器帧） -->
-  <rect width="1440" height="900" fill="#101522"/>
-  <path d="M0 837H1440" stroke="url(#rail)" stroke-width="2" opacity=".35"/>
-  <!-- 遮罩：c.rect(0,0,W,H,"bgVoid",overlayAlpha) → #030511 @ 0.59 -->
-  <rect width="1440" height="900" fill="#030511" fill-opacity=".59"/>
-
-  <!-- 面板本体：bgPanel @0.97，圆角 6；外框 accentPrimary @0.9 -->
-  <rect x="260" y="130" width="920" height="640" rx="6" fill="#050A1A" fill-opacity=".97"/>
-  <rect x="260.5" y="130.5" width="919" height="639" rx="6" stroke="#00E8FF" stroke-opacity=".9"/>
-
-  <g font-family="Consolas, monospace">
-    <!-- ── 标题行 ────────────────────────────────────────────── -->
-    <text x="284" y="163" font-size="15" letter-spacing="2" fill="#00E8FF">SETTINGS</text>
-    <path d="M284 174H1156" stroke="url(#rail)" stroke-width="2"/>
-    <!-- c.button("X", 28x22 @ px+panelW-paddingX-28, py+16) -->
-    <rect x="1128" y="146" width="28" height="22" rx="3" fill="#00E8FF" fill-opacity=".04"/>
-    <rect x="1128.5" y="146.5" width="27" height="21" rx="3" stroke="#00E8FF" stroke-opacity=".68"/>
-    <text x="1142" y="160" text-anchor="middle" font-size="12" fill="#00E8FF">X</text>
-    <text x="284" y="194" font-size="11" fill="#5A7A94">Live tweaks. Persisted to fluxplayer.ini on change.</text>
-    <path d="M284 206H1156" stroke="#5A8CBE" stroke-opacity=".22"/>
-
-    <!-- ── 左侧固定导航（bodyTop=230，按钮 34 高、间隔 6）── -->
-    <g font-size="11">
-      <rect x="284" y="230" width="136" height="34" rx="3" stroke="#5A8CBE" stroke-opacity=".22"/>
-      <text x="352" y="251" text-anchor="middle" fill="#D0E8F8">GENERAL</text>
-      <rect x="284" y="270" width="136" height="34" rx="3" stroke="#5A8CBE" stroke-opacity=".22"/>
-      <text x="352" y="291" text-anchor="middle" fill="#D0E8F8">PLAYBACK</text>
-      <rect x="284" y="310" width="136" height="34" rx="3" stroke="#5A8CBE" stroke-opacity=".22"/>
-      <text x="352" y="331" text-anchor="middle" fill="#D0E8F8">PICTURE</text>
-      <g transform="translate(0 40)">
-      <rect x="284" y="310" width="136" height="34" rx="3" stroke="#5A8CBE" stroke-opacity=".22"/>
-      <text x="352" y="331" text-anchor="middle" fill="#D0E8F8">SUBTITLE</text>
-      <rect x="284" y="350" width="136" height="34" rx="3" stroke="#5A8CBE" stroke-opacity=".22"/>
-      <text x="352" y="371" text-anchor="middle" fill="#D0E8F8">PROXY</text>
-      <rect x="284" y="390" width="136" height="34" rx="3" stroke="#5A8CBE" stroke-opacity=".22"/>
-      <text x="352" y="411" text-anchor="middle" fill="#D0E8F8">CAPTURE</text>
-      <rect x="284" y="430" width="136" height="34" rx="3" stroke="#5A8CBE" stroke-opacity=".22"/>
-      <text x="352" y="451" text-anchor="middle" fill="#D0E8F8">PANELS</text>
-      <!-- 当前页：fill accentPrimary @0.16 + 描边 accentPrimary @1 -->
-      <rect x="284" y="470" width="136" height="34" rx="3" fill="#00E8FF" fill-opacity=".16"/>
-      <rect x="284.5" y="470.5" width="135" height="33" rx="3" stroke="#00E8FF"/>
-      <text x="352" y="491" text-anchor="middle" fill="#00E8FF">LOGGING</text>
-      <rect x="284" y="510" width="136" height="34" rx="3" stroke="#5A8CBE" stroke-opacity=".22"/>
-      <text x="352" y="531" text-anchor="middle" fill="#D0E8F8">APPEARANCE</text>
-      </g>
-
-
-    </g>
-
-    <!-- ── 右侧内容区（contentX=436，contentW=706）───────────── -->
-    <!-- 页头：页名 15px、说明 11px、下方细线（bodyTop+60 = 290） -->
-    <text x="436" y="252" font-size="15" fill="#00E8FF">LOGGING</text>
-    <text x="436" y="274" font-size="11" fill="#5A7A94">Diagnostics controls remain available while media keeps playing.</text>
-    <path d="M436 290H1142" stroke="#5A8CBE" stroke-opacity=".22"/>
-
-    <!--
-      列表区 listY=290  listH=400（到 690）。
-      section 占位 30 + 每行 54/34 交替；LOGGING 只有一个 section「LOGGING」，
-      故列表首行即 section 标题（y=290+sectionGap6，标题基线 +11，细线 +17）。
-    -->
-    <text x="436" y="307" font-size="11" fill="#00E8FF">LOGGING</text>
-    <path d="M436 313H1142" stroke="#5A8CBE" stroke-opacity=".22"/>
-
-    <!-- 行 1：Log Level（option，54 高）→ combo，宽 = contentW*0.40 = 282.4 -->
-    <text x="436" y="342" font-size="12" fill="#EAF8FF">Log Level</text>
-    <rect x="633.7" y="328" width="282" height="28" rx="2" fill="#030817" stroke="#5A7A94" stroke-opacity=".55"/>
-    <text x="643.7" y="347" font-size="11" fill="#EAF8FF">INFO</text>
-    <path d="M900 338L906 344L912 338" stroke="#00E8FF" stroke-width="1.5"/>
-
-    <!-- 行 2：Write log to file（bool，34 高）→ 复选框在左、文字紧跟其后 -->
-    <rect x="436" y="389" width="12" height="12" rx="2" stroke="#00E8FF" fill="none"/>
-    <path d="M439 395L442 398L447 391" stroke="#00E8FF" stroke-width="1.5" fill="none"/>
-    <text x="456" y="400" font-size="12" fill="#EAF8FF">Write log to file</text>
-
-    <!--
-      行 3：Log File Path（text，hint 存在 → 54+20=74 高）
-      pathKind = file → 输入框收窄 76+8，右侧跟 Browse 按钮。
-      ratio 0.62 → wantW = 706*0.62 = 437.7；hasBrowse 后 ctrlW = 437.7-84 = 353.7
-      Browse 起点 = 633.7+353.7+8 = 995.4
-    -->
-    <text x="436" y="446" font-size="12" fill="#EAF8FF">Log File Path</text>
-    <rect x="633.7" y="432" width="353.7" height="28" rx="2" fill="#030817" stroke="#5A7A94" stroke-opacity=".55"/>
-    <text x="643.7" y="451" font-size="11" fill="#5A7A94">~/Library/Caches/FluxPlayer/fluxplayer.log</text>
-    <rect x="995.4" y="432" width="76" height="28" rx="3" fill="#EAF8FF" fill-opacity=".06"/>
-    <rect x="995.9" y="432.5" width="75" height="27" rx="3" stroke="#EAF8FF" stroke-opacity=".68"/>
-    <text x="1033" y="451" text-anchor="middle" font-size="11" fill="#EAF8FF">Browse</text>
-    <!-- hint：与输入框同一起始 x，位于行内 +38 -->
-    <text x="436" y="462" font-size="10" fill="#5A7A94">Empty = default app data dir.</text>
-
-    <!--
-      行 4：TCP Log Port（int，hint 存在 → 54+20=74 高）
-      ratio 0.62 → ctrlW = 437.7（与 Log File Path 等宽，这是本次对齐项）。
-      数字框为纯文本框（无 -/+ 按钮），失焦或回车才提交。
-    -->
-    <text x="436" y="528" font-size="12" fill="#EAF8FF">TCP Log Port</text>
-    <rect x="633.7" y="514" width="437.7" height="28" rx="2" fill="#030817" stroke="#5A7A94" stroke-opacity=".55"/>
-    <text x="643.7" y="533" font-size="11" fill="#EAF8FF">9999</text>
-    <text x="436" y="544" font-size="10" fill="#5A7A94">Requires restart.</text>
-
-    <!--
-      滚动条：内容高超过 listH 时出现，位于内容区右侧预留带内（trackX = px+panelW-paddingX-scrollBarW+4）
-      本页 contentH ≈ 30+54+34+74+74+4*8 = 298 < listH 400，故实际不出现；
-      这里按「不出现」绘制，保持与运行时一致。
-    -->
-
-    <!-- ── 底部状态栏（footY = py+panelH-paddingY-32 = 720）────── -->
-    <!-- 三态之一：WATCHING（热加载开启且无错误） -->
-    <rect x="284" y="720" width="872" height="32" rx="3" fill="#00E8FF" fill-opacity=".10"/>
-    <rect x="284.5" y="720.5" width="871" height="31" rx="3" stroke="#00E8FF" stroke-opacity=".55"/>
-    <circle cx="296" cy="736" r="4" fill="#00E8FF"/>
-    <text x="308" y="740" font-size="11" fill="#00E8FF">WATCHING / cyberpunk-neon / GEN 4</text>
-  </g>
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="900" viewBox="0 0 1440 900">
+<title>FluxPlayer v1.0.0 · Settings · Appearance</title>
+<defs>
+<linearGradient id="rail" x1="0" y1="0" x2="1" y2="0" gradientUnits="userSpaceOnUse" gradientTransform="translate(245 0) scale(950)">
+<stop stop-color="#00E8FF" stop-opacity="0"/><stop offset=".35" stop-color="#00E8FF"/>
+<stop offset=".72" stop-color="#A855FF"/><stop offset="1" stop-color="#A855FF" stop-opacity="0"/>
+</linearGradient>
+</defs>
+<rect width="1440" height="900" fill="#090F28"/>
+<g font-family="Inter, Arial, sans-serif" stroke-linejoin="round" stroke-linecap="round">
+<rect x="0" y="0" width="1440" height="900" rx="0" fill="#030511" opacity="0.59"/>
+<rect x="244" y="111" width="952" height="678" rx="11" fill="#080F24" opacity="0.99"/>
+<rect x="244" y="111" width="952" height="62" rx="11" fill="#0C1833"/>
+<rect x="244" y="161" width="952" height="12" rx="0" fill="#0C1833"/>
+<rect x="244" y="111" width="952" height="678" rx="11" fill="none" stroke="#00E8FF" stroke-width="5" opacity="0.13"/>
+<rect x="244" y="111" width="952" height="678" rx="11" fill="none" stroke="#4CA5EF" stroke-width="1.5" opacity="0.84"/>
+<path d="M245 173l950 0" stroke="url(#rail)" stroke-width="2"/>
+<g transform="translate(280 142)" stroke="#00E8FF" stroke-width="1.8" fill="none"><circle r="4.5"/>
+<path transform="rotate(0)" d="M-5 8.66L-2.7 9.63L-2.2 12.7H2.2L2.7 9.63L5 8.66"/>
+<path transform="rotate(60)" d="M-5 8.66L-2.7 9.63L-2.2 12.7H2.2L2.7 9.63L5 8.66"/>
+<path transform="rotate(120)" d="M-5 8.66L-2.7 9.63L-2.2 12.7H2.2L2.7 9.63L5 8.66"/>
+<path transform="rotate(180)" d="M-5 8.66L-2.7 9.63L-2.2 12.7H2.2L2.7 9.63L5 8.66"/>
+<path transform="rotate(240)" d="M-5 8.66L-2.7 9.63L-2.2 12.7H2.2L2.7 9.63L5 8.66"/>
+<path transform="rotate(300)" d="M-5 8.66L-2.7 9.63L-2.2 12.7H2.2L2.7 9.63L5 8.66"/>
+</g>
+<text x="304" y="148.44" font-size="18.4" fill="#EAF8FF">Settings</text>
+<path d="M1157 136l12 12" stroke="#A2B6D3" stroke-width="2"/>
+<path d="M1157 148l12 -12" stroke="#A2B6D3" stroke-width="2"/>
+<rect x="245" y="174" width="195" height="559" rx="0" fill="#09142A"/>
+<rect x="440" y="174" width="1" height="559" rx="0" fill="#203452"/>
+<g id="settingsNav">
+<text x="267" y="199.1" font-size="12" fill="#93ACD2">Basics</text>
+<path d="M270 224l3 0" stroke="#C2D2ED" stroke-width="1.7"/>
+<path d="M277 224l11 0" stroke="#C2D2ED" stroke-width="1.7"/>
+<rect x="273" y="222" width="4" height="4" rx="2" fill="none" stroke="#C2D2ED" stroke-width="1.6"/>
+<path d="M270 230l11 0" stroke="#C2D2ED" stroke-width="1.7"/>
+<path d="M285 230l3 0" stroke="#C2D2ED" stroke-width="1.7"/>
+<rect x="281" y="228" width="4" height="4" rx="2" fill="none" stroke="#C2D2ED" stroke-width="1.6"/>
+<path d="M270 236l5 0" stroke="#C2D2ED" stroke-width="1.7"/>
+<path d="M279 236l9 0" stroke="#C2D2ED" stroke-width="1.7"/>
+<rect x="275" y="234" width="4" height="4" rx="2" fill="none" stroke="#C2D2ED" stroke-width="1.6"/>
+<text x="300" y="235.04" font-size="14.4" fill="#C2D2ED">General</text>
+<rect x="256" y="252" width="172" height="40" rx="6" fill="#00E8FF" opacity="0.11"/>
+<rect x="256" y="258" width="3" height="28" rx="2" fill="#00E8FF"/>
+<rect x="271" y="264" width="16" height="16" rx="8" fill="none" stroke="#00E8FF" stroke-width="1.6"/>
+<path d="M279 264l0 16" stroke="#00E8FF" stroke-width="1.7"/>
+<path d="M281 266l0 12" stroke="#00E8FF" stroke-width="1.7"/>
+<path d="M283 267l0 10" stroke="#00E8FF" stroke-width="1.7"/>
+<path d="M285 268l0 8" stroke="#00E8FF" stroke-width="1.7"/>
+<text x="300" y="277.04" font-size="14.4" fill="#00E8FF">Appearance</text>
+<text x="267" y="313.1" font-size="12" fill="#93ACD2">Media</text>
+<rect x="270" y="335" width="18" height="18" rx="9" fill="none" stroke="#C2D2ED" stroke-width="1.6"/>
+<path d="M277 340l6 4" stroke="#C2D2ED" stroke-width="1.7"/>
+<path d="M283 344l-6 4" stroke="#C2D2ED" stroke-width="1.7"/>
+<path d="M277 348l0 -8" stroke="#C2D2ED" stroke-width="1.7"/>
+<text x="300" y="349.04" font-size="14.4" fill="#C2D2ED">Playback</text>
+<rect x="270" y="379" width="18" height="14" rx="2" fill="none" stroke="#C2D2ED" stroke-width="1.6"/>
+<rect x="273.6" y="381.6" width="2.8" height="2.8" rx="1.4" fill="#C2D2ED"/>
+<path d="M271 391l5 -4" stroke="#C2D2ED" stroke-width="1.7"/>
+<path d="M276 387l3 2" stroke="#C2D2ED" stroke-width="1.7"/>
+<path d="M279 389l5 -5" stroke="#C2D2ED" stroke-width="1.7"/>
+<path d="M284 384l4 4" stroke="#C2D2ED" stroke-width="1.7"/>
+<text x="300" y="391.04" font-size="14.4" fill="#C2D2ED">Picture</text>
+<rect x="270" y="421" width="18" height="14" rx="2" fill="none" stroke="#C2D2ED" stroke-width="1.6"/>
+<path d="M273 427l3 0" stroke="#C2D2ED" stroke-width="1.7"/>
+<path d="M278 427l7 0" stroke="#C2D2ED" stroke-width="1.7"/>
+<path d="M273 431l7 0" stroke="#C2D2ED" stroke-width="1.7"/>
+<path d="M282 431l3 0" stroke="#C2D2ED" stroke-width="1.7"/>
+<text x="300" y="433.04" font-size="14.4" fill="#C2D2ED">Subtitles</text>
+<rect x="270" y="465" width="18" height="13" rx="3" fill="none" stroke="#C2D2ED" stroke-width="1.6"/>
+<path d="M275 461l4 4" stroke="#C2D2ED" stroke-width="1.7"/>
+<path d="M279 465l4 -4" stroke="#C2D2ED" stroke-width="1.7"/>
+<path d="M274 470l10 0" stroke="#C2D2ED" stroke-width="1.7"/>
+<path d="M274 474l6 0" stroke="#C2D2ED" stroke-width="1.7"/>
+<text x="300" y="475.04" font-size="14.4" fill="#C2D2ED">Danmaku</text>
+<text x="267" y="511.1" font-size="12" fill="#93ACD2">Tools</text>
+<rect x="270" y="537" width="18" height="13" rx="3" fill="none" stroke="#C2D2ED" stroke-width="1.6"/>
+<rect x="276" y="540" width="6" height="6" rx="3" fill="none" stroke="#C2D2ED" stroke-width="1.6"/>
+<path d="M275 537l2 -3" stroke="#C2D2ED" stroke-width="1.7"/>
+<path d="M277 534l4 0" stroke="#C2D2ED" stroke-width="1.7"/>
+<path d="M281 534l2 3" stroke="#C2D2ED" stroke-width="1.7"/>
+<text x="300" y="547.04" font-size="14.4" fill="#C2D2ED">Capture</text>
+<rect x="270" y="576" width="18" height="16" rx="2" fill="none" stroke="#C2D2ED" stroke-width="1.6"/>
+<path d="M276 576l0 16" stroke="#C2D2ED" stroke-width="1.7"/>
+<path d="M276 582l12 0" stroke="#C2D2ED" stroke-width="1.7"/>
+<text x="300" y="589.04" font-size="14.4" fill="#C2D2ED">Info panels</text>
+<text x="267" y="625.1" font-size="12" fill="#93ACD2">Advanced</text>
+<rect x="270" y="647" width="18" height="18" rx="9" fill="none" stroke="#C2D2ED" stroke-width="1.6"/>
+<rect x="275" y="647" width="8" height="18" rx="4" fill="none" stroke="#C2D2ED" stroke-width="1.6"/>
+<path d="M270 656l18 0" stroke="#C2D2ED" stroke-width="1.7"/>
+<text x="300" y="661.04" font-size="14.4" fill="#C2D2ED">Proxy</text>
+<rect x="272" y="689" width="14" height="18" rx="2" fill="none" stroke="#C2D2ED" stroke-width="1.6"/>
+<path d="M275 694l8 0" stroke="#C2D2ED" stroke-width="1.7"/>
+<path d="M275 698l8 0" stroke="#C2D2ED" stroke-width="1.7"/>
+<path d="M275 702l5 0" stroke="#C2D2ED" stroke-width="1.7"/>
+<text x="300" y="703.04" font-size="14.4" fill="#C2D2ED">Logging</text>
+</g>
+<text x="464" y="203.16" font-size="17.6" fill="#EAF8FF">Appearance</text>
+<text x="464" y="226.2" font-size="12" fill="#A2B6D3">Change the shell without interrupting playback.</text>
+<rect x="464" y="241" width="708" height="1" rx="0" fill="#203452"/>
+<g id="settingsScroll_appearance">
+<rect x="464" y="252" width="346" height="92" rx="8" fill="#0B1330"/>
+<rect x="464" y="252" width="346" height="92" rx="8" fill="none" stroke="#00E8FF" stroke-width="1.7"/>
+<rect x="475" y="263" width="55" height="25" rx="3" fill="#00E8FF" opacity="0.16"/>
+<rect x="744" y="263" width="55" height="25" rx="3" fill="#B599FF" opacity="0.16"/>
+<rect x="480" y="268" width="30.25" height="2" rx="1" fill="#00E8FF" opacity="0.72"/>
+<rect x="749" y="268" width="33" height="2" rx="1" fill="#B599FF" opacity="0.72"/>
+<rect x="480" y="274" width="30.25" height="2" rx="1" fill="#00E8FF" opacity="0.72"/>
+<rect x="749" y="274" width="33" height="2" rx="1" fill="#B599FF" opacity="0.72"/>
+<rect x="480" y="280" width="30.25" height="2" rx="1" fill="#00E8FF" opacity="0.72"/>
+<rect x="749" y="280" width="33" height="2" rx="1" fill="#B599FF" opacity="0.72"/>
+<rect x="475" y="302" width="324" height="3" rx="2" fill="#203452"/>
+<rect x="475" y="302" width="187.92" height="3" rx="2" fill="#00E8FF"/>
+<rect x="659.42" y="299.5" width="7" height="7" rx="3.5" fill="#B599FF"/>
+<text x="476" y="328.2" font-size="12" fill="#00E8FF">Cyberpunk Neon</text>
+<path d="M784 324l4 4" stroke="#00E8FF" stroke-width="2"/>
+<path d="M788 328l8 -9" stroke="#00E8FF" stroke-width="2"/>
+<rect x="822" y="252" width="346" height="92" rx="8" fill="#071A21"/>
+<rect x="822" y="252" width="346" height="92" rx="8" fill="none" stroke="#34496B" stroke-width="1"/>
+<rect x="833" y="263" width="55" height="25" rx="3" fill="#31D7C8" opacity="0.16"/>
+<rect x="1102" y="263" width="55" height="25" rx="3" fill="#FFB84D" opacity="0.16"/>
+<rect x="838" y="268" width="30.25" height="2" rx="1" fill="#31D7C8" opacity="0.72"/>
+<rect x="1107" y="268" width="33" height="2" rx="1" fill="#FFB84D" opacity="0.72"/>
+<rect x="838" y="274" width="30.25" height="2" rx="1" fill="#31D7C8" opacity="0.72"/>
+<rect x="1107" y="274" width="33" height="2" rx="1" fill="#FFB84D" opacity="0.72"/>
+<rect x="838" y="280" width="30.25" height="2" rx="1" fill="#31D7C8" opacity="0.72"/>
+<rect x="1107" y="280" width="33" height="2" rx="1" fill="#FFB84D" opacity="0.72"/>
+<rect x="833" y="302" width="324" height="3" rx="2" fill="#203452"/>
+<rect x="833" y="302" width="187.92" height="3" rx="2" fill="#31D7C8"/>
+<rect x="1017.42" y="299.5" width="7" height="7" rx="3.5" fill="#FFB84D"/>
+<text x="834" y="328.2" font-size="12" fill="#EAF8FF">Minimal Lua</text>
+<text x="464" y="368.92" font-size="11.2" fill="#A2B6D3">Cyberpunk Neon   v1.0.0   ·   DEV   ·   Load 1</text>
+<rect x="464" y="388" width="229.33" height="32" rx="6" fill="#00E8FF" opacity="0.07"/>
+<rect x="464" y="388" width="229.33" height="32" rx="6" fill="none" stroke="#00E8FF" stroke-width="1" opacity="0.42"/>
+<text x="578.66" y="408.2" font-size="12" fill="#00E8FF" text-anchor="middle">Reload skin</text>
+<rect x="701.33" y="388" width="229.33" height="32" rx="6" fill="#A2B6D3" opacity="0.07"/>
+<rect x="701.33" y="388" width="229.33" height="32" rx="6" fill="none" stroke="#A2B6D3" stroke-width="1" opacity="0.42"/>
+<text x="816" y="408.2" font-size="12" fill="#A2B6D3" text-anchor="middle">Default skin</text>
+<rect x="938.66" y="388" width="229.33" height="32" rx="6" fill="#A2B6D3" opacity="0.07"/>
+<rect x="938.66" y="388" width="229.33" height="32" rx="6" fill="none" stroke="#A2B6D3" stroke-width="1" opacity="0.42"/>
+<text x="1053.33" y="408.2" font-size="12" fill="#A2B6D3" text-anchor="middle">Skins folder</text>
+<text x="464" y="454.7" font-size="12" fill="#B599FF">Interface</text>
+<text x="464" y="501.04" font-size="14.4" fill="#EAF8FF">Interface language</text>
+<rect x="845" y="479" width="323" height="34" rx="6" fill="#101E38" stroke="#354D70" stroke-width="1.2"/>
+<text x="855" y="500.55" font-size="13" fill="#EAF8FF">English</text>
+<path d="M1146 494l5 4l5 -4" stroke="#00E8FF" stroke-width="1.8" fill="none"/>
+<rect x="464" y="522" width="704" height="1" rx="0" fill="#203452" opacity="0.78"/>
+<text x="464" y="545.7" font-size="12" fill="#B599FF">Skin</text>
+<text x="464" y="592.04" font-size="14.4" fill="#EAF8FF">Hot Reload</text>
+<rect x="1124" y="575" width="44" height="24" rx="12" fill="#00E8FF"/>
+<rect x="1148" y="579" width="16" height="16" rx="8" fill="#06162D"/>
+<rect x="464" y="613" width="704" height="1" rx="0" fill="#203452" opacity="0.78"/>
+</g>
+<rect x="245" y="733" width="950" height="1" rx="0" fill="#A855FF" opacity="0.38"/>
+<path d="M268 761l5 5" stroke="#62E6C7" stroke-width="2"/>
+<path d="M273 766l9 -10" stroke="#62E6C7" stroke-width="2"/>
+<text x="292" y="765.2" font-size="12" fill="#62E6C7">Auto-save</text>
+<rect x="1006" y="745" width="166" height="32" rx="6" fill="#A2B6D3" opacity="0.07"/>
+<rect x="1006" y="745" width="166" height="32" rx="6" fill="none" stroke="#A2B6D3" stroke-width="1" opacity="0.42"/>
+<text x="1089" y="765.2" font-size="12" fill="#A2B6D3" text-anchor="middle">Reset this page</text>
+</g>
 </svg>

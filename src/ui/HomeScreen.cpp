@@ -16,6 +16,13 @@
 #include <imgui_impl_glfw.h>
 #include <imgui_impl_opengl3.h>
 #include <tinyfiledialogs.h>
+#ifdef __APPLE__
+#include <VideoToolbox/VTVideoEncoderList.h>
+#include <VideoToolbox/VTDecompressionSession.h>
+#endif
+extern "C" {
+#include <libavcodec/avcodec.h>
+}
 
 #include <algorithm>
 #include <utility>
@@ -23,6 +30,60 @@
 namespace FluxPlayer {
 namespace {
 HomeScreen* g_homeScreenInstance = nullptr;
+
+std::string codecs(bool avc, bool hevc) {
+    if (avc && hevc) return "H.264 / H.265";
+    return avc ? "H.264" : hevc ? "H.265" : "";
+}
+
+// 首页描述的是可用能力，不能用当前是否有编码任务来判断。
+// macOS 的 FFmpeg 可能只有软件回退，需同时检查系统硬件编码器列表。
+std::string availableEncoders() {
+#ifdef __APPLE__
+    CFArrayRef list = nullptr;
+    if (VTCopyVideoEncoderList(nullptr, &list) != noErr || !list) return {};
+    bool avc = false, hevc = false;
+    for (CFIndex i = 0; i < CFArrayGetCount(list); ++i) {
+        const auto entry = static_cast<CFDictionaryRef>(CFArrayGetValueAtIndex(list, i));
+        if (CFDictionaryGetValue(entry, kVTVideoEncoderList_IsHardwareAccelerated) != kCFBooleanTrue)
+            continue;
+        const auto type = static_cast<CFNumberRef>(CFDictionaryGetValue(entry, kVTVideoEncoderList_CodecType));
+        int code = 0;
+        if (!type || !CFNumberGetValue(type, kCFNumberIntType, &code)) continue;
+        if (code == kCMVideoCodecType_H264 && avcodec_find_encoder_by_name("h264_videotoolbox")) avc = true;
+        if (code == kCMVideoCodecType_HEVC && avcodec_find_encoder_by_name("hevc_videotoolbox")) hevc = true;
+    }
+    CFRelease(list);
+    return codecs(avc, hevc);
+#elif defined(_WIN32)
+    const auto vendor = reinterpret_cast<const char*>(glGetString(GL_VENDOR));
+    if (!vendor) return {};
+    const std::string gpu(vendor);
+    const char* api = gpu.find("NVIDIA") != std::string::npos ? "_nvenc" :
+                      gpu.find("Intel") != std::string::npos ? "_qsv" :
+                      gpu.find("AMD") != std::string::npos || gpu.find("ATI") != std::string::npos ? "_amf" : nullptr;
+    if (!api) return {};
+    return codecs(avcodec_find_encoder_by_name((std::string("h264") + api).c_str()),
+                  avcodec_find_encoder_by_name((std::string("hevc") + api).c_str()));
+#else
+    return {};
+#endif
+}
+
+std::string availableDecoders() {
+#ifdef __APPLE__
+    return codecs(VTIsHardwareDecodeSupported(kCMVideoCodecType_H264),
+                  VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC));
+#else
+    std::string result;
+    for (const auto& item : HardwareInfo::detectAvailableDecoders()) {
+        if (!item.isHardware) continue;
+        if (!result.empty()) result += " / ";
+        result += item.codecName;
+    }
+    return result;
+#endif
+}
 }
 
 HomeScreen::HomeScreen(UiContext& ui) : ui_(ui) {}
@@ -57,6 +118,8 @@ bool HomeScreen::init() {
 
     HardwareInfo::startBenchmarkAsync();
     history_ = HistoryStore::loadAll();
+    thumbnails_.clear();
+    for (const auto& entry : history_) thumbnails_[entry.id] = HistoryStore::thumbnailFor(entry.path);
     LOG_INFO("HomeScreen initialized with Lua-owned UI");
     return true;
 }
@@ -177,25 +240,26 @@ HomeScreen::provideLuaData(const std::string& name) const {
     std::vector<std::unordered_map<std::string, std::string>> rows;
     if (name == "hardware") {
         const auto performance = HardwareInfo::estimatePerformance();
-        const auto device = HardwareInfo::getCurrentHardwareDeviceDisplay();
-        const auto gpu = HardwareInfo::getGPUInfo();
-        const bool enabled = Config::getInstance().get().hwaccel;
-        const auto decoders = HardwareInfo::detectAvailableDecoders();
-        std::string decoder;
-        for (const auto& item : decoders) {
-            if (!item.isHardware) continue;
-            if (!decoder.empty()) decoder += "/";
-            decoder += item.codecName;
-            if (decoder.size() > 48) break;
-        }
+        static const auto decoder = availableDecoders();
+        static const auto encoder = availableEncoders();
+        static const auto gpu = HardwareInfo::getGPUInfo();
+        const bool enabled = Config::getInstance().read(&Config::Settings::hwaccel);
+        const bool decoding = enabled && !decoder.empty();
+        const auto cap = performance.maxSpeed1080p;
+        const char* tier = performance.benchmarkRunning ? "Testing" :
+                           cap >= 16 ? "Top tier" : cap >= 8 ? "High performance" :
+                           cap >= 4 ? "Medium" : "Basic";
         rows.push_back({
-            {"decoder", decoder.empty() || !enabled ? "Software decode" : decoder},
-            {"device", gpu + " (" + device + ")"},
-            {"tier", performance.performanceTier +
-                     (performance.benchmarkRunning ? " (benchmarking)" : "")},
-            {"speed1080", std::to_string(performance.maxSpeed1080p)},
+            {"gpu", gpu},
+            {"backend", decoding ? HardwareInfo::getCurrentHardwareDevice() : "Software"},
+            {"device", gpu + " (" + HardwareInfo::getCurrentHardwareDeviceDisplay() + ")"},
+            {"decoder", decoding ? decoder : "Software decode"},
+            {"encoder", encoder},
+            {"tier", performance.performanceTier},
+            {"tierLabel", tier},
+            {"speed1080", std::to_string(cap)},
             {"speed4k", std::to_string(performance.maxSpeed4K)},
-            {"enabled", enabled && !decoder.empty() ? "enabled" : "disabled"}
+            {"enabled", decoding ? "enabled" : "disabled"}
         });
         return rows;
     }
@@ -208,6 +272,7 @@ HomeScreen::provideLuaData(const std::string& name) const {
     const bool chinese = Config::getInstance().read(&Config::Settings::uiLanguage) == "zh-CN";
     rows.reserve(history_.size());
     for (const auto& entry : history_) {
+        const auto thumbnail = thumbnails_.find(entry.id);
         const bool resumable = ResumePolicy::eligible(entry);
         const auto duration = ResumePolicy::formatTime(entry.duration);
         const auto position = ResumePolicy::formatTime(entry.lastPosition);
@@ -215,6 +280,8 @@ HomeScreen::provideLuaData(const std::string& name) const {
             {"id", entry.id},
             {"path", entry.path},
             {"title", entry.title},
+            {"thumbnail", thumbnail == thumbnails_.end() ? "" : thumbnail->second},
+            {"position", resumable ? position : ""},
             {"duration", duration},
             {"lastPosition", std::to_string(entry.lastPosition)},
             {"progress", resumable ? std::to_string(entry.lastPosition / entry.duration) : "0"},

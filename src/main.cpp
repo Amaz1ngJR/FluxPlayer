@@ -264,7 +264,7 @@ static void runWithHistory(Player& player, Controller& controller, const std::st
             }
         }
     });
-    PlaybackHost::run(player);
+    PlaybackHost::run(player, mediaPath);
     player.setRenderCallback({});
     if (pending.valid()) pending.wait(); // 旧快照不能覆盖最终位置或自然结束的清零。
     const double position = player.getCurrentTime();

@@ -82,6 +82,7 @@ public:
     };
 
     static Config& getInstance();
+    static Settings defaults();
 
     // 多字段决策使用一致快照；高频单字段读取不复制整份配置。
     Settings get() const {

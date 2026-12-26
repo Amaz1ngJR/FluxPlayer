@@ -517,7 +517,7 @@ private:
      * 启动 packet/frame 队列并创建 demux + video/audio decode 线程
      * 由 play / handleLoopRestart / switchQuality 复用，统一线程生命周期管理。
      */
-    void startWorkerThreads();
+    void startWorkerThreads(bool restartDash = false);
 
     /**
      * 终止队列并 join 所有 worker 线程（demux + video/audio decode）

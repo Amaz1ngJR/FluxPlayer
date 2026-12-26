@@ -128,10 +128,11 @@ DemuxWorker::~DemuxWorker() {
     }
 }
 
-void DemuxWorker::start() {
+void DemuxWorker::start(bool restartDash) {
     sourceSession_ = progress_.getDownloadSession();
     forceSourceRefresh_ = false;
     dashRecoveryPending_ = false;
+    reopeningDash_ = restartDash;
     thread_ = std::make_unique<std::thread>([this] { run(); });
 }
 
@@ -677,7 +678,7 @@ bool DemuxWorker::restartDashMerger(double seekTime, uint64_t generation) {
         if (Probe::current) Probe::current->t2 = steadyNowNs();
 #endif
     };
-    if (!forceSourceRefresh_ && !sourceSession_.isLive && ports_.dashMerger_ && ports_.demuxer_) {
+    if (!reopeningDash_ && !forceSourceRefresh_ && !sourceSession_.isLive && ports_.dashMerger_ && ports_.demuxer_) {
         const auto source = ports_.dashMerger_->packets();
         const auto* video = ports_.demuxer_->getVideoStream();
         const auto* audio = ports_.demuxer_->getAudioStream();
@@ -818,6 +819,8 @@ bool DemuxWorker::restartDashMerger(double seekTime, uint64_t generation) {
     std::lock_guard<std::mutex> callbackLock(pipeline_.audioCallbackMutex_);
     std::lock_guard<std::mutex> completionLock(seekMutex_);
     if (pipeline_.shouldQuit_.load() || seekGeneration_.load(std::memory_order_acquire) != generation) return false;
+    // 重播失败交给主循环统一报错，不恢复已停止的输入和音频设备。
+    if (reopeningDash_) return false;
     progress_.cancelSeekAlignment();
     if (progress_.isAudioGatedForSeek())
         progress_.releaseAudioSeekGateLocked();
@@ -893,6 +896,13 @@ void DemuxWorker::run() {
         // demuxer_ 可能为空，直接停泊等待下一个 seek/stop，禁止继续解引用导致崩溃。
         const bool seekProcessed = processSeekRequest();
         if (shouldQuit_.load()) break;
+        if (reopeningDash_ && !seekProcessed) {
+            LOG_ERROR("Loop restart: failed to reopen input");
+            pipeline_.inputReadFailure_.store(AVERROR(EIO));
+            shouldQuit_.store(true);
+            break;
+        }
+        reopeningDash_ = false;
         if (!demuxer_) {
             if (!seekProcessed) std::this_thread::sleep_for(std::chrono::milliseconds(kEofParkWaitMs));
             continue;

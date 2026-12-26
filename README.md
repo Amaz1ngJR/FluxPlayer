@@ -6,19 +6,19 @@
   <img src="source/pic2.png" width="720" alt="FluxPlayer" />
 </div>
 
+[![FluxPlayer 首页，左侧打开文件或网址，右侧显示观看历史与已看进度](source/UI/skins/cyberpunk-neon/mockup_home.svg)](source/UI/skins/cyberpunk-neon/mockup_home.svg)
+
 FluxPlayer 是一款面向 macOS、Windows 和 Linux 的桌面播放器。可以直接打开本地视频、音乐和网络流，也可以从上次停止的位置继续观看，切换原声与配音，或加载自己的字幕。
 
 **刚下载源码？** 直接看 [构建与运行](#构建与运行)，按平台选择 [macOS](#macos-快速启动)、[Windows](#windows-快速启动) 或 [Linux](#linux-快速启动)。已经安装播放器的用户可以从[开始播放](#开始播放)读起。
 
-[功能特性](#功能特性) · [支持格式](#支持格式) · [跨平台支持](#跨平台支持) · [界面预览](#界面预览)
+[功能特性](#功能特性) · [支持格式](#支持格式) · [跨平台支持](#跨平台支持)
 
-[开始播放](#开始播放) · [控制按钮](#ui-控制按钮) · [快捷键](#快捷键) · [断点续播](#断点续播) · [音轨与字幕](#音轨与字幕) · [网页视频](#网页视频) · [保存与编辑](#保存与编辑) · [设置](#设置) · [常见问题](#常见问题)
+[开始播放](#开始播放) · [控制按钮](#ui-控制按钮) · [快捷键](#快捷键) · [断点续播](#断点续播) · [音轨与字幕](#音轨与字幕) · [弹幕](#弹幕) · [网页视频](#网页视频) · [保存与编辑](#保存与编辑) · [设置](#设置) · [常见问题](#常见问题)
 
 [环境依赖](#环境依赖) · [构建与运行](#构建与运行) · [核心测试](#核心测试) · [打包环境搭建](#打包环境搭建) · [打包安装包](#打包安装包)
 
 [配置文件](#配置文件) · [TCP 远程日志](#tcp-远程日志) · [文件日志](#文件日志) · [测试流地址](#测试流地址) · [项目结构](#项目结构) · [Lua 皮肤系统](#lua-皮肤系统) · [开发文档](#开发文档)
-
-![FluxPlayer 首页：左侧打开文件或网址，右侧显示观看历史与已看进度](source/UI/skins/cyberpunk-neon/mockup_home.svg)
 
 ## 功能特性
 
@@ -41,13 +41,14 @@ FluxPlayer 是一款面向 macOS、Windows 和 Linux 的桌面播放器。可以
 - 🎛️ 支持色温（4000～10000 K）、伽马、饱和度及去色带强度调节。
 - 🔊 支持跨平台音频输出（macOS AudioToolbox / Windows WinMM / Linux ALSA）和音画同步。
 - ⏩ 支持 0.5～16 倍速播放、默认倍速设置、慢放插帧及高倍速智能抽帧，可用档位随设备性能和视频分辨率调整。
-- 🔁 支持单文件循环播放。
+- 🔁 支持本地文件和可定位的网络点播循环播放，包括音视频分离的 DASH 视频。
 - ⏱️ 支持拖动进度条预览目标位置，暂停时也可跳转；长按左右方向键可连续快进或后退。
 - 🕒 支持观看历史，两套皮肤均可查看最近 10 条记录、已看时长和进度条，点击标题即可重新播放。
 - ▶️ 支持[断点续播](#断点续播)，可选择每次询问、总是继续或总是从头播放，适用于本地音视频及可定位的网络点播。
 - 🎧 支持多音轨切换，按 `T` 查看语言、名称、编码和声道，选择原声或配音，本地文件可记住选轨偏好。
 - 💬 支持内嵌文字字幕（SRT、ASS / SSA、WebVTT、mov_text），可在播放或暂停时切换字幕轨或关闭字幕。
 - 📄 支持[外挂字幕](#音轨与字幕)（SRT、ASS、SSA、VTT），可自动匹配同名文件、拖入播放窗口或手动加载。
+- 💭 支持 B 站视频和本地同名 XML [弹幕](#弹幕)，按 `D` 开关，可调整显示区域、密度、不透明度、字号和速度。
 - ⌛ 支持字幕延迟微调（±10 秒）、底部边距、字号和自定义字体设置。
 - ⌨️ 支持[快捷键](#快捷键)帮助（`?`），左右键可选 5 秒或 16 秒步长，按住 `Shift` 跳转 30 秒，`Esc` 逐层关闭浮层、退出全屏和结束播放。
 - 📸 支持截图（`P`），可保存为 PNG、JPEG、YUV I420 或 NV12，支持截图通知、闪光和提示音。
@@ -219,8 +220,8 @@ xmake run FluxPlayerCoreTests
 | 想做什么 | 操作 |
 | --- | --- |
 | 打开本地视频或音乐 | 把文件拖到首页，或点击「打开本地文件」（Open Local File） |
-| 播放网络流 | 将地址粘贴到「网络地址」（Network URL），按回车或点击 Open URL |
-| 重新观看 | 在「播放历史」中点击标题。霓虹皮肤的历史在首页右侧，极简皮肤从首页的历史按钮进入 |
+| 播放网络流 | 将视频链接或网络流地址粘贴到首页输入框，点击旁边的播放按钮 |
+| 重新观看 | 霓虹皮肤下，点击首页右侧「播放历史」中的封面或标题。小窗口可从顶部切换到「播放历史」。极简皮肤从首页的历史按钮进入 |
 | 切换语言或外观 | 点击齿轮 → 外观，切换简体中文、英文或内置皮肤，不用中断播放 |
 | 定位到某个片段 | 按住进度条拖动，查看目标时间，松开后跳转。灰色区段表示已缓存的内容 |
 | 改变播放速度 | 点击底栏的倍速按钮。可用档位随设备和视频分辨率变化，最高支持 16 倍速 |
@@ -235,18 +236,18 @@ xmake run FluxPlayerCoreTests
 
 进度条分别显示播放位置和已确认的缓存范围。拖动时先查看目标时间，松开后才跳转；暂停时也能定位。网页视频跳到未缓存的区间，可能需要等待片刻。直播或其他不可定位的来源会提示无法跳转。
 
-![播放界面：轨道按钮位于播放键左侧，字幕显示在控制栏上方](source/UI/skins/cyberpunk-neon/mockup_player.svg)
-
 ## UI 控制按钮
 
 以下以霓虹皮肤为例。移动鼠标可以唤出自动隐藏的控制栏，部分按钮只在当前媒体支持时显示。悬停可查看功能和快捷键。窗口变窄时，点击 **…** 可以找到收起的操作。
+
+[![播放控制栏、媒体信息和播放统计，倍速与亮度面板已展开](source/UI/skins/cyberpunk-neon/mockup_player.svg)](source/UI/skins/cyberpunk-neon/mockup_player.svg)
 
 | 按钮 | 功能 |
 | --- | --- |
 | ▶ / ⏸ | 开始播放、暂停或继续播放 |
 | ⏹ | 停止当前播放 |
 | 轨道（调节杆图标，`T`） | 选择音轨、关闭或切换字幕、加载外挂字幕 |
-| 弹幕 | 显示或隐藏弹幕，位于画质按钮左侧 |
+| 弹幕 | 位于画质按钮左侧，点击或按 `D` 显示或隐藏弹幕 |
 | 摄像机 | 开始或停止录像，录制时显示时长和文件大小 |
 | 麦克风 | 开始或停止录音 |
 | 下载（左侧向下箭头） | 保存网络点播或直播。下载时再次点击可查看任务详情、暂停或取消 |
@@ -274,10 +275,13 @@ xmake run FluxPlayerCoreTests
 
 打开上次未看完的影片时，默认会询问是否继续。例如上次看到 **32:18**，选择「是」从 32:18 继续，选择「否」从头播放。
 
-在 **设置 → 播放 → 断点续播** 中，可以改为「每次询问」「总是继续」或「总是从头播放」。[查看播放设置示意图](source/UI/skins/cyberpunk-neon/mockup_playback_settings.svg)
+在 **设置 → 播放 → 断点续播** 中，可以改为「每次询问」「总是继续」或「总是从头播放」。
+
+[![播放设置中的断点续播选项](source/UI/skins/cyberpunk-neon/mockup_playback_settings.svg)](source/UI/skins/cyberpunk-neon/mockup_playback_settings.svg)
 
 - 播放历史最多保留最近 10 条。播放时约每 30 秒保存进度，暂停和退出时也会保存。
-- 最近播放的内容排在最前面。霓虹皮肤下可点击单条记录右侧的 `×` 删除，也可点击列表底部的「全部清空」。删除历史不会删除媒体文件。
+- 最近播放的内容排在最前面。霓虹皮肤下可滚动浏览，悬停后点击右侧的 `×` 删除单条，也可在列表顶部点击「清空」并确认。删除历史不会删除媒体文件。
+- 播放器从播放画面生成 320 × 180 的 JPEG 封面，保存在应用缓存目录的 `thumbnails/` 下。已有封面会复用，旧记录在下次播放时补图。删除、清空或自动淘汰历史时会一起删除对应封面。
 - 前 10 秒、超过全片 95% 或已自然播放完毕的内容，下次从头开始。
 - 支持本地视频、纯音频和可定位的网络点播。直播、无法定位的来源、已被替换的本地文件，以及无法确认是同一内容的网页视频，不自动续播。
 
@@ -285,7 +289,7 @@ xmake run FluxPlayerCoreTests
 
 播放时按 **`T`**，或点击底栏的 **轨道 [T]**。可以根据语言、名称、声道和默认标记选择原声、配音或字幕，也可以单独关闭字幕。本地文件会记住选轨偏好。
 
-![音轨与字幕窗口：选择音轨、加载外挂字幕、调整延迟和底部边距](source/UI/skins/cyberpunk-neon/mockup_tracks.svg)
+[![选择音轨、加载外挂字幕、调整延迟和底部边距](source/UI/skins/cyberpunk-neon/mockup_tracks.svg)](source/UI/skins/cyberpunk-neon/mockup_tracks.svg)
 
 - **加载字幕**：将 `.srt`、`.ass`、`.ssa` 或 `.vtt` 文件拖入播放窗口，或在轨道面板选择「加载外挂字幕」。单个文件最大 8 MiB。
 - **同名匹配**：把 `Midnight_Train.mkv` 和 `Midnight_Train.srt` 放在同一目录。若影片已有内嵌字幕，可按 `T` 改选同名外挂。
@@ -302,7 +306,9 @@ xmake run FluxPlayerCoreTests
 
 ## 快捷键
 
-按 **`?`**（`Shift` + `/`）查看[快捷键面板](source/UI/skins/cyberpunk-neon/mockup_shortcuts.svg)，也可以在这里把左右键的步长从 5 秒改为 16 秒。
+按 **`?`**（`Shift` + `/`）查看快捷键面板，也可以在这里把左右键的步长从 5 秒改为 16 秒。
+
+[![快捷键帮助与左右键跳转步长](source/UI/skins/cyberpunk-neon/mockup_shortcuts.svg)](source/UI/skins/cyberpunk-neon/mockup_shortcuts.svg)
 
 | 快捷键 | 操作 |
 | --- | --- |
@@ -312,7 +318,7 @@ xmake run FluxPlayerCoreTests
 | `↑` / `↓` | 增大 / 减小音量 |
 | `M` | 静音 / 取消静音 |
 | `T` | 音轨与字幕 |
-| `D` | 显示或隐藏弹幕 |
+| `D` | 显示或隐藏[弹幕](#弹幕)，首次开启时加载 B 站视频弹幕或本地同名 XML 文件 |
 | `F` | 进入 / 退出全屏 |
 | `P` | 截图 |
 | `I` / `S` | 媒体信息 / 播放统计 |
@@ -329,6 +335,8 @@ xmake run FluxPlayerCoreTests
 1. 在首页粘贴网页地址并打开。在弹出的网页中登录（如有需要），点击网页里的播放按钮。
 2. 在底部列表中核对预览和清晰度，选中目标视频，点击「播放捕获视频」。如果出现多个结果，注意区分正片和广告。
 3. 也可以选择「完成登录」或「使用已有 Cookie 继续」，让播放器自动查找视频。播放后，若来源提供多个画质，可从底栏切换。
+
+[![解析网络视频时显示当前步骤、已用时间和取消按钮](source/UI/skins/cyberpunk-neon/mockup_opening.svg)](source/UI/skins/cyberpunk-neon/mockup_opening.svg)
 
 ### 选择视频与清晰度
 
@@ -350,8 +358,8 @@ xmake run FluxPlayerCoreTests
 | 截图 | 按 `P`。可选 PNG、JPEG、YUV 或 NV12。部分硬件解码模式无法直接截图，遇到提示时可关闭硬件解码后重新打开影片 |
 | 录像与录音 | 点击摄像机或麦克风开始录制，图标变红，再次点击保存。截图和录制目录可在设置中查看或修改 |
 | 保存网络媒体 | 点击左侧下载箭头。点播支持暂停和恢复，取消会删除未完成文件；直播点击停止后保留已保存部分。请仅保存有权使用的内容 |
-| [合并与截取](source/UI/skins/cyberpunk-neon/mockup_merge.svg) | 首页选择 `Merge Videos`，添加至少两个片段，拖动排序，分别设定 `IN` / `OUT`，再点击 `Start Merge`。同一文件可多次添加。部分片段没有音频时，输出为纯视频 |
-| [离线视频超分](source/UI/skins/cyberpunk-neon/mockup_super_resolution.svg) | 首页选择 `Video Super Resolution`，导入本地视频并选择输出位置。当前支持 Apple Silicon Mac 和 Windows x64。导出前请确认输出设置，额外音轨、字幕和章节不会一并保留 |
+| [合并与截取](#多视频合并与片段截取) | 首页选择 `Merge Videos`，添加至少两个片段，拖动排序，分别设定 `IN` / `OUT`，再点击 `Start Merge`。同一文件可多次添加。部分片段没有音频时，输出为纯视频 |
+| [离线视频超分](#离线视频超分) | 首页选择 `Video Super Resolution`，导入本地视频并预览增强效果。当前支持 Apple Silicon Mac 和 Windows x64。导出前请确认输出设置，额外音轨、字幕和章节不会一并保留 |
 
 ### 截图、录像与录音
 
@@ -367,23 +375,34 @@ xmake run FluxPlayerCoreTests
 
 ### 多视频合并与片段截取
 
-1. 在首页选择 `MERGE VIDEOS`，点击 `+ ADD` 多选文件，或把视频拖进合并窗口。可以多次添加同一个文件，分别截取想保留的部分。
-2. 拖动列表中的片段调整顺序。点击 `×` 删除单个片段，`CLEAR` 清空列表。
-3. 选中片段，拖动 `IN` 和 `OUT` 设置起止位置，通过预览画面检查剪切点。
-4. 选择保留各片段的原始分辨率、统一为首段规格，或自定义输出宽高和关键帧间隔。转码时，解码沿用「设置 → 播放 → 硬件解码」，合并页的「硬件编码」可独立开关。
-5. 至少添加两个片段后，点击 `START MERGE`。如果整段素材的规格一致，可直接无损合并；涉及截取或规格不一致时，需要重新编码，耗时会增加。
-6. 完成后在录制目录中查找 `FluxPlayer_Merge_时间戳.mp4`。点击 `MERGE AGAIN` 可以继续合并，`BACK` 返回首页。
+1. 从首页打开「合并视频」，点击「添加文件」多选视频，也可以直接拖入文件。
+2. 在霓虹皮肤中，拖动片段可调整合并顺序。点击 `×` 删除单个片段，点击「清空」并确认可移除全部片段。
+3. 选中片段，拖动时间轴的青色入点和紫色出点，保留两者之间的画面。点击入点或出点时间可检查对应画面。要从同一视频截取多段，可先「复制片段」再分别调整范围。
+4. 在「输出设置」中选择保留原分辨率、统一为首段规格或自定义宽高和关键帧间隔。转码时，解码沿用「设置 → 播放 → 硬件解码」，硬件编码可独立开关。小窗口可通过顶部标签切换列表、裁剪和输出设置。
+5. 至少添加两个片段后，点击「开始合并」。合并队列显示各片段的状态，统一转码时可能有两个片段同时处理。取消合并会保留编辑列表。
+6. 输出文件保存在录制目录。兼容的整段视频可直接流拷贝为 `.mkv`，裁剪或转码后生成 `.mp4`。点击「再次合并」可以继续编辑。
 
 > 如果部分片段没有音频，播放器会提示并输出纯视频。需要保留声音时，请在开始前确认每个片段都有音轨。
 
+| 片段排序与截取 | 合并队列与进度 |
+| --- | --- |
+| [![片段排序与截取](source/UI/skins/cyberpunk-neon/mockup_merge.svg)](source/UI/skins/cyberpunk-neon/mockup_merge.svg) | [![合并队列与进度](source/UI/skins/cyberpunk-neon/mockup_merge_merging.svg)](source/UI/skins/cyberpunk-neon/mockup_merge_merging.svg) |
+
 ## 离线视频超分
 
-在首页选择 `VIDEO SUPER RESOLUTION`，打开或拖入一个本地视频。与播放时放大窗口不同，离线超分会把增强后的画面保存为新文件。
+在首页选择「视频超分辨率」，打开或拖入一个本地视频。拖动时间轴选帧，等待模型生成预览后，左右拖动分隔线比较原片和增强画面。点击时间轴右侧的放大按钮可展开对比。预览只处理选中的一帧，不会写入视频文件。
+
+[![离线超分设置与单帧效果对比](source/UI/skins/cyberpunk-neon/mockup_super_resolution.svg)](source/UI/skins/cyberpunk-neon/mockup_super_resolution.svg)
 
 1. **选择模型与分辨率**：可直接使用内置的 4 倍增强模型，也可选择兼容的外部 ONNX 模型。模型倍率不等于最终文件分辨率，默认输出尺寸与原片一致；需要更大画面时请另选输出分辨率。
 2. **选择处理设备和编码方式**。AI 推理可选自动或 CPU。独立的「硬件编码」默认开启，优先用硬件导出 H.264，初始化失败时自动回退到 libx264。关闭后固定使用 libx264（CRF 18）。解码跟随「设置 → 播放 → 硬件解码」。
 3. **选择音频处理方式**：默认保留原音轨，也可选择转换为 AAC。输出根据兼容性保存为 MP4 或 MKV。额外音轨、字幕和章节不会随文件导出。
-4. **检查结果**：输出位置与录制和合并目录一致，不会覆盖已有文件。若最后保存失败但保留了完整的 `.part.mp4` 或 `.part.mkv`，请按界面提示的路径找回文件。
+4. **开始超分**。处理页显示当前增强画面、进度、设备和播放器进程的 CPU 与内存占用。CPU 每占满一个逻辑核心计为 100%。取消任务会清理临时文件，原片保持不变。
+5. **检查结果**。完成页从保存的成片读取画面，可与原片对比或直接播放。输出位置与录制和合并目录一致，不会覆盖已有文件。若保存失败但保留了完整的 `.part.mp4` 或 `.part.mkv`，可在「查看诊断信息」中复制路径。
+
+| 超分处理进度 | 导出结果与原片对比 |
+| --- | --- |
+| [![超分处理进度](source/UI/skins/cyberpunk-neon/mockup_super_resolution_processing.svg)](source/UI/skins/cyberpunk-neon/mockup_super_resolution_processing.svg) | [![导出结果与原片对比](source/UI/skins/cyberpunk-neon/mockup_super_resolution_result.svg)](source/UI/skins/cyberpunk-neon/mockup_super_resolution_result.svg) |
 
 支持的 HDR 素材会转换为 SDR，导出文件不保留 HDR。Dolby Vision 暂不支持。Windows x64 用户若无法启动超分，请检查是否已安装 Microsoft Visual C++ v14 x64 Redistributable。
 
@@ -486,6 +505,10 @@ xmake run FluxPlayerCoreTests
 ### 设置菜单
 
 从首页或播放底栏点击齿轮。两套皮肤都可以在播放过程中调整设置。
+
+默认皮肤 Cyberpunk Neon 将设置分成基础、播放、功能和高级四组。小窗口用顶部下拉菜单切换页面。字幕字号和弹幕效果可以直接预览，底栏显示自动保存结果。选择「恢复本页默认值」并确认后，只会重置当前页。
+
+[![外观设置中的界面语言、皮肤与热重载选项](source/UI/skins/cyberpunk-neon/mockup_skin_settings.svg)](source/UI/skins/cyberpunk-neon/mockup_skin_settings.svg)
 
 | 设置页 | 可以调整的内容 |
 | --- | --- |
@@ -706,30 +729,6 @@ python3 -m http.server 8000 --bind 127.0.0.1
    ```
 
 3. 在播放器中打开对应的 `rtsp://localhost:8554/stream` 或 `rtmp://localhost:1935/stream`。测试结束后，在两个终端分别按 `Ctrl+C` 停止推流和服务。
-
-## 界面预览
-
-以下为霓虹皮肤的界面示意图，点击图片可查看大图。实际按钮和可用选项随媒体类型及设备变化。
-
-| 打开媒体 | 播放与设置 |
-| --- | --- |
-| [![首页与观看历史](source/UI/skins/cyberpunk-neon/mockup_home.svg)](source/UI/skins/cyberpunk-neon/mockup_home.svg) | [![播放控制栏与字幕](source/UI/skins/cyberpunk-neon/mockup_player.svg)](source/UI/skins/cyberpunk-neon/mockup_player.svg) |
-| [![正在打开媒体](source/UI/skins/cyberpunk-neon/mockup_opening.svg)](source/UI/skins/cyberpunk-neon/mockup_opening.svg) | [![断点续播设置](source/UI/skins/cyberpunk-neon/mockup_playback_settings.svg)](source/UI/skins/cyberpunk-neon/mockup_playback_settings.svg) |
-| [![音轨与字幕](source/UI/skins/cyberpunk-neon/mockup_tracks.svg)](source/UI/skins/cyberpunk-neon/mockup_tracks.svg) | [![快捷键与跳转步长](source/UI/skins/cyberpunk-neon/mockup_shortcuts.svg)](source/UI/skins/cyberpunk-neon/mockup_shortcuts.svg) |
-
-<details>
-<summary>展开查看合并、超分和设置面板</summary>
-
-| 工具 | 预览 |
-| --- | --- |
-| 片段选择与排序 | ![合并视频](source/UI/skins/cyberpunk-neon/mockup_merge.svg) |
-| 合并进度 | ![合并中](source/UI/skins/cyberpunk-neon/mockup_merge_merging.svg) |
-| 超分设置 | ![离线超分](source/UI/skins/cyberpunk-neon/mockup_super_resolution.svg) |
-| 超分进度 | ![超分处理中](source/UI/skins/cyberpunk-neon/mockup_super_resolution_processing.svg) |
-| 导出结果 | ![超分完成](source/UI/skins/cyberpunk-neon/mockup_super_resolution_result.svg) |
-| 日志设置 | ![设置面板](source/UI/skins/cyberpunk-neon/mockup_skin_settings.svg) |
-
-</details>
 
 ## 框架概览
 
@@ -987,7 +986,7 @@ magick source/pic.png -define icon:auto-resize="256,128,64,48,32,16" source/pic.
 
 ```sh
 ./scripts/package_macos.sh
-# 输出：dist/FluxPlayer-<版本号>.dmg
+# v1.0.0 输出示例  dist/FluxPlayer-1.0.0.dmg
 ```
 
 脚本执行 Release 构建，生成包含动态库、字体、皮肤、着色器及运行时资源的 `.app`，处理应用图标并打包为 DMG。打开磁盘镜像，将 FluxPlayer 拖入「应用程序」。
@@ -996,7 +995,7 @@ magick source/pic.png -define icon:auto-resize="256,128,64,48,32,16" source/pic.
 
 ```powershell
 .\scripts\package_windows.ps1
-# 输出：dist\FluxPlayer-<版本号>-Setup.exe
+# v1.0.0 输出示例  dist\FluxPlayer-1.0.0-Setup.exe
 ```
 
 脚本准备图标、执行 CMake Release 构建并调用 Inno Setup 生成安装程序。安装时可选择创建桌面快捷方式。如果工具不在默认目录，可显式指定路径：

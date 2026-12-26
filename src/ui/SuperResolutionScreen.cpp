@@ -8,7 +8,9 @@
 #include "FluxPlayer/utils/Config.h"
 #include "FluxPlayer/utils/Logger.h"
 #include "FluxPlayer/utils/VideoSuperResolutionExporter.h"
-#include "FluxPlayer/utils/VideoFramePreviewer.h"
+#include "FluxPlayer/ui/PlaybackMetrics.h"
+#include <deque>
+#include <optional>
 #include <glad/glad.h>
 #include <GLFW/glfw3.h>
 #include <imgui.h>
@@ -49,7 +51,10 @@ std::string dimensions(int64_t w, int64_t h) {
 /// 探测结果仅由 future 交还 UI 线程，不共享 FFmpeg 对象。
 struct SourceInfo {
     int width = 0, height = 0;
-    double sar = 1;
+    double sar = 1, seconds = 0, rate = 0;
+    uintmax_t bytes = 0;
+    int64_t frameCount = 0;
+    std::string codec, audioCodec;
     std::string duration = "—", fps = "—", audio = "—", geometry = "", error;
 };
 SourceInfo probeSource(const std::string& path, const std::shared_ptr<std::atomic<bool>>& cancel) {
@@ -75,16 +80,27 @@ SourceInfo probeSource(const std::string& path, const std::shared_ptr<std::atomi
     }
     AVStream* video = nullptr;
     int audioCount = 0;
+    AVStream* audio = nullptr;
     for (unsigned i = 0; i < raw->nb_streams; ++i) {
         auto* stream = raw->streams[i];
         if (!video && isPlayableVideoStream(stream)) video = stream;
-        if (stream->codecpar->codec_type == AVMEDIA_TYPE_AUDIO) ++audioCount;
+        if (stream->codecpar->codec_type == AVMEDIA_TYPE_AUDIO) {
+            ++audioCount;
+            if (!audio || (stream->disposition & AV_DISPOSITION_DEFAULT)) audio = stream;
+        }
     }
     if (!video) { info.error = "Select a local video; audio-only files are not supported"; return info; }
     if (video->codecpar->width <= 0 || video->codecpar->height <= 0 ||
         video->codecpar->width > kMaxDimension || video->codecpar->height > kMaxDimension) {
         info.error = "Invalid source dimensions or UI size limit exceeded"; return info;
     }
+    std::error_code sizeError;
+    info.bytes = std::filesystem::file_size(std::filesystem::u8path(path), sizeError);
+    if (sizeError) info.bytes = 0;
+    info.frameCount = video->nb_frames;
+    info.codec = avcodec_get_name(video->codecpar->codec_id);
+    if (audio) info.audioCodec = avcodec_get_name(audio->codecpar->codec_id);
+    if (raw->duration>0) info.seconds = double(raw->duration)/AV_TIME_BASE;
     info.width = video->codecpar->width; info.height = video->codecpar->height;
     auto sar=av_guess_sample_aspect_ratio(raw,video,nullptr);
     if(sar.num<=0 || sar.den<=0)sar={1,1};
@@ -112,6 +128,7 @@ SourceInfo probeSource(const std::string& path, const std::shared_ptr<std::atomi
     if (raw->duration > 0) info.duration = std::to_string(raw->duration / AV_TIME_BASE) + " sec";
     double rate = av_q2d(video->avg_frame_rate);
     if (std::isfinite(rate) && rate > 0) {
+        info.rate = rate;
         std::ostringstream text; text << std::fixed << std::setprecision(2) << rate;
         info.fps = text.str() + " fps (average; VFR not verified)";
     }
@@ -122,7 +139,22 @@ SourceInfo probeSource(const std::string& path, const std::shared_ptr<std::atomi
 struct SuperResolutionScreen::Impl {
     UiContext& ui;
     std::unique_ptr<FluxUI::ImGuiBackend> backend;
-    std::unique_ptr<VideoFramePreviewer> previewer;
+    struct Comparison {
+        std::atomic<bool> cancelled{false};
+        SRImage original, enhanced;
+        int scale = 0;
+        std::string error;
+    };
+    std::shared_ptr<Comparison> pending;
+    std::future<void> comparison;
+    Clock::time_point due{}, nextSample{};
+    double position = 0;
+    std::string previewError, previousPhase;
+    bool needPreview = false, startRequested = false, resetTextures = false;
+    std::optional<SuperResolutionJob> queuedJob;
+    SRImage lastFrame;
+    PlaybackMetrics metrics;
+    std::deque<std::pair<double, int64_t>> samples;
     std::future<SourceInfo> probe;
     std::shared_ptr<std::atomic<bool>> cancel = std::make_shared<std::atomic<bool>>(false);
     SourceInfo source;
@@ -130,8 +162,7 @@ struct SuperResolutionScreen::Impl {
     int scale = 4, customWidth = 1280, customHeight = 720;
     bool transcodeAudio = false;
     bool hardwareEncode = true;
-    unsigned texture = 0;
-    uint64_t previewGeneration = 0;
+    unsigned texture = 0, enhanced = 0, live = 0;
     VideoSuperResolutionExporter exporter;
     std::string playResult;
     bool editingResult = false;
@@ -139,13 +170,15 @@ struct SuperResolutionScreen::Impl {
     void drawDetails() {
         if(!showDetails)return;
         ImGui::SetNextWindowSize(ImVec2(720,440),ImGuiCond_FirstUseEver);
-        if(ImGui::Begin("Offline SR / Full diagnostics",&showDetails)) {
+        if(ImGui::Begin(translateUi("Upscale diagnostics").c_str(), &showDetails)) {
             const auto task=exporter.status();
             const std::string details="Stage: "+task.stage+"\nPreflight: "+task.audioPreflight+
-                "\n"+task.audioRepairs+"\nDecoder: "+task.decoder+"\nEncoder: "+task.encoder+"\nColor: "+task.color+"\nError: "+task.error+"\nOperation: "+error+
+                "\n"+task.audioRepairs+"\nDecoder: "+task.decoder+"\nEncoder: "+task.encoder+"\nColor: "+task.color+
+                "\nError: "+task.error+"\nOperation: "+error+"\nPreview: "+previewError+"\nDevice: "+task.device+
+                "\nSource: "+path+"\n"+source.geometry+"\n"+source.audio+"\nAudio: "+task.audio+
                 "\nModel: "+modelPath()+"\nModel source: "+(externalModel.empty()?"builtin":"external")+
                 "\nNative scale: "+(scale>0?std::to_string(scale)+"x":"auto-detect at export")+"\nTemporary: "+task.temporary+"\nOutput: "+task.output;
-            if(ImGui::Button("COPY ALL"))ImGui::SetClipboardText(details.c_str());
+            if(ImGui::Button(translateUi("Copy diagnostics").c_str()))ImGui::SetClipboardText(details.c_str());
             ImGui::Separator();
             ImGui::BeginChild("srDiagnosticText",ImVec2(0,0),false,ImGuiWindowFlags_HorizontalScrollbar);
             ImGui::TextUnformatted(details.c_str());
@@ -159,7 +192,10 @@ struct SuperResolutionScreen::Impl {
     explicit Impl(UiContext& context) : ui(context) {}
     void releaseTexture() {
         if (texture) glDeleteTextures(1, &texture);
-        texture = 0;
+        if (enhanced) glDeleteTextures(1, &enhanced);
+        if (live) glDeleteTextures(1, &live);
+        texture = enhanced = live = 0;
+        lastFrame.reset();
     }
     std::string modelPath() const {
         return externalModel.empty() ? Config::getResourcePath("models/realesrgan/realesr-general-x4v3.onnx") : externalModel;
@@ -169,31 +205,128 @@ struct SuperResolutionScreen::Impl {
         return std::filesystem::is_regular_file(std::filesystem::u8path(modelPath()), ec);
     }
     void selectFile(const std::string& selected) {
-        if (exporter.status().running) return;
+        if (exporter.status().running || queuedJob) return;
         if (probe.valid()) { error = "Probing video; please wait before replacing it"; return; }
         std::error_code ec;
         if (!std::filesystem::is_regular_file(std::filesystem::u8path(selected), ec)) {
             error = "Select one local regular video file"; return;
         }
         path = selected; error.clear(); source = {};
-        previewer->cancel(); releaseTexture();
+        if (pending) pending->cancelled = true;
+        needPreview = false;
+        position = 0;
+        previewError.clear();
+        editingResult = true;
+        resetTextures = true;
         cancel->store(false);
         probe = std::async(std::launch::async, probeSource, path, cancel);
     }
     std::string taskModel;
+    SuperResolutionJob settings() const {
+        SuperResolutionJob job;
+        job.hardwareDecode = Config::getInstance().read(&Config::Settings::hwaccel);
+        job.input = path;
+        job.outputDirectory = Config::getInstance().read(&Config::Settings::recordDir);
+        job.model = modelPath();
+        job.externalModel = !externalModel.empty();
+        job.runtime = runtimePath();
+        job.scale = scale;
+        job.cpu = device=="cpu";
+        job.nativeOutput = mode=="native";
+        job.preserveSourceSar = mode=="source" || mode=="native";
+        job.transcodeAudio = transcodeAudio;
+        job.hardwareEncode = hardwareEncode;
+        job.displayFrames = true;
+        job.outputWidth = source.width;
+        job.outputHeight = source.height;
+        if (mode=="720p") {job.outputWidth=1280;job.outputHeight=720;}
+        else if (mode=="1080p") {job.outputWidth=1920;job.outputHeight=1080;}
+        else if (mode=="4k") {job.outputWidth=3840;job.outputHeight=2160;}
+        else if (mode=="custom") {job.outputWidth=customWidth;job.outputHeight=customHeight;}
+        return job;
+    }
+
+    void requestPreview(double seconds) {
+        if (pending) pending->cancelled = true;
+        needPreview = source.width > 0;
+        position = std::clamp(seconds, 0., source.seconds);
+        due = Clock::now()+std::chrono::milliseconds(140);
+        previewError.clear();
+    }
+
+    void beginPreview(const std::string& output) {
+        needPreview = false;
+        pending = std::make_shared<Comparison>();
+        try {
+            comparison = std::async(std::launch::async, [state=pending,job=settings(),output,ts=position] {
+                try {
+                    state->enhanced = VideoSuperResolutionExporter::compare(job,ts,output,state->cancelled,
+                        [state](SRImage frame){std::atomic_store(&state->original,std::move(frame));},state->scale);
+                } catch (const std::exception& e) {state->error = e.what();}
+            });
+        } catch (const std::exception& e) {pending.reset(); previewError=e.what();}
+    }
+
     void poll() {
-        const auto task=exporter.status();
-        if(!externalModel.empty() && taskModel==externalModel && task.modelScale>0)scale=task.modelScale;
+        // Lua actions run while ImGui still holds texture IDs for this frame.
+        // Retire them on the following frame, before binding the new preview.
+        if (resetTextures) { releaseTexture(); resetTextures = false; }
+        if (needPreview && enhanced) { glDeleteTextures(1,&enhanced); enhanced=0; }
+        const auto task = exporter.status();
+        if (!editingResult && !externalModel.empty() && taskModel==externalModel && task.modelScale>0)
+            scale=task.modelScale;
         if (probe.valid() && probe.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
             try { source = probe.get(); error = source.error; }
             catch (const std::exception& e) { error = e.what(); }
-            if (error.empty() && source.width > 0 && source.height > 0)
-                previewGeneration = previewer->request(path, 0.0);
+            if (error.empty() && source.width>0) requestPreview(0);
         }
-        PreviewFrame frame;
-        if (!previewer->poll(frame) || frame.path != path || frame.generation != previewGeneration) return;
-        if (!frame.ok) { error = "Preview decode failed; export eligibility is not verified"; return; }
-        releaseTexture();
+        if (comparison.valid()) {
+            const bool finished = comparison.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
+            if (finished) comparison.get();
+            if (!pending->cancelled) {
+                auto frame = std::atomic_exchange(&pending->original, SRImage{});
+                if (frame) upload(texture,*frame);
+                if (finished) {
+                    if (pending->scale>0) scale = pending->scale;
+                    if (pending->enhanced) upload(enhanced,*pending->enhanced);
+                    if (!pending->error.empty()) previewError = pending->error;
+                }
+            }
+            if (finished) pending.reset();
+        }
+        // Never load a second inference session while a cancelled still is winding down.
+        if (queuedJob) {
+            if (!pending) {
+                previousPhase.clear();
+                metrics = {}; samples.clear(); nextSample = {};
+                lastFrame.reset();
+                if (live) {glDeleteTextures(1,&live);live=0;}
+                editingResult = false;
+                exporter.start(*queuedJob);
+                queuedJob.reset();
+            }
+            return;
+        }
+        if (task.running) {
+            if (task.preview && task.preview != lastFrame) {
+                lastFrame=task.preview;
+                upload(live,*lastFrame);
+            }
+            if (Clock::now()>=nextSample) {
+                nextSample=Clock::now()+std::chrono::milliseconds(500);
+                metrics.sampleProcess();
+                if (samples.size()>=PlaybackMetrics::historyLength) samples.pop_front();
+                samples.emplace_back(metrics.cpu,metrics.residentBytes);
+            }
+        } else {
+            if (!editingResult && task.phase=="done" && previousPhase!="done") requestPreview(position);
+            if (needPreview && !pending && Clock::now()>=due)
+                beginPreview(editingResult ? "" : task.output);
+        }
+        previousPhase = task.phase;
+    }
+
+    void upload(unsigned& target, const SuperResolutionImage& frame) {
         // 共享上下文可能遗留播放器/驱动错误；只把本次上传产生的错误归入预览。
         for (GLenum prior = glGetError(); prior != GL_NO_ERROR; prior = glGetError())
             LOG_WARN("OpenGL error before SR preview upload: " + std::to_string(prior));
@@ -209,10 +342,12 @@ struct SuperResolutionScreen::Impl {
         glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
         glPixelStorei(GL_UNPACK_SKIP_ROWS, 0);
         glPixelStorei(GL_UNPACK_SKIP_PIXELS, 0);
-        glGenTextures(1, &texture);
-        glBindTexture(GL_TEXTURE_2D, texture);
+        if (!target) glGenTextures(1, &target);
+        glBindTexture(GL_TEXTURE_2D, target);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, frame.width, frame.height, 0, GL_RGBA, GL_UNSIGNED_BYTE, frame.rgba.data());
         const GLenum uploadError = glGetError();
         glBindTexture(GL_TEXTURE_2D, binding);
@@ -222,31 +357,34 @@ struct SuperResolutionScreen::Impl {
         glPixelStorei(GL_UNPACK_SKIP_ROWS, skipRows);
         glPixelStorei(GL_UNPACK_SKIP_PIXELS, skipPixels);
         if (uploadError != GL_NO_ERROR) {
-            releaseTexture(); error = "Preview upload failed (OpenGL " + std::to_string(uploadError) + ")"; LOG_WARN(error);
+            glDeleteTextures(1,&target); target=0; previewError = "Preview upload failed (OpenGL " + std::to_string(uploadError) + ")"; LOG_WARN(previewError);
         }
     }
     std::string runtimePath() const {
         return VideoSuperResolutionExporter::defaultRuntimePath();
     }
     Rows data(const std::string& name) const {
+        if (name=="srSamples") {
+            Rows rows;
+            for (const auto& sample:samples)
+                rows.push_back({{"cpu",std::to_string(sample.first)},{"memory",std::to_string(sample.second)}});
+            return rows;
+        }
         if (name != "superResolution") return {};
-        int w = source.width, h = source.height;
-        if (mode == "native") { w *= scale; h *= scale; }
-        else if (mode == "720p") { w = 1280; h = 720; }
-        else if (mode == "1080p") { w = 1920; h = 1080; }
-        else if (mode == "4k") { w = 3840; h = 2160; }
-        else if (mode == "custom") { w = customWidth; h = customHeight; }
+        const auto job = settings();
+        int w = job.nativeOutput ? source.width*scale : job.outputWidth;
+        int h = job.nativeOutput ? source.height*scale : job.outputHeight;
         std::string warning = error;
         const int64_t iw = int64_t(source.width) * scale, ih = int64_t(source.height) * scale;
         if (warning.empty() && (iw > kMaxDimension || ih > kMaxDimension || iw * ih > kMaxPixels))
             warning = "Intermediate size exceeds safety limits; select another model";
         else if (warning.empty() && source.width > 0 && !(mode=="native" && scale==0) && (w <= 0 || h <= 0 || w > kMaxDimension || h > kMaxDimension || int64_t(w) * h > kMaxPixels || w % 2 || h % 2))
             warning = path.empty() ? "" : "Output dimensions must be even and no larger than 8192 per side";
-        const auto task = exporter.status();
+        const auto task = queuedJob ? SuperResolutionStatus{} : exporter.status();
         std::error_code runtimeError;
-        const bool runtimeReady = !runtimePath().empty() && std::filesystem::is_regular_file(std::filesystem::u8path(runtimePath()), runtimeError);
+        const bool runtimeReady = !job.runtime.empty() && std::filesystem::is_regular_file(std::filesystem::u8path(job.runtime), runtimeError);
         if (warning.empty() && !modelAvailable()) warning = "Selected model file is missing; choose a model";
-        const bool ready = !probe.valid() && source.width > 0 && warning.empty() && modelAvailable() && runtimeReady && !task.running;
+        const bool ready = !probe.valid() && source.width > 0 && warning.empty() && runtimeReady && !task.running && !queuedJob;
         if(warning.empty() && iw>0 && ih>0 && w>0 && h>0) {
             const double effectiveW=source.width*((mode=="source" || mode=="native")?1:source.sar);
             const double ratio=std::min(double(w)/effectiveW,double(h)/source.height);
@@ -254,8 +392,20 @@ struct SuperResolutionScreen::Impl {
             const int contentH=std::max(2,int(source.height*ratio)/2*2);
             if(contentW>iw || contentH>ih)warning="Output content exceeds model-native size; extra enlargement uses ordinary interpolation";
         }
+        const bool preparing = queuedJob.has_value();
         return {{{"path", path}, {"fileName", path.empty() ? "No video selected" : std::filesystem::u8path(path).filename().u8string()},
             {"width", std::to_string(source.width)}, {"height", std::to_string(source.height)},
+            {"sourceFrames", std::to_string(source.frameCount)},
+            {"sourceBytes", std::to_string(source.bytes)}, {"sourceCodec",source.codec},
+            {"sourceAudio",source.audioCodec}, {"seconds",std::to_string(source.seconds)},
+            {"rate",std::to_string(source.rate)}, {"position",std::to_string(position)},
+            {"outputAspect",std::to_string(h>0 ? w*(job.preserveSourceSar?source.sar:1.)/h : 0.)},
+            {"sourceSar",std::to_string(source.sar)}, {"previewError",previewError},
+            {"comparing",pending || needPreview ? "true":"false"},
+            {"comparisonReady",enhanced && !needPreview && (editingResult || previousPhase=="done") ? "true":"false"}, {"liveReady",live && !preparing ? "true":"false"},
+            {"hwDecoding",task.hardwareDecode?"true":"false"},{"hwEncoding",task.hardwareEncode?"true":"false"},
+            {"runtimeReady",runtimeReady?"true":"false"},
+            {"outputFile",std::filesystem::u8path(task.output).filename().u8string()},
             {"duration", source.duration}, {"fps", source.fps}, {"audio", source.audio},
             {"sourceStatus", probe.valid() ? "Probing..." : "Export eligibility not yet verified"},
             {"previewReady", texture ? "true" : "false"}, {"scale", std::to_string(scale)},
@@ -282,7 +432,7 @@ struct SuperResolutionScreen::Impl {
             {"audioRepairs", task.audioRepairs}, {"audioPreflight", task.audioPreflight},
             {"audioCheckedSeconds", std::to_string(task.audioCheckedSeconds)},
             {"error", editingResult || task.error.empty() ? warning : task.error}, {"canStart", ready ? "true" : "false"},
-            {"phase", editingResult ? "idle" : task.phase}, {"stage", task.stage}, {"running", task.running ? "true" : "false"},
+            {"phase", preparing ? "preparing" : editingResult ? "idle" : task.phase}, {"stage", task.stage}, {"running", (preparing || task.running) ? "true" : "false"},
             {"progress", std::to_string(task.progress)}, {"frames", std::to_string(task.frames)},
             {"elapsed", std::to_string(task.elapsed)}, {"sourceSeconds", std::to_string(task.sourceSeconds)},
             {"taskDuration", std::to_string(task.duration)}, {"actualDevice", task.device}, {"encoder", task.encoder},
@@ -292,7 +442,22 @@ struct SuperResolutionScreen::Impl {
     void action(const std::string& action, const std::unordered_map<std::string, std::string>& payload) {
         const auto task = exporter.status();
         if (action == "srDetails") {showDetails=true;return;}
-        if (action == "srCancel") { exporter.cancel(); return; }
+        if (action == "srCancel") {
+            if (queuedJob) { queuedJob.reset(); requestPreview(position); }
+            else exporter.cancel();
+            return;
+        }
+        if (queuedJob) {
+            if (action=="srBack") { queuedJob.reset(); back=true; }
+            return;
+        }
+        if (action == "srSeek" && !showDetails && !task.running && source.seconds>0) {
+            try {
+                const auto seconds=std::stod(payload.at("value"));
+                if (std::isfinite(seconds)) requestPreview(seconds);
+            } catch (const std::exception&) {}
+            return;
+        }
         if (action == "srBack" && task.running) {
             if (tinyfd_messageBox(translateUi("Cancel export").c_str(),
                                   translateUi("Cancel this task and return home after cleanup?").c_str(),
@@ -319,29 +484,9 @@ struct SuperResolutionScreen::Impl {
 #endif
             return;
         }
-        if (action == "srAgain") { editingResult=true;error.clear();return; }
+        if (action == "srAgain") { editingResult=true;error.clear();requestPreview(position);return; }
         if (action == "srPlayResult" && task.phase == "done") { playResult = task.output; back = true; return; }
-        if (action == "srStart") {
-            auto row = data("superResolution").front();
-            if (row["canStart"] != "true") return;
-            int w=source.width,h=source.height;
-            if (mode=="native") {w*=scale;h*=scale;}
-            else if (mode=="720p") {w=1280;h=720;}
-            else if (mode=="1080p") {w=1920;h=1080;}
-            else if (mode=="4k") {w=3840;h=2160;}
-            else if (mode=="custom") {w=customWidth;h=customHeight;}
-            SuperResolutionJob job;
-            job.hardwareDecode=Config::getInstance().get().hwaccel;
-            job.input=path;job.outputDirectory=Config::getInstance().get().recordDir;
-            job.model=modelPath();job.externalModel=!externalModel.empty();
-            job.runtime=runtimePath();job.scale=scale;job.outputWidth=w;job.outputHeight=h;job.cpu=device=="cpu";
-            job.nativeOutput=mode=="native";
-            job.preserveSourceSar=mode=="source"||mode=="native";
-            job.transcodeAudio=transcodeAudio;
-            job.hardwareEncode=hardwareEncode;
-            taskModel=externalModel;
-            error.clear();editingResult=false;exporter.start(job);return;
-        }
+        if (action == "srStart") { startRequested = true; return; }
         auto value = payload.find("value");
         const std::string v = value == payload.end() ? "" : value->second;
         if (action == "srBack") back = true;
@@ -382,14 +527,17 @@ struct SuperResolutionScreen::Impl {
             taskModel.clear();
             scale = 0;
             error.clear();
-        } else if (action == "srSetModel" && v == "2") {
+            requestPreview(position);
+        } else if (action == "srSetModel" && (v=="4" || v=="2")) {
             externalModel.clear();
             scale = 4;
             error.clear();
-
+            requestPreview(position);
         } else if (action == "srSetResolution") {
             if (v == "source" || v == "native" || v == "720p" || v == "1080p" || v == "4k" || v == "custom") mode = v;
-        } else if (action == "srSetDevice" && (v == "auto" || v == "cpu")) device = v;
+        } else if (action == "srSetDevice" && (v == "auto" || v == "cpu")) {
+            device=v; requestPreview(position);
+        }
         else if (action == "srSetHardwareEncode" && (v == "true" || v == "false")) hardwareEncode=v=="true";
         else if (action == "srSetAudio" && (v == "copy" || v == "aac")) transcodeAudio=v=="aac";
         else if (action == "srSetWidth" || action == "srSetHeight" || action == "widgetChanged") {
@@ -413,7 +561,6 @@ bool SuperResolutionScreen::init() {
     auto& skins = SkinManager::instance();
     if (!p.ui.initialized() || !p.ui.window() || !skins.hasLuaSurface("superResolution")) return false;
     p.backend = std::make_unique<FluxUI::ImGuiBackend>(p.ui.defaultFont(), p.ui.titleFont(), p.ui.monoFont());
-    p.previewer = std::make_unique<VideoFramePreviewer>();
     p.active = true; Impl::current = &p;
     glfwSetDropCallback(p.ui.window()->getGLFWWindow(), [](GLFWwindow*, int count, const char** paths) {
         if (!Impl::current) return;
@@ -429,7 +576,8 @@ void SuperResolutionScreen::destroy() {
     if (!p.active) return;
     p.cancel->store(true);
     if (p.probe.valid()) p.probe.wait();
-    p.previewer.reset();
+    if (p.pending) p.pending->cancelled = true;
+    if (p.comparison.valid()) p.comparison.wait();
     glfwSetDropCallback(p.ui.window()->getGLFWWindow(), nullptr);
     SkinManager::instance().setLuaActionHandler({});
     SkinManager::instance().setLuaDataProvider({});
@@ -452,12 +600,24 @@ SuperResolutionScreenResult SuperResolutionScreen::run() {
         p.poll();
         UiContext::beginFrame();
         p.backend->bindTexture("texture:srPreview", reinterpret_cast<void*>(static_cast<intptr_t>(p.texture)));
+        p.backend->bindTexture("texture:srEnhanced", reinterpret_cast<void*>(static_cast<intptr_t>(p.enhanced)));
+        p.backend->bindTexture("texture:srLive", reinterpret_cast<void*>(static_cast<intptr_t>(p.live)));
         const auto& io = ImGui::GetIO();
         if (!SkinManager::instance().renderLuaSurface("superResolution", *p.backend,
             {0, 0, io.DisplaySize.x, io.DisplaySize.y}, io.DeltaTime)) {
             LOG_WARN("SuperResolution surface unavailable; cancelling task before returning home");
             p.leaveAfterCancel = true; p.exporter.cancel();
             if (!p.exporter.status().running) p.back = true;
+        }
+        if (p.startRequested) {
+            p.startRequested=false;
+            if (p.data("superResolution").front()["canStart"]=="true") {
+                if (p.pending) p.pending->cancelled = true;
+                p.needPreview=false;
+                p.queuedJob=p.settings();
+                p.taskModel=p.externalModel;
+                p.error.clear();
+            }
         }
         if (p.back) { ImGui::EndFrame(); break; }
         p.drawDetails();

@@ -6,13 +6,13 @@
 namespace FluxPlayer {
 class UiContext;
 
-/// 离线超分配置页的退出结果；此阶段尚不产生导出文件。
+/// 离线超分配置页的退出结果；选择播放成片时返回导出路径。
 struct SuperResolutionScreenResult {
     bool shouldQuit = false;
     std::string mediaPath;
 };
 
-/// 独立工具 UI 宿主，不创建 Player，不加载推理运行库。
+/// 独立工具 UI 宿主，单帧预览和离线导出在后台执行。
 class SuperResolutionScreen {
 public:
     /// ui 必须在整个页面生命周期内有效。

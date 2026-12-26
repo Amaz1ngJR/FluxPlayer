@@ -362,6 +362,9 @@ bool Player::open(const std::string& filePath) {
     // 原始网页用于会话刷新；下载直接复用当前选中的媒体地址。
     // 只有通过状态校验后才发布，避免一次失败的重复 open 覆盖正在播放媒体的来源。
     { std::lock_guard<std::mutex> lock(mediaSessionMutex_); activeMediaSession_ = {}; }
+    // 同一播放器从 DASH 切到本地文件时，不能沿用上一条流的跳转方式。
+    lastExtractedInfo_ = {};
+    lastPageUrl_.clear();
     currentSourceUrl_ = filePath;
     currentSourceIsNetwork_ = isNetworkUrl(filePath);
     mediaInfo_.reset();
@@ -978,10 +981,10 @@ bool Player::handleLoopRestart() {
         // 必须 abort 队列才能让停泊线程退出，否则下面 join 会死锁。
         joinWorkerThreads(/*abortQueues=*/true);
 
-        // seek demuxer 到开头。线程均已 join，此处由主线程独占访问 demuxer/解码器，安全。
-        // 旧 I/O 已退出后才解除停止状态，避免新一轮 Seek 被旧会话取消。
+        // 普通输入可直接回到开头，DASH 必须由新 demux 线程重建两路输入。
+        const bool restartDash = lastExtractedInfo_.isDash;
         shouldQuit_.store(false);
-        if (!session_.demuxer_->seek(0)) {
+        if (!restartDash && !session_.demuxer_->seek(0)) {
             shouldQuit_.store(true);
             setState(PlayerState::ERRORED);
             triggerError("Loop restart: failed to seek input");
@@ -999,9 +1002,8 @@ bool Player::handleLoopRestart() {
         currentAudioFramePTS_.store(0.0);
         samplesPlayedInFrame_.store(0);
 
-        // 重启队列与三线程
-        shouldQuit_.store(false);
-        startWorkerThreads();
+        startWorkerThreads(restartDash);
+        if (getState() == PlayerState::ERRORED) return false;
         setState(PlayerState::PLAYING);
         return true;
     }
@@ -1163,7 +1165,7 @@ void Player::setPlaybackSpeed(double speed) {
     commandQueue_->post(std::make_unique<SetSpeedCommand>(speed));
 }
 
-void Player::startWorkerThreads() {
+void Player::startWorkerThreads(bool restartDash) {
     reachedEnd_ = false;
     rebaseLiveVideo_ = false;
     firstFrameSerial_.store(-1);
@@ -1205,7 +1207,12 @@ void Player::startWorkerThreads() {
     };
     // 创建并启动 Worker 对象
     session_.demuxWorker_ = std::make_unique<DemuxWorker>(pipeline, demux, static_cast<DemuxProgress&>(*this));
-    session_.demuxWorker_->start();
+    if (restartDash) {
+        // 在首次读包前投递，复用 DASH 跳转的音频清空、双轨重建和首帧同步。
+        seekInternal(0.0);
+        if (shouldQuit_.load()) return;
+    }
+    session_.demuxWorker_->start(restartDash);
 
     if (hasVideoStream_ && session_.queueManager_->videoPacketQueue()) {
         session_.videoDecodeWorker_ = std::make_unique<DecodeWorker>(pipeline, decode, static_cast<DecodeProgress&>(*this), StreamKind::Video);

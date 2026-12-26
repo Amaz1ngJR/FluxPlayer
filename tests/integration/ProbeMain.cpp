@@ -113,6 +113,20 @@ static int previewCacheProbe(const std::string& media, bool partial = false) {
     return requests > 0 ? 0 : 7;
 }
 
+static int loopProbe(FluxPlayer::Player& player, bool requireVideo) {
+    int ends = 0, firstFrames = 0;
+    player.setLoopPlayback(true);
+    player.setFirstFrameCallback([&] { ++firstFrames; });
+    player.setPlaybackFinishedCallback([&] {
+        if (++ends == 2) player.setLoopPlayback(false);
+    });
+    if (!player.play()) return 2;
+    player.run();
+    player.close();
+    std::printf("PROBE loop ends=%d first_frames=%d\n", ends, firstFrames);
+    return ends == 2 && (!requireVideo || firstFrames == 2) ? 0 : 1;
+}
+
 int main(int argc, char** argv) {
     using FluxPlayer::Player;
     using FluxPlayer::PlayerState;
@@ -144,16 +158,8 @@ int main(int argc, char** argv) {
     }
     if (argc == 3 && std::string(argv[2]) == "--loop") {
         Player player;
-        int ends = 0;
-        if (!player.open(media) || !player.play()) return 2;
-        player.setLoopPlayback(true);
-        player.setPlaybackFinishedCallback([&] {
-            if (++ends == 2) player.setLoopPlayback(false);
-        });
-        player.run();
-        player.close();
-        std::printf("PROBE loop ends=%d\n", ends);
-        return ends == 2 ? 0 : 1;
+        if (!player.open(media)) return 2;
+        return loopProbe(player, false);
     }
     // 使用专用测试文件（至少两条音轨、两条文字字幕），验证真实 Worker 重启和偏好恢复。
     if (argc == 3 && std::string(argv[2]) == "--tracks") {
@@ -219,13 +225,14 @@ int main(int argc, char** argv) {
     std::string pageUrl;
     std::string dashAudio;
     double sourceDuration = 0.0;
-    bool muted = false, verifySync = false;
+    bool muted = false, verifySync = false, loop = false;
     double speed = 1.0;
     for (int i = 2; !cycles && i < argc; ++i) {
         const std::string arg = argv[i];
         if (arg == "--expect-hls-rollback") expectRollback = true;
         else if (arg == "--paused") paused = true;
         else if (arg == "--muted") muted = true;
+        else if (arg == "--loop") loop = true;
         else if (arg == "--sync") verifySync = true;
         else if (arg == "--settle") settle = true;
         else if (arg == "--no-native-seek") FluxPlayer::Probe::disableNativeSeek = true;
@@ -331,6 +338,7 @@ int main(int argc, char** argv) {
         glfwHideWindow(window.getGLFWWindow());
         player.setMute(true);
     }
+    if (loop) return loopProbe(player, !dashAudio.empty());
     player.play();
     if (speed != 1.0) player.setPlaybackSpeed(speed);
     const auto tPlay = Clock::now();

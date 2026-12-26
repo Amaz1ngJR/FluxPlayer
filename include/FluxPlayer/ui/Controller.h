@@ -148,6 +148,9 @@ private:
      * 那时 SkinManager 的 luaMutex_ 已释放，configureLua() 才能安全获取。
      */
     void applyPendingSkinOps();
+    void syncSetting(const std::string& key);
+    std::string pendingPageReset_;
+    std::string settingsFeedback_;
 
     void handleLuaAction(const std::string& action,
                          const std::unordered_map<std::string, std::string>& payload);

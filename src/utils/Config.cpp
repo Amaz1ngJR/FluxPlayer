@@ -133,9 +133,16 @@ Config::Config() {
     // 确保应用数据目录存在
     std::filesystem::create_directories(appDir);
     configPath_ = appDir + "/fluxplayer.ini";
-    settings_.screenshotDir = appDir + "/Screenshot";
-    settings_.recordDir = appDir + "/Record";
-    settings_.logFilePath = appDir + "/fluxplayer.log";
+    settings_ = defaults();
+}
+
+Config::Settings Config::defaults() {
+    Settings value;
+    const auto appDir = getAppDataDir();
+    value.screenshotDir = appDir + "/Screenshot";
+    value.recordDir = appDir + "/Record";
+    value.logFilePath = appDir + "/fluxplayer.log";
+    return value;
 }
 
 // 获取配置文件修改时间

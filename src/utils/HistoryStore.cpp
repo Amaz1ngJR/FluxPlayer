@@ -136,7 +136,47 @@ std::vector<HistoryEntry> loadAllLocked() {
     return entries;
 }
 
+namespace fs = std::filesystem;
+
+fs::path thumbnailDir() {
+    return fs::path(Config::getAppDataDir()) / "thumbnails";
+}
+
+fs::path thumbnailPath(const std::string& mediaPath) {
+    return thumbnailDir() / (HistoryStore::makeId(mediaPath) + ".jpg");
+}
+
+void discardThumbnail(const std::string& mediaPath) {
+    std::error_code ec;
+    fs::remove(thumbnailPath(mediaPath), ec);
+    if (ec) LOG_WARN("History: cannot delete thumbnail: " + ec.message());
+}
+
 } // anonymous namespace
+
+std::string HistoryStore::thumbnailFor(const std::string& mediaPath) {
+    const auto path = thumbnailPath(mediaPath);
+    std::error_code ec;
+    if (!fs::is_regular_file(path, ec)) return {};
+    // 旧缓存被截断时，下次播放自动补图。
+    std::ifstream in(path, std::ios::binary);
+    if (in.get() != 0xff || in.get() != 0xd8) return {};
+    in.seekg(-2, std::ios::end);
+    return in.get() == 0xff && in.get() == 0xd9 ? path.string() : std::string{};
+}
+
+bool HistoryStore::saveThumbnail(const std::string& mediaPath, const std::string& jpeg) {
+    if (mediaPath.empty() || jpeg.empty()) return false;
+    std::lock_guard<std::mutex> lock(historyGlobalMutex());
+    const auto entries = loadAllLocked();
+    if (std::none_of(entries.begin(), entries.end(), [&](const HistoryEntry& e) {
+            return e.path == mediaPath;
+        })) return false;
+    const auto file = thumbnailPath(mediaPath);
+    std::error_code ec;
+    fs::create_directories(file.parent_path(), ec);
+    return !ec && writeFileAtomically(file, jpeg);
+}
 
 // 历史文件路径：与 fluxplayer.ini、cookies/ 同级
 std::string HistoryStore::getHistoryFilePath() {
@@ -196,6 +236,7 @@ bool HistoryStore::record(const HistoryEntry& entry, std::string* error) {
     HistoryEntry e = entry;
     e.id = makeId(e.path);
 
+    std::vector<std::string> stale;
     // upsert：命中则移除旧条目（保留其 lastPosition 作为回退，若新条目未带位置）
     auto it = std::find_if(entries.begin(), entries.end(),
                            [&](const HistoryEntry& x) { return x.id == e.id; });
@@ -203,6 +244,10 @@ bool HistoryStore::record(const HistoryEntry& entry, std::string* error) {
         // 已检查文件标记的本地记录中，0 表示明确从头播放，不能再带回旧进度。
         if (e.fileStamp.empty() && it->fileStamp.empty() && e.lastPosition == 0.0 && it->lastPosition > 0.0) {
             e.lastPosition = it->lastPosition;
+        }
+        if (it->fileStamp != e.fileStamp || it->sourceType != e.sourceType ||
+            (e.sourceType == HistorySourceType::WebVideo && it->title != e.title)) {
+            stale.push_back(it->path);
         }
         entries.erase(it);
     }
@@ -212,10 +257,13 @@ bool HistoryStore::record(const HistoryEntry& entry, std::string* error) {
 
     // 淘汰队尾直至不超限（正常单次只淘汰 1 条；多删是对文件被外部改大的兜底）
     while (entries.size() > kMaxEntries) {
+        stale.push_back(entries.back().path);
         entries.pop_back();
     }
 
-    return writeAll(entries, error);
+    if (!writeAll(entries, error)) return false;
+    for (const auto& path : stale) discardThumbnail(path);
+    return true;
 }
 
 bool HistoryStore::updatePosition(const std::string& path, double position, std::string* error) {
@@ -239,19 +287,31 @@ bool HistoryStore::remove(const std::string& id, std::string* error) {
     std::lock_guard<std::mutex> lock(historyGlobalMutex());
     std::vector<HistoryEntry> entries = loadAllLocked();
 
-    auto newEnd = std::remove_if(entries.begin(), entries.end(),
+    const auto it = std::find_if(entries.begin(), entries.end(),
                                  [&](const HistoryEntry& x) { return x.id == id; });
-    if (newEnd == entries.end()) {
-        // id 不存在：幂等，直接成功，避免不必要的写盘
-        return true;
-    }
-    entries.erase(newEnd, entries.end());
-    return writeAll(entries, error);
+    if (it == entries.end()) return true;
+    const auto path = it->path;
+    entries.erase(it);
+    if (!writeAll(entries, error)) return false;
+    discardThumbnail(path);
+    return true;
 }
 
 bool HistoryStore::clear(std::string* error) {
     std::lock_guard<std::mutex> lock(historyGlobalMutex());
-    return writeAll({}, error);
+    if (!writeAll({}, error)) return false;
+    // 也清理历史文件损坏后失去索引的缓存，只处理本应用的十六进制 JPEG 文件名。
+    std::error_code ec;
+    for (fs::directory_iterator it(thumbnailDir(), ec), end; !ec && it != end; it.increment(ec)) {
+        const auto& file = it->path();
+        const auto id = file.stem().string();
+        if (file.extension() != ".jpg" || id.empty() || id.size() > sizeof(size_t) * 2 ||
+            id.find_first_not_of("0123456789abcdef") != std::string::npos) continue;
+        std::error_code err;
+        if (it->is_regular_file(err)) fs::remove(file, err);
+        if (err) LOG_WARN("History: cannot delete thumbnail: " + err.message());
+    }
+    return true;
 }
 
 } // namespace FluxPlayer

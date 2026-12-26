@@ -7,6 +7,7 @@
  */
 
 #include "FluxPlayer/ui/UiContext.h"
+#include "FluxPlayer/ui/UiLanguage.h"
 #include "FluxPlayer/ui/Window.h"
 #include "FluxPlayer/ui/SkinManager.h"
 #include "FluxPlayer/ui/SkinRenderer.h"
@@ -347,7 +348,19 @@ FontRoles UiContext::loadFontRoles() {
                  + std::to_string(maxTextureSize));
     }
 
-    roles.body = addCjkFont(atlas, cjk, 16.0f, bodyRanges);
+    // Rasterize common UI glyphs at display density. The wide fallback keeps
+    // the same logical metrics without duplicating the full CJK atlas at 2x.
+    static ImVector<ImWchar> uiRanges;
+    if (uiRanges.empty()) {
+        ImFontGlyphRangesBuilder builder;
+        builder.AddRanges(compactRanges);
+        builder.AddText(uiGlyphSample().c_str());
+        builder.BuildRanges(&uiRanges);
+    }
+    roles.body = addCjkFont(atlas, cjk, 16.0f, uiRanges.Data, nullptr, 1.16f);
+    if (roles.body && bodyRanges == kWideRanges) {
+        addCjkFont(atlas, cjk, 16.0f, kWideRanges, roles.body);
+    }
     if (roles.body) {
         LOG_INFO("UiContext CJK font: " + cjk.path);
     } else {

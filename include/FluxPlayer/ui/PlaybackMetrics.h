@@ -33,6 +33,7 @@ struct PlaybackMetrics {
     bool estimated = false;
 
     void sample(const Player& player);
+    void sampleProcess();
 
     void update(PlaybackCounters now, Clock::time_point time) {
         const double seconds = std::chrono::duration<double>(time-last_).count();

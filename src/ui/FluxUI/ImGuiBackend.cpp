@@ -359,6 +359,10 @@ void ImGuiBackend::beginSurface(const std::string& name, const Rect& bounds) {
         ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBackground |
         ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoFocusOnAppearing |
         (surfaceInput && interactive ? ImGuiWindowFlags_None : ImGuiWindowFlags_NoInputs));
+    // The settings host is created after the player, which uses NoBringToFrontOnFocus.
+    // Keep the modal above its dock, including after a window resize.
+    if (name == "settings" && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel))
+        ImGui::BringWindowToDisplayFront(ImGui::GetCurrentWindow());
     hostWindowBegun_ = true;
     // Use the host window draw list so interactive ImGui controls and FluxUI primitives share
     // one ordered layer. A foreground draw list would cover InputText regardless of submit order.
@@ -460,7 +464,7 @@ void ImGuiBackend::submit(const DrawCommand& cmd) {
                 drawList_->AddText(font, size, {min.x, min.y}, colorOf(cmd.color),
                     cmd.text.c_str(), nullptr, std::max(1.0f, cmd.bounds.width));
                 drawList_->PopClipRect();
-            } else if (cmd.ellipsis) {
+            } else if (cmd.ellipsis && textSize.x > cmd.bounds.width) {
                 const float ellipsisWidth = font->CalcTextSizeA(size, FLT_MAX, 0.0f, "...").x;
                 const float textWidth = std::max(1.0f, cmd.bounds.width - ellipsisWidth);
                 const char* textEnd = nullptr;
@@ -613,7 +617,18 @@ void ImGuiBackend::submit(const DrawCommand& cmd) {
             ImGui::PushStyleColor(ImGuiCol_Text, colorOf(resolveColor(skinForCommands(), cmd.textRole)));
             ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, cmd.radius);
             const std::string id = "##flux_combo_" + cmd.id;
-            if (ImGui::BeginCombo(id.c_str(), preview.c_str())) {
+            if (cmd.chevron) {
+                ImGui::PushStyleColor(ImGuiCol_PopupBg, frameColor);
+                ImGui::PushStyleColor(ImGuiCol_Header, scaledAlpha(cmd.color, 0.24f));
+                ImGui::PushStyleColor(ImGuiCol_HeaderHovered, scaledAlpha(cmd.color, 0.16f));
+                ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, scaledAlpha(cmd.color, 0.08f));
+                ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, cmd.radius);
+                ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(9, 7));
+                ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(6, 10));
+            }
+            const bool opened = ImGui::BeginCombo(id.c_str(), cmd.chevron ? "" : preview.c_str(),
+                cmd.chevron ? ImGuiComboFlags_NoArrowButton : 0);
+            if (opened) {
                 for (size_t i = 0; i < cmd.comboValues.size(); ++i) {
                     const bool selected = (cmd.comboValues[i] == cmd.text);
                     const std::string& label = i < cmd.comboLabels.size() ? cmd.comboLabels[i]
@@ -630,6 +645,20 @@ void ImGuiBackend::submit(const DrawCommand& cmd) {
                     if (selected) ImGui::SetItemDefaultFocus();
                 }
                 ImGui::EndCombo();
+            }
+            if (cmd.chevron) {
+                ImGui::PopStyleVar(3);
+                ImGui::PopStyleColor(4);
+                const float mid = (min.y + max.y) * .5f;
+                drawList_->PushClipRect(min, {max.x-30, max.y}, true);
+                drawList_->AddText({min.x+10, mid-ImGui::GetFontSize()*.5f}, ImGui::GetColorU32(ImGuiCol_Text),
+                                   preview.c_str());
+                drawList_->PopClipRect();
+                const float dy = opened ? -2.f : 2.f;
+                const ImVec2 chevron[] = {{max.x-22,mid-dy}, {max.x-17,mid+dy}, {max.x-12,mid-dy}};
+                drawList_->AddPolyline(chevron, 3, colorOf(cmd.color), 0, 1.8f);
+                if (opened || ImGui::IsItemHovered())
+                    drawList_->AddRect(min, max, colorOf(cmd.color), cmd.radius, 0, 1.2f);
             }
             ImGui::PopStyleVar();
             ImGui::PopStyleColor(3);
@@ -696,14 +725,22 @@ void ImGuiBackend::submit(const DrawCommand& cmd) {
             break;
         }
         case DrawType::Scroll: {
-            // 声明一个滚动视口：压入裁剪矩形，endSurface 时统一弹出。
+            // ImGui clipping applies to native widget hit tests as well as drawing.
             // 偏移量由 Lua 侧持有（皮肤知道自己的内容高，backend 不该猜），
             // 子控件坐标提交前已减掉偏移，所以这里只需裁剪。
             scrollNesting_++;
             scrollRectMin_ = {min.x, min.y};
             scrollRectMax_ = {max.x, max.y};
-            drawList_->PushClipRect(min, max, true);
+            ImGui::PushClipRect(min, max, true);
             clipDepth_++;
+            break;
+        }
+        case DrawType::ScrollEnd: {
+            if (clipDepth_ > 0) {
+                ImGui::PopClipRect();
+                --clipDepth_;
+                --scrollNesting_;
+            }
             break;
         }
         case DrawType::CircleDashed: {
@@ -800,7 +837,8 @@ void ImGuiBackend::submit(const DrawCommand& cmd) {
                 const ImVec2 pMin(cmd.bounds.x, cmd.bounds.y);
                 const ImVec2 pMax(cmd.bounds.x + cmd.bounds.width, cmd.bounds.y + cmd.bounds.height);
                 const ImVec4 tintCol(cmd.color.r, cmd.color.g, cmd.color.b, cmd.color.a);
-                drawList_->AddImage(textureId, pMin, pMax, ImVec2(0, 0), ImVec2(1, 1), ImGui::GetColorU32(tintCol));
+                drawList_->AddImageRounded(textureId, pMin, pMax, ImVec2(0, 0), ImVec2(1, 1),
+                                           ImGui::GetColorU32(tintCol), cmd.radius);
             }
             break;
         }
@@ -812,25 +850,16 @@ void ImGuiBackend::submit(const DrawCommand& cmd) {
             const ImU32 colBottom = colorOf(cmd.colorBottom);
 
             if (cmd.radius > 0.0f) {
-                const int bands = 32;
-                const float bandSize = (cmd.horizontal ? cmd.bounds.width : cmd.bounds.height) / bands;
-                for (int i = 0; i < bands; ++i) {
-                    const float t = static_cast<float>(i) / (bands - 1);
-                    const float band0 = (cmd.horizontal ? cmd.bounds.x : cmd.bounds.y) + i * bandSize;
-                    const float band1 = i == bands - 1
-                        ? (cmd.horizontal ? pMax.x : pMax.y) : band0 + bandSize;
-
-                    const ImU32 colBand = ImGui::GetColorU32(ImVec4(
-                        cmd.colorTop.r * (1 - t) + cmd.colorBottom.r * t,
-                        cmd.colorTop.g * (1 - t) + cmd.colorBottom.g * t,
-                        cmd.colorTop.b * (1 - t) + cmd.colorBottom.b * t,
-                        cmd.colorTop.a * (1 - t) + cmd.colorBottom.a * t
-                    ));
-
-                    const float rounding = (i == 0 || i == bands - 1) ? cmd.radius : 0.0f;
-                    const ImVec2 bandMin = cmd.horizontal ? ImVec2(band0, pMin.y) : ImVec2(pMin.x, band0);
-                    const ImVec2 bandMax = cmd.horizontal ? ImVec2(band1, pMax.y) : ImVec2(pMax.x, band1);
-                    drawList_->AddRectFilled(bandMin, bandMax, colBand, rounding);
+                // Shade a single rounded mesh. Separate bands lose corner radii and leave seams.
+                const int first = drawList_->VtxBuffer.Size;
+                drawList_->AddRectFilled(pMin, pMax, IM_COL32_WHITE, cmd.radius);
+                const float span = std::max(.01f, cmd.horizontal ? pMax.x - pMin.x : pMax.y - pMin.y);
+                for (int i = first; i < drawList_->VtxBuffer.Size; ++i) {
+                    auto& v = drawList_->VtxBuffer[i];
+                    const float d = cmd.horizontal ? v.pos.x - pMin.x : v.pos.y - pMin.y;
+                    auto color = mixColor(cmd.colorTop, cmd.colorBottom, std::clamp(d / span, 0.f, 1.f));
+                    color.a *= (v.col >> IM_COL32_A_SHIFT) / 255.f;
+                    v.col = ImGui::GetColorU32({color.r, color.g, color.b, color.a});
                 }
             } else if (cmd.horizontal) {
                 drawList_->AddRectFilledMultiColor(pMin, pMax, colTop, colBottom, colBottom, colTop);
@@ -931,7 +960,7 @@ void ImGuiBackend::endSurface() {
     }
     // 弹出 Scroll 压入的裁剪矩形（Lua 侧可能在一次渲染里开多个滚动区）
     while (clipDepth_ > 0) {
-        drawList_->PopClipRect();
+        ImGui::PopClipRect();
         --clipDepth_;
     }
     scrollNesting_ = 0;
@@ -941,6 +970,14 @@ void ImGuiBackend::endSurface() {
     hostWindowBegun_ = false;
     ImGui::PopStyleVar(2);
     ImGui::PopStyleColor();
+}
+
+ImGuiBackend::~ImGuiBackend() {
+    // HomeScreen is recreated after each playback. Borrowed video textures are owned elsewhere.
+    for (const auto& item : textureCache_) {
+        const GLuint texture = static_cast<GLuint>(reinterpret_cast<uintptr_t>(item.second));
+        if (texture) glDeleteTextures(1, &texture);
+    }
 }
 
 void* ImGuiBackend::loadTexture(const std::string& path) {

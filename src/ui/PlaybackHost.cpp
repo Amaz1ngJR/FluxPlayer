@@ -14,6 +14,7 @@
 #include "FluxPlayer/core/QueueManager.h"
 #include "FluxPlayer/core/VideoScheduler.h"
 #include "FluxPlayer/utils/Screenshot.h"
+#include "FluxPlayer/utils/HistoryThumbnail.h"
 #include "FluxPlayer/core/AVSync.h"
 #include "FluxPlayer/core/MediaInfo.h"
 #include "FluxPlayer/ui/Window.h"
@@ -130,7 +131,7 @@ PlaybackHost::PlaybackHost(Player& player) : player_(player) {
     screenshotEffect_ = std::make_unique<ScreenshotEffect>();
  }
 PlaybackHost::~PlaybackHost() = default;
-void PlaybackHost::run(Player& player) { player.host_->drive(); }
+void PlaybackHost::run(Player& player, const std::string& historyPath) { player.host_->drive(historyPath); }
 void Player::run() { PlaybackHost::run(*this); }
 Window* Player::getWindow() const { return host_->window_; }
 ToastManager* Player::getToastManager() const { return host_->toastManager_.get(); }
@@ -199,7 +200,7 @@ void PlaybackHost::uploadCover(const uint8_t* pixels, int width, int height) {
     renderer_->renderStaticImage(pixels, width, height);
 }
 
-void PlaybackHost::drive() {
+void PlaybackHost::drive(const std::string& historyPath) {
     if (!window_) {
         LOG_ERROR("Window not initialized");
         return;
@@ -207,6 +208,7 @@ void PlaybackHost::drive() {
 
     LOG_INFO("Entering main loop");
 
+    HistoryThumbnail thumbnail(historyPath, player_.duration_);
     // 外层循环用于支持循环播放
     bool shouldLoop = true;
     while (shouldLoop) {
@@ -246,7 +248,7 @@ void PlaybackHost::drive() {
                 if (renderer_->hasValidTexture()) renderer_->renderCachedFrame();
             } else {
                 // 正常渲染视频帧（背景持续播放）
-                frameSeekStartNs = renderVideoFrame(lastFrameTime);
+                frameSeekStartNs = renderVideoFrame(lastFrameTime, thumbnail);
 
                 // 截图效果激活时，在视频之上叠加截图动画
                 // 注意：由于单纹理限制，叠加的实际是"上一帧"，但视觉差异可忽略
@@ -362,7 +364,7 @@ void PlaybackHost::drive() {
  * 处理预缓冲等待、seek 期间暂停渲染、基于主时钟的帧调度、
  * 硬件/软件解码帧格式判断、暂停状态复用 GPU 纹理等逻辑
  */
-int64_t PlaybackHost::renderVideoFrame(double& lastFrameTime) {
+int64_t PlaybackHost::renderVideoFrame(double& lastFrameTime, HistoryThumbnail& thumbnail) {
     const auto state = player_.stateManager_->current();
     auto seekStarted = player_.seekFirstFrameStartNs_.load();
     const bool presentSeekFrame = seekStarted != 0 &&
@@ -434,6 +436,7 @@ int64_t PlaybackHost::renderVideoFrame(double& lastFrameTime) {
                 // 只有画面真正提交后才推进最后渲染 PTS，避免互操作异常时
                 // 进度条继续前进而画面停在旧帧。
                 player_.lastRenderedPTS_.store(framePTS);
+                thumbnail.offer(avFrame, framePTS);
                 if (presentSeekFrame && player_.seekFirstFrameStartNs_.compare_exchange_strong(seekStarted, 0)) {
 #ifdef FLUX_SEEK_PROBE
                     if (Probe::current && Probe::current->t0 == seekStarted)

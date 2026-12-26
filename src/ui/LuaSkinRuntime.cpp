@@ -274,6 +274,7 @@ FluxUI::WidgetPtr parseWidget(lua_State* state, int index, int depth, std::strin
         auto combo = std::make_unique<FluxUI::Combo>();
         combo->value = stringField(state, index, "value");
         combo->action = stringField(state, index, "action");
+        combo->chevron = boolField(state, index, "chevron", false);
         combo->backgroundRole = stringField(state, index, "background");
         combo->borderRole = stringField(state, index, "border");
         combo->textRole = stringField(state, index, "textColor");
@@ -926,9 +927,7 @@ bool LuaSkinRuntime::renderSurface(const std::string& surface,
         // 控件自己声明的 action 优先（皮肤写 action="configChanged" 就应该收到
         // configChanged）；没声明才回退到通用的 widgetChanged。
         // 之前这里硬编码 widgetChanged，导致设置了 action 的控件全部静默失效。
-        if (impl_->actionHandler) {
-            impl_->actionHandler(event.action.empty() ? "widgetChanged" : event.action, p);
-        }
+        dispatch(event.action.empty() ? "widgetChanged" : event.action, p);
     }
     backend.endSurface();
     impl_->error.clear();

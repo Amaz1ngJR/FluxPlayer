@@ -34,7 +34,9 @@ extern "C" {
 #include <GLFW/glfw3.h>
 #include <tinyfiledialogs.h>
 
+#include <array>
 #include <chrono>
+#include <unordered_set>
 #include <algorithm>
 #include <ctime>
 #include <cstring>
@@ -116,6 +118,81 @@ std::string makeOutputPath() {
 // 构造 / 析构 / 生命周期
 // ═══════════════════════════════════════════════════════
 
+namespace {
+void uploadFrame(GLuint& texture, const PreviewFrame& frame) {
+    if (!texture) glGenTextures(1, &texture);
+    glBindTexture(GL_TEXTURE_2D, texture);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, frame.width, frame.height, 0,
+                 GL_RGBA, GL_UNSIGNED_BYTE, frame.rgba.data());
+    glBindTexture(GL_TEXTURE_2D, 0);
+}
+}
+
+// 单独一个后台解码器串行取样，不打断用户拖动入点 / 出点时的精确预览。
+// 同源片段共享封面，仅为当前源保留时间轴纹理。所有 GL 操作都在 UI 线程。
+struct MergeScreen::Thumbnails {
+    VideoFramePreviewer decoder;
+    std::unordered_map<std::string, GLuint> posters;
+    std::array<GLuint, 10> strip{};
+    std::string source;
+    size_t sampled = 0;
+    uint64_t pending = 0;
+    std::string pendingPath;
+    bool sampling = false;
+
+    ~Thumbnails() {
+        decoder.cancel();
+        glDeleteTextures(static_cast<GLsizei>(strip.size()), strip.data());
+        for (auto& item : posters) glDeleteTextures(1, &item.second);
+    }
+
+    void update(const std::vector<MergeClipUiState>& clips, int selected, bool editing) {
+        const MergeClip* clip = selected >= 0 && selected < int(clips.size()) && clips[selected].probed
+                              ? &clips[selected].clip : nullptr;
+        std::unordered_set<std::string> paths;
+        for (const auto& c : clips) paths.insert(c.clip.path);
+        for (auto it = posters.begin(); it != posters.end();) {
+            if (paths.count(it->first)) { ++it; continue; }
+            glDeleteTextures(1, &it->second);
+            it = posters.erase(it);
+        }
+        if (!clip || source != clip->path) {
+            source = clip ? clip->path : "";
+            sampled = 0;
+        }
+        if (pending && (!paths.count(pendingPath) || (sampling && (!editing || source != pendingPath)))) {
+            decoder.cancel();
+            pending = 0;
+        }
+        if (pending) {
+            PreviewFrame frame;
+            if (!decoder.poll(frame)) return;
+            if (frame.generation != pending) return;
+            pending = 0;
+            GLuint& target = sampling ? strip[sampled++] : posters[pendingPath];
+            if (frame.ok && !frame.rgba.empty()) uploadFrame(target, frame);
+            else if (target) { glDeleteTextures(1, &target); target = 0; }
+        }
+        for (const auto& item : clips) {
+            if (!item.probed || posters.count(item.clip.path)) continue;
+            sampling = false;
+            pendingPath = item.clip.path;
+            pending = decoder.request(pendingPath, std::min(1.0, item.clip.durationSec * 0.1));
+            return;
+        }
+        if (editing && clip && sampled < strip.size()) {
+            sampling = true;
+            pendingPath = source;
+            pending = decoder.request(source, clip->durationSec * (sampled + 0.5) / strip.size());
+        }
+    }
+};
+
 MergeScreen::MergeScreen(UiContext& ui)
     : ui_(ui),
       merger_(std::make_unique<VideoMerger>()),
@@ -149,6 +226,7 @@ bool MergeScreen::init() {
     titleFont_   = ui_.titleFont();
     defaultFont_ = ui_.defaultFont();
     setupStyle();
+    thumbnails_ = std::make_unique<Thumbnails>();
     luaBackend_ = std::make_unique<FluxUI::ImGuiBackend>(defaultFont_, titleFont_, ui_.monoFont());
     SkinManager::instance().setLuaActionHandler(
         [this](const std::string& action,
@@ -172,6 +250,7 @@ void MergeScreen::destroy() {
     SkinManager::instance().setLuaActionHandler({});
     SkinManager::instance().setLuaDataProvider({});
     luaBackend_.reset();
+    thumbnails_.reset();
     g_mergeScreenInstance = nullptr;
     if (merger_ && merger_->isRunning()) {
         merger_->cancel();  // 离开界面时确保后台线程被请求停止
@@ -237,12 +316,27 @@ MergeScreenResult MergeScreen::run() {
 // ═══════════════════════════════════════════════════════
 
 void MergeScreen::renderLuaUI() {
+    thumbnails_->update(clips_, selectedClip_, phase_ == Phase::Editing);
+    for (size_t i = 0; i < clips_.size(); ++i) {
+        const auto found = thumbnails_->posters.find(clips_[i].clip.path);
+        if (found != thumbnails_->posters.end())
+            luaBackend_->bindTexture("texture:mergePoster" + std::to_string(i + 1),
+                reinterpret_cast<void*>(static_cast<uintptr_t>(found->second)));
+    }
+    for (size_t i = 0; i < thumbnails_->sampled; ++i)
+        luaBackend_->bindTexture("texture:mergeFrame" + std::to_string(i + 1),
+            reinterpret_cast<void*>(static_cast<uintptr_t>(thumbnails_->strip[i])));
     luaBackend_->bindTexture("texture:mergePreview", reinterpret_cast<void*>(static_cast<intptr_t>(
         previewClip_ == selectedClip_ ? previewTex_ : 0)));
     const ImGuiIO& io = ImGui::GetIO();
     const FluxUI::Rect bounds{0.0f, 0.0f, io.DisplaySize.x, io.DisplaySize.y};
     // 皮肤是唯一 UI 来源：没有 merge surface 就是空屏，不再回退到 C++ 绘制。
     SkinManager::instance().renderLuaSurface("merge", *luaBackend_, bounds, io.DeltaTime);
+    // 点击开始会让宽高 / GOP 输入框失焦。等同一帧的输入事件提交后再读取选项。
+    if (startRequested_) {
+        startRequested_ = false;
+        startMerge();
+    }
 }
 
 std::vector<std::unordered_map<std::string, std::string>>
@@ -252,9 +346,16 @@ MergeScreen::provideLuaData(const std::string& name) const {
         const char* phase = phase_ == Phase::Editing ? "editing" :
                             phase_ == Phase::Merging ? "merging" :
                             phase_ == Phase::Done ? "done" : "failed";
-        const auto status = merger_->status();
+        const auto& status = mergeStatus_;
+        const double elapsed = phase_ == Phase::Merging
+            ? std::chrono::duration<double>(std::chrono::steady_clock::now() - mergeStarted_).count() : 0;
         const auto& hw = status.hardware;
         rows.push_back({{"phase", phase}, {"progress", std::to_string(status.progress())},
+                        {"elapsed", std::to_string(elapsed)}, {"processed", std::to_string(status.processedDuration)},
+                        {"total", std::to_string(status.totalDuration)},
+                        {"outputDir", Config::getInstance().read(&Config::Settings::recordDir)},
+                        {"probing", status.state == VideoMerger::State::Probing ? "true" : "false"},
+                        {"cancelling", cancelling_ ? "true" : "false"},
                         {"resultPath", resultPath_}, {"resultHint", resultHint_},
                         {"error", errorMessage_}, {"clipCount", std::to_string(clips_.size())},
                         {"resolutionMode", resolutionMode_ == MergeOptions::ResolutionMode::Unified ? "unified" : "original"},
@@ -285,11 +386,27 @@ MergeScreen::provideLuaData(const std::string& name) const {
                         {"hwDeviceType", hw.hwDeviceType}});
         return rows;
     }
+    if (name == "mergeFrames") {
+        for (size_t i = 0; i < thumbnails_->sampled; ++i) {
+            rows.push_back({{"texture", thumbnails_->strip[i] ? "texture:mergeFrame" + std::to_string(i + 1) : ""}});
+        }
+        return rows;
+    }
     if (name != "mergeClips") return rows;
     rows.reserve(clips_.size());
     for (size_t i = 0; i < clips_.size(); ++i) {
         const auto& clip = clips_[i];
+        const auto poster = thumbnails_->posters.find(clip.clip.path);
+        const auto progress = phase_ == Phase::Merging && i < mergeStatus_.clips.size()
+                            ? mergeStatus_.clips[i] : VideoMerger::ClipProgress{};
+        using Stage = VideoMerger::ClipProgress::Stage;
         rows.push_back({{"index", std::to_string(i + 1)}, {"name", clip.displayName},
+                        {"poster", poster != thumbnails_->posters.end() && poster->second
+                            ? "texture:mergePoster" + std::to_string(i + 1) : ""},
+                        {"stage", progress.stage == Stage::Complete ? "done" :
+                                  progress.stage == Stage::Processing ? "active" : "waiting"},
+                        {"processed", std::to_string(progress.seconds)},
+                        {"width", std::to_string(clip.width)}, {"height", std::to_string(clip.height)},
                         {"path", clip.clip.path}, {"duration", formatTime(clip.clip.durationSec)},
                         {"start", formatTime(clip.clip.startSec)},
                         {"end", clip.clip.endSec < 0.0 ? "full" : formatTime(clip.clip.endSec)},
@@ -329,15 +446,25 @@ void MergeScreen::handleLuaAction(
             auto& clip = clips_[selectedClip_].clip;
             if (clip.durationSec <= 0) return;
             const double end = clip.endSec < 0 ? clip.durationSec : clip.endSec;
-            if (id == "mergeIn") clip.startSec = std::clamp(number("value", clip.startSec), 0.0, std::max(0.0, end - 0.001));
-            else clip.endSec = std::clamp(number("value", end), std::min(clip.durationSec, clip.startSec + 0.001), clip.durationSec);
+            if (id == "mergeIn") clip.startSec = std::clamp(number("value", clip.startSec), 0.0, std::max(0.0, end - 0.1));
+            else clip.endSec = std::clamp(number("value", end), std::min(clip.durationSec, clip.startSec + 0.1), clip.durationSec);
+            errorMessage_.clear();
             requestPreview(id == "mergeIn" ? PreviewEdge::In : PreviewEdge::Out, false);
         }
         return;
     }
+    if (action == "mergePreviewEdge" && phase_ == Phase::Editing) {
+        requestPreview(value("edge") == "endSec" ? PreviewEdge::Out : PreviewEdge::In, true);
+        return;
+    }
     if (action == "mergeOption" && phase_ == Phase::Editing) {
         const auto key = value("key");
-        if (key == "resolution") resolutionMode_ = value("value") == "original" ? MergeOptions::ResolutionMode::KeepOriginal : MergeOptions::ResolutionMode::Unified;
+        if (key == "mergeResolution") {
+            const auto mode = value("value");
+            resolutionMode_ = mode == "original" ? MergeOptions::ResolutionMode::KeepOriginal
+                                                  : MergeOptions::ResolutionMode::Unified;
+            if (mode != "original") useFirstClipResolution_ = mode != "custom";
+        } else if (key == "resolution") resolutionMode_ = value("value") == "original" ? MergeOptions::ResolutionMode::KeepOriginal : MergeOptions::ResolutionMode::Unified;
         else if (key == "firstClip") useFirstClipResolution_ = value("value") == "true";
         else if (key == "videoCodec") {
             const auto v = value("value");
@@ -355,6 +482,7 @@ void MergeScreen::handleLuaAction(
     }
     if ((action == "mergeReset" || action == "mergeDuplicate") && phase_ == Phase::Editing &&
         selectedClip_ >= 0 && selectedClip_ < static_cast<int>(clips_.size())) {
+        errorMessage_.clear();
         if (action == "mergeReset") { clips_[selectedClip_].clip.startSec = 0; clips_[selectedClip_].clip.endSec = -1; }
         else {
             auto copy = clips_[selectedClip_];
@@ -381,12 +509,14 @@ void MergeScreen::handleLuaAction(
     } else if (action == "mergeBack") {
         backRequested_ = true;
     } else if (action == "mergeStart") {
-        if (phase_ == Phase::Editing) startMerge();
+        if (phase_ == Phase::Editing) startRequested_ = true;
     } else if (action == "mergeCancel") {
-        if (merger_->isRunning()) merger_->cancel();
+        if (merger_->isRunning()) { cancelling_ = true; merger_->cancel(); }
     } else if (action == "mergeClear") {
         if (phase_ == Phase::Editing) {
             clips_.clear(); selectedClip_ = -1; previewClip_ = -1;
+            errorMessage_.clear();
+            previewer_->cancel();
             pendingPreviewTs_ = -1; releasePreviewTexture();
         }
     } else if (action == "mergeSelect") {
@@ -420,17 +550,18 @@ void MergeScreen::handleLuaAction(
 
 void MergeScreen::pollMerger() {
     if (phase_ != Phase::Merging) return;
-    const auto status = merger_->status();
+    mergeStatus_ = merger_->status();
+    const auto& status = mergeStatus_;
     VideoMerger::State st = status.state;
     if (st == VideoMerger::State::Done) {
         phase_ = Phase::Done;
         resultPath_ = status.outputPath;
         std::string hint;
         if (status.transcoded) {
-            hint = "Re-encoded (trimmed or mixed inputs)";
-            if (status.audioDropped) hint += "; some clips had no audio, output is video-only";
+            hint = translateUi("Re-encoded");
+            if (status.audioDropped) hint += " · " + translateUi("Video only (missing audio in source)");
         } else {
-            hint = "Stream-copied (lossless, fast)";
+            hint = translateUi("Stream-copied (lossless, fast)");
         }
         const auto& warning = status.error;
         if (!warning.empty()) hint += "; " + warning;
@@ -527,7 +658,9 @@ void MergeScreen::pollMetadata() {
             if (clip != clips_.end()) {
                 // 仅合入元数据，不覆盖用户在探测期间修改的裁剪范围。
                 clip->clip.durationSec = result.clip.durationSec;
-                clip->probed = result.probed;
+                clip->probed = result.probed && result.width > 0 && result.height > 0;
+                clip->error.clear();
+                if (!clip->probed) clip->error = "Metadata probe failed";
                 clip->width = result.width;
                 clip->height = result.height;
                 clip->codecName = result.codecName;
@@ -562,6 +695,7 @@ void MergeScreen::pollMetadata() {
 }
 
 void MergeScreen::addClip(const std::string& path) {
+    if (phase_ != Phase::Editing) return;
     MergeClipUiState ui;
     ui.clipId = nextClipId_++;
     ui.clip.path = path;
@@ -647,6 +781,9 @@ void MergeScreen::startMerge() {
         errorMessage_ = merger_->error().empty() ? "Failed to start merge" : merger_->error();
         return;
     }
+    mergeStatus_ = merger_->status();
+    mergeStarted_ = std::chrono::steady_clock::now();
+    cancelling_ = false;
     phase_ = Phase::Merging;
 }
 
@@ -703,18 +840,7 @@ void MergeScreen::pollPreview() {
             f.path != clips_[selectedClip_].clip.path) return;
         previewDecoding_ = false;
         if (f.ok && !f.rgba.empty()) {
-            GLuint tex = (GLuint)previewTex_;
-            if (tex == 0) glGenTextures(1, &tex);
-            glBindTexture(GL_TEXTURE_2D, tex);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-            glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, f.width, f.height, 0,
-                         GL_RGBA, GL_UNSIGNED_BYTE, f.rgba.data());
-            glBindTexture(GL_TEXTURE_2D, 0);
-            previewTex_ = (unsigned int)tex;
+            uploadFrame(previewTex_, f);
             previewTexW_ = f.width;
             previewTexH_ = f.height;
         }

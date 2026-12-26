@@ -27,8 +27,12 @@ using namespace SettingsParsing;
 std::string boolText(bool value) { return value ? "true" : "false"; }
 
 /// 写失败只记日志，不回滚本次会话的内存值，也不保证重启后保留。
+thread_local bool resettingPage = false;
+thread_local bool saveSucceeded = true;
 void persist() {
-    if (!Config::getInstance().save()) {
+    if (resettingPage) return;
+    saveSucceeded = Config::getInstance().save();
+    if (!saveSucceeded) {
         LOG_WARN("Settings: config save failed, change is active but not persisted");
     }
 }
@@ -42,7 +46,7 @@ void persist() {
 const SettingOption kResumeOptions[] = {
     {"ask", "Ask each time"}, {"continue", "Always resume"}, {"restart", "Always restart"}
 };
-std::string resume_read() { return Config::getInstance().read(&Config::Settings::resumeMode); }
+std::string resume_read(const Config::Settings& values) { return values.resumeMode; }
 bool resume_write(const std::string& value) {
     if (value != "ask" && value != "continue" && value != "restart") return false;
     Config::getInstance().set(&Config::Settings::resumeMode, value);
@@ -50,7 +54,7 @@ bool resume_write(const std::string& value) {
     return true;
 }
 
-std::string loop_read() { return boolText(Config::getInstance().read(&Config::Settings::loopPlayback)); }
+std::string loop_read(const Config::Settings& values) { return boolText(values.loopPlayback); }
 bool loop_write(const std::string& value) {
     bool enabled = false;
     if (!parseBool(value, enabled)) return false;
@@ -64,9 +68,9 @@ const SettingOption kSpeedOptions[] = {
     {"0.5", "0.5x"}, {"0.75", "0.75x"}, {"1", "1.0x"}, {"1.25", "1.25x"}, {"1.5", "1.5x"},
     {"2", "2.0x"}, {"4", "4.0x"}, {"8", "8.0x"}, {"16", "16.0x"},
 };
-std::string speed_read() {
+std::string speed_read(const Config::Settings& values) {
     char buf[32];
-    std::snprintf(buf, sizeof(buf), "%g", Config::getInstance().read(&Config::Settings::playbackSpeed));
+    std::snprintf(buf, sizeof(buf), "%g", values.playbackSpeed);
     return buf;
 }
 bool speed_write(const std::string& value) {
@@ -78,7 +82,7 @@ bool speed_write(const std::string& value) {
     return true;
 }
 
-std::string frameInterp_read() { return boolText(Config::getInstance().read(&Config::Settings::frameInterpolation)); }
+std::string frameInterp_read(const Config::Settings& values) { return boolText(values.frameInterpolation); }
 bool frameInterp_write(const std::string& value) {
     bool enabled = false;
     if (!parseBool(value, enabled)) return false;
@@ -87,7 +91,7 @@ bool frameInterp_write(const std::string& value) {
     return true;
 }
 
-std::string hwaccel_read() { return boolText(Config::getInstance().read(&Config::Settings::hwaccel)); }
+std::string hwaccel_read(const Config::Settings& values) { return boolText(values.hwaccel); }
 bool hwaccel_write(const std::string& value) {
     bool enabled = false;
     if (!parseBool(value, enabled)) return false;
@@ -96,7 +100,7 @@ bool hwaccel_write(const std::string& value) {
     return true;
 }
 
-std::string mediaInfo_read() { return boolText(Config::getInstance().read(&Config::Settings::showMediaInfo)); }
+std::string mediaInfo_read(const Config::Settings& values) { return boolText(values.showMediaInfo); }
 bool mediaInfo_write(const std::string& value) {
     bool show = false;
     if (!parseBool(value, show)) return false;
@@ -105,7 +109,7 @@ bool mediaInfo_write(const std::string& value) {
     return true;
 }
 
-std::string stats_read() { return boolText(Config::getInstance().read(&Config::Settings::showStats)); }
+std::string stats_read(const Config::Settings& values) { return boolText(values.showStats); }
 bool stats_write(const std::string& value) {
     bool show = false;
     if (!parseBool(value, show)) return false;
@@ -115,7 +119,7 @@ bool stats_write(const std::string& value) {
 }
 
 // 窗口尺寸与 UI 可见性：只在启动时读取，因此标记为需重启
-std::string windowWidth_read() { return std::to_string(Config::getInstance().read(&Config::Settings::windowWidth)); }
+std::string windowWidth_read(const Config::Settings& values) { return std::to_string(values.windowWidth); }
 bool windowWidth_write(const std::string& value) {
     int w = 960;
     if (!parseClampedInt(value, kWindowWidthMin, kWindowWidthMax, w)) return false;
@@ -123,7 +127,7 @@ bool windowWidth_write(const std::string& value) {
     persist();
     return true;
 }
-std::string windowHeight_read() { return std::to_string(Config::getInstance().read(&Config::Settings::windowHeight)); }
+std::string windowHeight_read(const Config::Settings& values) { return std::to_string(values.windowHeight); }
 bool windowHeight_write(const std::string& value) {
     int h = 600;
     if (!parseClampedInt(value, kWindowHeightMin, kWindowHeightMax, h)) return false;
@@ -131,7 +135,7 @@ bool windowHeight_write(const std::string& value) {
     persist();
     return true;
 }
-std::string uiVisible_read() { return boolText(Config::getInstance().read(&Config::Settings::uiVisible)); }
+std::string uiVisible_read(const Config::Settings& values) { return boolText(values.uiVisible); }
 bool uiVisible_write(const std::string& value) {
     bool show = true;
     if (!parseBool(value, show)) return false;
@@ -142,9 +146,9 @@ bool uiVisible_write(const std::string& value) {
 
 // 音量：既是运行时状态（立即作用到播放器）也是配置项（下次启动的初始音量）。
 // 皮肤用 0..1 的滑块驱动，这里同时落盘与作用到当前会话。
-std::string volume_read() {
+std::string volume_read(const Config::Settings& values) {
     char buf[32];
-    std::snprintf(buf, sizeof(buf), "%.2f", static_cast<double>(Config::getInstance().read(&Config::Settings::volume)));
+    std::snprintf(buf, sizeof(buf), "%.2f", static_cast<double>(values.volume));
     return buf;
 }
 bool volume_write(const std::string& value) {
@@ -156,7 +160,7 @@ bool volume_write(const std::string& value) {
 }
 
 // ── Subtitles ──
-std::string subtitleEnabled_read() { return boolText(Config::getInstance().read(&Config::Settings::subtitleEnabled)); }
+std::string subtitleEnabled_read(const Config::Settings& values) { return boolText(values.subtitleEnabled); }
 bool subtitleEnabled_write(const std::string& value) {
     bool enabled = false;
     if (!parseBool(value, enabled)) return false;
@@ -165,9 +169,9 @@ bool subtitleEnabled_write(const std::string& value) {
     return true;
 }
 
-std::string subtitleScale_read() {
+std::string subtitleScale_read(const Config::Settings& values) {
     char buf[32];
-    std::snprintf(buf, sizeof(buf), "%.2f", Config::getInstance().read(&Config::Settings::subtitleFontScale));
+    std::snprintf(buf, sizeof(buf), "%.2f", values.subtitleFontScale);
     return buf;
 }
 bool subtitleScale_write(const std::string& value) {
@@ -178,7 +182,7 @@ bool subtitleScale_write(const std::string& value) {
     return true;
 }
 
-std::string subtitleFont_read() { return Config::getInstance().read(&Config::Settings::subtitleFontPath); }
+std::string subtitleFont_read(const Config::Settings& values) { return values.subtitleFontPath; }
 bool subtitleFont_write(const std::string& value) {
     Config::getInstance().set(&Config::Settings::subtitleFontPath, value);
     persist();
@@ -186,7 +190,7 @@ bool subtitleFont_write(const std::string& value) {
 }
 
 // ── Capture（截图 / 录制）──
-std::string screenshotDir_read() { return Config::getInstance().read(&Config::Settings::screenshotDir); }
+std::string screenshotDir_read(const Config::Settings& values) { return values.screenshotDir; }
 bool screenshotDir_write(const std::string& value) {
     Config::getInstance().set(&Config::Settings::screenshotDir, value);
     persist();
@@ -197,7 +201,7 @@ bool screenshotDir_write(const std::string& value) {
 const SettingOption kFormatOptions[] = {
     {"png", "png"}, {"jpg", "jpg"}, {"yuv", "yuv (I420)"}, {"nv12", "nv12"},
 };
-std::string screenshotFormat_read() { return Config::getInstance().read(&Config::Settings::screenshotFormat); }
+std::string screenshotFormat_read(const Config::Settings& values) { return values.screenshotFormat; }
 bool screenshotFormat_write(const std::string& value) {
     static const char* kAllowed[] = {"png", "jpg", "yuv", "nv12"};
     bool ok = false;
@@ -208,7 +212,7 @@ bool screenshotFormat_write(const std::string& value) {
     return true;
 }
 
-std::string screenshotSound_read() { return boolText(Config::getInstance().read(&Config::Settings::screenshotSound)); }
+std::string screenshotSound_read(const Config::Settings& values) { return boolText(values.screenshotSound); }
 bool screenshotSound_write(const std::string& value) {
     bool enabled = false;
     if (!parseBool(value, enabled)) return false;
@@ -217,7 +221,7 @@ bool screenshotSound_write(const std::string& value) {
     return true;
 }
 
-std::string screenshotToast_read() { return boolText(Config::getInstance().read(&Config::Settings::screenshotToast)); }
+std::string screenshotToast_read(const Config::Settings& values) { return boolText(values.screenshotToast); }
 bool screenshotToast_write(const std::string& value) {
     bool enabled = false;
     if (!parseBool(value, enabled)) return false;
@@ -226,7 +230,7 @@ bool screenshotToast_write(const std::string& value) {
     return true;
 }
 
-std::string screenshotFlash_read() { return boolText(Config::getInstance().read(&Config::Settings::screenshotFlash)); }
+std::string screenshotFlash_read(const Config::Settings& values) { return boolText(values.screenshotFlash); }
 bool screenshotFlash_write(const std::string& value) {
     bool enabled = false;
     if (!parseBool(value, enabled)) return false;
@@ -235,7 +239,7 @@ bool screenshotFlash_write(const std::string& value) {
     return true;
 }
 
-std::string recordDir_read() { return Config::getInstance().read(&Config::Settings::recordDir); }
+std::string recordDir_read(const Config::Settings& values) { return values.recordDir; }
 bool recordDir_write(const std::string& value) {
     Config::getInstance().set(&Config::Settings::recordDir, value);
     persist();
@@ -243,7 +247,7 @@ bool recordDir_write(const std::string& value) {
 }
 
 // ── Proxy ──
-std::string proxyEnabled_read() { return boolText(Config::getInstance().read(&Config::Settings::proxyEnabled)); }
+std::string proxyEnabled_read(const Config::Settings& values) { return boolText(values.proxyEnabled); }
 bool proxyEnabled_write(const std::string& value) {
     bool enabled = false;
     if (!parseBool(value, enabled)) return false;
@@ -252,14 +256,14 @@ bool proxyEnabled_write(const std::string& value) {
     return true;
 }
 
-std::string httpProxy_read() { return Config::getInstance().read(&Config::Settings::httpProxy); }
+std::string httpProxy_read(const Config::Settings& values) { return values.httpProxy; }
 bool httpProxy_write(const std::string& value) {
     Config::getInstance().set(&Config::Settings::httpProxy, value);
     persist();
     return true;
 }
 
-std::string socksProxy_read() { return Config::getInstance().read(&Config::Settings::socksProxy); }
+std::string socksProxy_read(const Config::Settings& values) { return values.socksProxy; }
 bool socksProxy_write(const std::string& value) {
     Config::getInstance().set(&Config::Settings::socksProxy, value);
     persist();
@@ -270,7 +274,7 @@ bool socksProxy_write(const std::string& value) {
 const SettingOption kLogLevelOptions[] = {
     {"DEBUG", "DEBUG"}, {"INFO", "INFO"}, {"WARN", "WARN"}, {"ERROR", "ERROR"},
 };
-std::string logLevel_read() { return Config::getInstance().read(&Config::Settings::logLevel); }
+std::string logLevel_read(const Config::Settings& values) { return values.logLevel; }
 bool logLevel_write(const std::string& value) {
     // 白名单：Logger 只认这四个，写入未知值会让日志静默消失
     if (value != "DEBUG" && value != "INFO" && value != "WARN" && value != "ERROR") return false;
@@ -284,7 +288,7 @@ bool logLevel_write(const std::string& value) {
     return true;
 }
 
-std::string logFileEnabled_read() { return boolText(Config::getInstance().read(&Config::Settings::logFileEnabled)); }
+std::string logFileEnabled_read(const Config::Settings& values) { return boolText(values.logFileEnabled); }
 bool logFileEnabled_write(const std::string& value) {
     bool enabled = false;
     if (!parseBool(value, enabled)) return false;
@@ -300,7 +304,7 @@ bool logFileEnabled_write(const std::string& value) {
     return true;
 }
 
-std::string logFilePath_read() { return Config::getInstance().read(&Config::Settings::logFilePath); }
+std::string logFilePath_read(const Config::Settings& values) { return values.logFilePath; }
 bool logFilePath_write(const std::string& value) {
     Config::getInstance().set(&Config::Settings::logFilePath, value);
     if (Config::getInstance().read(&Config::Settings::logFileEnabled)) {
@@ -310,7 +314,7 @@ bool logFilePath_write(const std::string& value) {
     return true;
 }
 
-std::string tcpLogPort_read() { return std::to_string(Config::getInstance().read(&Config::Settings::tcpLogPort)); }
+std::string tcpLogPort_read(const Config::Settings& values) { return std::to_string(values.tcpLogPort); }
 bool tcpLogPort_write(const std::string& value) {
     int port = 9999;
     if (!parseClampedInt(value, kTcpLogPortMin, kTcpLogPortMax, port)) return false;
@@ -322,7 +326,7 @@ bool tcpLogPort_write(const std::string& value) {
 // ── Appearance ──
 constexpr SettingOption kLanguageOptions[] = {{"en", "English"}, {"zh-CN", "简体中文"}};
 
-std::string uiLanguage_read() { return Config::getInstance().read(&Config::Settings::uiLanguage); }
+std::string uiLanguage_read(const Config::Settings& values) { return values.uiLanguage; }
 bool uiLanguage_write(const std::string& value) {
     if (value != "en" && value != "zh-CN") return false;
     Config::getInstance().set(&Config::Settings::uiLanguage, value);
@@ -330,7 +334,7 @@ bool uiLanguage_write(const std::string& value) {
     return true;
 }
 
-std::string skinId_read() { return Config::getInstance().read(&Config::Settings::skinId); }
+std::string skinId_read(const Config::Settings& values) { return values.skinId; }
 bool skinId_write(const std::string& value) {
     // 皮肤切换可能失败（目录损坏、脚本报错）：失败就保留原皮肤与原配置，
     // 皮肤列表里会把它标成 [INVALID]，不必回滚配置。
@@ -343,7 +347,7 @@ bool skinId_write(const std::string& value) {
     return true;
 }
 
-std::string skinHotReload_read() { return boolText(Config::getInstance().read(&Config::Settings::skinHotReload)); }
+std::string skinHotReload_read(const Config::Settings& values) { return boolText(values.skinHotReload); }
 bool skinHotReload_write(const std::string& value) {
     bool enabled = false;
     if (!parseBool(value, enabled)) return false;
@@ -361,7 +365,7 @@ bool skinHotReload_write(const std::string& value) {
 const SettingOption kPresetOptions[] = {
     {"off", "Off (original)"}, {"standard", "Standard"}, {"high", "High"}, {"custom", "Custom"},
 };
-std::string picturePreset_read() { return Config::getInstance().read(&Config::Settings::picturePreset); }
+std::string picturePreset_read(const Config::Settings& values) { return values.picturePreset; }
 bool picturePreset_write(const std::string& value) {
     PicturePreset preset = PicturePreset::Standard;
     if (!parsePicturePreset(value.c_str(), preset)) return false;
@@ -375,7 +379,7 @@ const SettingOption kAspectOptions[] = {
     {"fit", "Fit (letterbox)"}, {"fill", "Fill (crop)"},
     {"stretch", "Stretch"},     {"pixel", "1:1 Pixel"},
 };
-std::string aspectMode_read() { return Config::getInstance().read(&Config::Settings::aspectMode); }
+std::string aspectMode_read(const Config::Settings& values) { return values.aspectMode; }
 bool aspectMode_write(const std::string& value) {
     ViewportMode mode = ViewportMode::Fit;
     if (!parseViewportMode(value.c_str(), mode)) return false;
@@ -389,7 +393,7 @@ const SettingOption kScalerOptions[] = {
     {"bilinear", "Bilinear (fast)"}, {"bicubic", "Bicubic"},
     {"lanczos3", "Lanczos3 (sharpest)"},
 };
-std::string scaler_read() { return Config::getInstance().read(&Config::Settings::pictureScaler); }
+std::string scaler_read(const Config::Settings& values) { return values.pictureScaler; }
 bool scaler_write(const std::string& value) {
     ScalerKind kind = ScalerKind::Lanczos3;
     if (!parseScalerKind(value.c_str(), kind)) return false;
@@ -399,7 +403,7 @@ bool scaler_write(const std::string& value) {
     return true;
 }
 
-std::string lockAspect_read() { return boolText(Config::getInstance().read(&Config::Settings::lockAspectOnResize)); }
+std::string lockAspect_read(const Config::Settings& values) { return boolText(values.lockAspectOnResize); }
 bool lockAspect_write(const std::string& value) {
     bool enabled = false;
     if (!parseBool(value, enabled)) return false;
@@ -408,7 +412,7 @@ bool lockAspect_write(const std::string& value) {
     return true;
 }
 
-std::string hdrToneMap_read() { return boolText(Config::getInstance().read(&Config::Settings::hdrToneMap)); }
+std::string hdrToneMap_read(const Config::Settings& values) { return boolText(values.hdrToneMap); }
 bool hdrToneMap_write(const std::string& value) {
     bool enabled = false;
     if (!parseBool(value, enabled)) return false;
@@ -417,10 +421,10 @@ bool hdrToneMap_write(const std::string& value) {
     return true;
 }
 
-std::string targetPeak_read() {
+std::string targetPeak_read(const Config::Settings& values) {
     char buf[32];
     std::snprintf(buf, sizeof(buf), "%g",
-                  Config::getInstance().read(&Config::Settings::targetPeakNits));
+                  values.targetPeakNits);
     return buf;
 }
 bool targetPeak_write(const std::string& value) {
@@ -431,10 +435,10 @@ bool targetPeak_write(const std::string& value) {
     return true;
 }
 
-std::string pictureDither_read() {
+std::string pictureDither_read(const Config::Settings& values) {
     char buf[32];
     std::snprintf(buf, sizeof(buf), "%g",
-                  Config::getInstance().read(&Config::Settings::pictureDither));
+                  values.pictureDither);
     return buf;
 }
 bool pictureDither_write(const std::string& value) {
@@ -445,10 +449,10 @@ bool pictureDither_write(const std::string& value) {
     return true;
 }
 
-std::string colorTemp_read() {
+std::string colorTemp_read(const Config::Settings& values) {
     char buf[32];
     std::snprintf(buf, sizeof(buf), "%g",
-                  Config::getInstance().read(&Config::Settings::colorTemperature));
+                  values.colorTemperature);
     return buf;
 }
 bool colorTemp_write(const std::string& value) {
@@ -459,10 +463,10 @@ bool colorTemp_write(const std::string& value) {
     return true;
 }
 
-std::string gamma_read() {
+std::string gamma_read(const Config::Settings& values) {
     char buf[32];
     std::snprintf(buf, sizeof(buf), "%g",
-                  Config::getInstance().read(&Config::Settings::pictureGamma));
+                  values.pictureGamma);
     return buf;
 }
 bool gamma_write(const std::string& value) {
@@ -473,10 +477,10 @@ bool gamma_write(const std::string& value) {
     return true;
 }
 
-std::string saturation_read() {
+std::string saturation_read(const Config::Settings& values) {
     char buf[32];
     std::snprintf(buf, sizeof(buf), "%g",
-                  Config::getInstance().read(&Config::Settings::pictureSaturation));
+                  values.pictureSaturation);
     return buf;
 }
 bool saturation_write(const std::string& value) {
@@ -487,7 +491,7 @@ bool saturation_write(const std::string& value) {
     return true;
 }
 
-std::string pictureReset_read() { return {}; }
+std::string pictureReset_read(const Config::Settings&) { return {}; }
 bool pictureReset_write(const std::string& value) {
     // 动作型设置：value 没有语义，点击即重置三项调色参数到中性值。
     // 只重置色温/gamma/饱和度，不动比例、缩放、HDR 等其他画面设置——
@@ -508,7 +512,7 @@ SettingEntry danmakuSetting(const char* label) {
     constexpr bool density = field.member == &Danmaku::Settings::density;
     return {field.key, label, density ? SettingType::Option : SettingType::Number, "danmaku", "",
             double(Danmaku::Settings{}.*field.member), double(field.min), double(field.max), false,
-            [] { return std::to_string(Config::getInstance().read(&Config::Settings::danmaku).*field.member); },
+            [](const Config::Settings& values) { return std::to_string(values.danmaku.*field.member); },
             [](const std::string& value) {
                 auto& config = Config::getInstance();
                 auto settings = config.read(&Config::Settings::danmaku);
@@ -640,6 +644,28 @@ const SettingEntry* findSetting(const std::string& key) {
         if (key == entry.key) return &entry;
     }
     return nullptr;
+}
+
+bool settingsSaveSucceeded() { return saveSucceeded; }
+
+bool resetSettingsPage(const std::string& group) {
+    const auto defaults = Config::defaults();
+    const auto current = Config::getInstance().get();
+    bool found = false, ok = true;
+    {
+        struct ResetScope {
+            ResetScope() { resettingPage = true; }
+            ~ResetScope() { resettingPage = false; }
+        } scope;
+        for (const auto& entry : kSettings) {
+            if (group != entry.group || entry.type == SettingType::Action || !entry.read || !entry.write) continue;
+            found = true;
+            const auto value = entry.read(defaults);
+            if (value != entry.read(current) && !entry.write(value)) ok = false;
+        }
+    }
+    if (found) persist();
+    return found && ok;
 }
 
 } // namespace FluxPlayer

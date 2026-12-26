@@ -5,7 +5,7 @@
 add_rules("mode.debug", "mode.release")
 
 -- ===== 版本号（需与 CMakeLists.txt 的 project VERSION 保持同步） =====
-local version = "0.10.10"
+local version = "1.0.0"
 
 -- 项目基本信息
 set_project("FluxPlayer")
@@ -560,6 +560,7 @@ target("FluxPlayerCoreTests")
     add_files("tests/core/*.cpp", "src/utils/H264NalTransformer.cpp", "src/utils/HlsStreamResolver.cpp")
     add_files("src/decoder/TrackSelection.cpp", "src/subtitle/SubtitleDecoder.cpp", "src/subtitle/ExternalSubtitle.cpp", "src/subtitle/Danmaku.cpp")
     add_files("src/utils/BrowserCapture.cpp", "src/utils/WebPlaybackDataParser.cpp", "src/utils/BrowserPreviewDecode.cpp")
+    add_files("src/utils/HistoryThumbnail.cpp", "src/utils/HistoryStore.cpp")
     add_includedirs("third_party")
     add_links("avformat")
     add_cxxflags("/utf-8", {tools = {"cl", "clang_cl"}})

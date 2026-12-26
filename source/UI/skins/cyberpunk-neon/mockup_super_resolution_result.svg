@@ -1,49 +1,316 @@
-<svg width="1440" height="900" viewBox="0 0 1440 900" fill="none" xmlns="http://www.w3.org/2000/svg">
-  <title>Video Super Resolution / Completed and Alternative States</title>
-  <desc>Result layout reference; runtime follows this layout with real committed output. Success requires drain, trailer, flush, close and exclusive final file commit. PLAY RESULT explicitly opens the final file in the existing player. Failed/cancelled tasks never expose partial output as complete. Values are illustrative.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1440" height="900" viewBox="0 0 1440 900" fill="none" xml:lang="zh-CN">
+  <title>FluxPlayer v1.0.0 · 超分结果</title>
+  <desc>左右为同帧对比示意。成功后可播放、定位文件或重新配置。</desc>
   <defs>
-    <radialGradient id="bg"><stop stop-color="#071B31"/><stop offset="1" stop-color="#02040E"/></radialGradient>
-    <linearGradient id="rail"><stop stop-color="#00E8FF" stop-opacity="0"/><stop offset=".3" stop-color="#00E8FF"/><stop offset=".7" stop-color="#A855FF"/><stop offset="1" stop-color="#FF3DF2" stop-opacity="0"/></linearGradient>
+    <style>
+      text { font: 17px "PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif; fill: #ecf5ff }
+      .title { font-size: 34px; font-weight: 600; letter-spacing: 4px }
+      .section { font-size: 21px; font-weight: 600; letter-spacing: 1px }
+      .file { font-size: 18px; font-weight: 500 }
+      .mono,.code,.digit { font-family: "SF Mono",Menlo,Consolas,monospace; font-variant-numeric: tabular-nums }
+      .sub,.code { fill: #9eb4d1; font-size: 15px }
+      .small { font-size: 14px }
+      .muted { fill: #9eb4d1 }
+      .cyan { fill: #46ecff }
+      .purple { fill: #cd9bff }
+      .mint { fill: #55ecc0 }
+      .digit { font-size: 22px; font-weight: 500 }
+      .main { font-size: 20px; font-weight: 600; fill: #03182a }
+      .big { font-size: 54px; font-weight: 600; letter-spacing: -2px }
+      .danger { fill: #ff98ac; font-size: 18px; font-weight: 500 }
+      a { text-decoration: none; cursor: pointer }
+      a:hover rect { stroke: #67edff; stroke-width: 2px }
+      .num { font: 600 25px Menlo,Consolas,monospace }
+      .value { font-size: 19px; font-weight: 500 }
+      .success { font-size: 28px; font-weight: 600 }
+      .tag { font-size: 15px; font-weight: 500 }
+      .badge { font-size: 14px; letter-spacing: .5px }
+    </style>
+    <radialGradient id="backdrop" cx=".42" cy=".22" r=".8">
+      <stop stop-color="#09213b"/><stop offset=".54" stop-color="#070f24"/><stop offset="1" stop-color="#030511"/>
+    </radialGradient>
+    <linearGradient id="rail">
+      <stop stop-color="#00e8ff" stop-opacity="0"/><stop offset=".22" stop-color="#00e8ff"/>
+      <stop offset=".5" stop-color="#398bff"/><stop offset=".78" stop-color="#b062ff"/><stop offset="1" stop-color="#ff3df2" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="ice" x2="1" y2="1">
+      <stop stop-color="#06edff"/><stop offset=".52" stop-color="#168cd9"/><stop offset="1" stop-color="#36428b"/>
+    </linearGradient>
+    <linearGradient id="iris" x2="1" y2="1">
+      <stop stop-color="#6255cd"/><stop offset=".5" stop-color="#a855ff"/><stop offset="1" stop-color="#ec4de8"/>
+    </linearGradient>
+    <linearGradient id="panel" x2="0" y2="1">
+      <stop stop-color="#0b1730"/><stop offset="1" stop-color="#070f22"/>
+    </linearGradient>
+    <linearGradient id="primary" x2=".9" y2=".6">
+      <stop stop-color="#4af4ff"/><stop offset="1" stop-color="#00c9fb"/>
+    </linearGradient>
+
+    <linearGradient id="blend">
+      <stop stop-color="#01e4ff"/><stop offset=".48" stop-color="#5289ff"/><stop offset="1" stop-color="#cf71ff"/>
+    </linearGradient>
+    <g id="chip" stroke-width="2">
+      <rect x="-9" y="-9" width="18" height="18" rx="3"/>
+      <rect x="-4" y="-4" width="8" height="8" rx="1"/>
+      <path d="M-4-12V-9M4-12V-9M-4 9V12M4 9V12M-12-4H-9M-12 4H-9M9-4H12M9 4H12"/>
+    </g>
+    <path id="arrow" d="M-5-2L0 3L5-2" stroke="#a4bad6" stroke-width="2"/>
+    <g id="clock" stroke-width="1.9">
+      <circle r="10"/><path d="M0-5V0L4 2"/>
+    </g>
+    <path id="spark" d="M0-11L3-3L11 0L3 3L0 11L-3 3L-11 0L-3-3Z M8-11V-6M5.5-8.5H10.5" stroke-width="1.9"/>
+    <path id="compare" d="M-4-9H-10V9H-4M4-9H10V9H4M0-12V12M-8 0H-4M4 0H8" stroke-width="1.9"/>
+    <path id="folder" d="M-11-8H-3L1-4H11V9H-11ZM-10 0H10" stroke-width="1.9"/>
+    <path id="sliders" d="M-11-8H-6M-1-8H11M-11 0H1M6 0H11M-11 8H-3M2 8H11M-6-10H-1V-6H-6ZM1-2H6V2H1ZM-3 6H2V10H-3Z" stroke-width="1.9"/>
+    <path id="wave" d="M-12 0H-6L-3-10L2 10L6-3L8 0H12" stroke-width="1.9"/>
+    <path id="expand" d="M-4-10H-10V-4M4-10H10V-4M-4 10H-10V4M4 10H10V4" stroke-width="1.9"/>
+    <path id="tick" d="M-7 0L-2 5L8-6" stroke-width="1.9"/>
+    <path id="movie" d="M-11-8H11V9H-11ZM-11-3H11M-6-8L-3-3M1-8L4-3" stroke-width="1.9"/>
+    <path id="retry" d="M-9-7V0H-2M-9 0A9 9 0 1 1-7 6" stroke-width="1.9"/>
+    <path id="go" d="M-9 0H9M3-6L9 0L3 6" stroke-width="1.9"/>
+
+    <g id="sr-mark" stroke-width="2.2">
+      <path d="M-4-15H-15V-5M-15 5V15H-4" stroke="#4eefff"/>
+      <path d="M4-15H15V-5M15 5V15H4" stroke="#cc84ff"/>
+      <path d="M0-11L3-3L11 0L3 3L0 11L-3 3L-11 0L-3-3Z" fill="url(#blend)"/>
+    </g>
+    <!-- 自绘示例画面。左右清晰度仅说明对比控件，不代表模型实测。 -->
+    <linearGradient id="twilight" x2="0" y2="1">
+      <stop stop-color="#21235d"/><stop offset=".35" stop-color="#705ca7"/>
+      <stop offset=".68" stop-color="#f48e9a"/><stop offset=".94" stop-color="#ffd891"/>
+    </linearGradient>
+    <radialGradient id="sunlight">
+      <stop stop-color="#fff3b9"/><stop offset=".3" stop-color="#ffbf62" stop-opacity=".72"/>
+      <stop offset="1" stop-color="#ff9f74" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="lake" x2=".16" y2="1">
+      <stop stop-color="#ffa582"/><stop offset=".24" stop-color="#ae76a4"/>
+      <stop offset=".58" stop-color="#45588d"/><stop offset="1" stop-color="#11274c"/>
+    </linearGradient>
+    <linearGradient id="summit" x2=".1" y2="1">
+      <stop stop-color="#434184"/><stop offset="1" stop-color="#8f629a"/>
+    </linearGradient>
+    <linearGradient id="snow" x2=".7" y2="1">
+      <stop stop-color="#ffefd5"/><stop offset=".5" stop-color="#ffb09d"/><stop offset="1" stop-color="#a45690"/>
+    </linearGradient>
+    <filter id="soft" x="-4%" y="-6%" width="108%" height="112%" color-interpolation-filters="sRGB">
+      <feGaussianBlur stdDeviation="1.6"/>
+    </filter>
+    <path id="pine" d="M0-50L-4-38L-2-39L-6-32L-3-34L-9-24L-5-26L-11-17L-6-19L-12-9L-8-11L-15-2L-1-4V0H1V-4L14-1L8-10L12-9L6-19L10-17L5-27L9-24L3-34L6-32L2-39L4-38Z"/>
+    <g id="horizon">
+      <rect width="640" height="208" fill="url(#twilight)"/>
+      <path d="M625 66h1M326 16h1M186 28h1M122 57h1M536 36h1M174 41h1M514 80h1M526 6h1M233 57h1M611 54h1M275 33h1M0 71h1M163 73h1M222 92h1M43 3h1M108 51h1M405 19h1M613 23h1M473 60h1M638 14h1M190 8h1M510 17h1M159 25h1M20 37h1M522 92h1M327 23h1M112 26h1M544 45h1M233 82h1M92 16h1M217 17h1M295 70h1M57 90h1M88 39h1M87 52h1M192 24h1M502 65h1M581 57h1M520 38h1M472 72h1M199 74h1M250 37h1M202 50h1M122 35h1M612 50h1M489 13h1M17 82h1M159 25h1M133 24h1M634 32h1M467 27h1M157 2h1" stroke="#efdcff" stroke-width="1.1"/>
+      <circle cx="176" cy="149" r="141" fill="url(#sunlight)"/>
+      <circle cx="176" cy="149" r="32" fill="#fff4c3"/>
+      <path d="M0 98L64 100L128 106H30L0 103M88 119L145 120L166 123H105M225 108L303 103L332 108M456 49L529 38L595 37L556 44M489 67L583 58L640 57L640 65" fill="#ffbac0" opacity=".45"/>
+      <path d="M41 66L85 63L181 65L127 68H85ZM197 136L232 133L295 134L234 138ZM472 81L556 75L630 77L548 80" fill="#ffced0" opacity=".6"/>
+      <path d="M28 85L78 84M110 111H186M184 144H255M72 129H148M489 91L594 87M512 51L565 48" stroke="#ffe3d0" stroke-width="1.5"/>
+      <path d="M0 131L86 143L119 158L156 154L180 164L224 150L262 152L306 129L365 148L464 116L523 131L590 98L640 114V209H0" fill="#bf7395"/>
+      <path d="M115 208L201 165L222 162L251 144L271 137L297 110L312 117L321 112L344 93L369 81L386 63L402 74L412 73L435 101L449 108L475 129L486 125L528 156L570 185L640 207Z" fill="url(#summit)"/>
+      <path d="M180 189L251 144L271 137L297 110L312 117L321 112L344 93L369 81L386 63L378 86L367 89L353 112L343 111L329 127L338 109L316 130L313 124L287 143L292 126L277 143L257 146L238 161L228 161Z" fill="url(#snow)"/>
+      <path d="M386 63L402 74L412 73L435 101L449 108L475 129L452 119L455 125L427 109L410 84L415 102L396 82L397 100L386 87L381 106L374 99Z" fill="#ac9bd8"/>
+      <path d="M386 63L400 76L393 74L405 92L393 82L386 70L376 84L351 95L370 80ZM410 74L432 100L421 95ZM350 103L360 89L329 112L335 109L326 121Z" fill="#ffe5cd"/>
+      <path d="M385 91L370 123L365 117L335 153L363 131L368 139L378 112ZM392 98L400 107L435 144L417 136L394 108M436 116L466 138L475 136L483 148L469 142M317 129L289 158L300 142M395 132L413 157L399 148" fill="#847bbc"/>
+      <path d="M389 94L387 122L377 147L398 123L415 148L402 117M416 96L457 153L439 140L451 157L479 166L519 189L448 173L408 156L388 166L322 169L371 146L378 127" fill="#484486"/>
+      <path d="M0 130L67 145L109 149L159 177L214 190L287 176L312 170L349 170L377 154L417 159L472 140L503 122L517 127L543 105L559 113L608 87L640 96V210H0" fill="#4b427c"/>
+      <path d="M640 113L590 122L534 161L505 159L453 178L428 174L350 198L295 207H640M0 149L77 152L164 187L289 208H0" fill="#292e60"/>
+    </g>
+    <g id="scene">
+      <use xlink:href="#horizon"/>
+      <rect y="207" width="640" height="153" fill="url(#lake)"/>
+      <use xlink:href="#horizon" transform="translate(0 385) scale(1 -.86)" opacity=".52"/>
+      <path d="M0 203L112 205L244 207L182 211L0 215M640 198L424 205L277 207L537 210L640 219" fill="#1b2849"/>
+      <path d="M252 238h43M390 236h44M569 310h37M291 292h24M543 278h39M364 257h6M187 283h35M501 347h14M244 322h5M211 321h2M54 347h39M387 325h27M43 335h45M268 331h40M414 324h36M194 212h46M386 233h2M82 299h26M492 220h17M435 220h42M96 248h32M631 263h39M251 223h24M577 261h7M220 261h21M4 241h45M221 273h33M54 320h26M596 345h28M594 224h23M220 211h17M572 238h9M109 271h44M122 293h34M196 268h18M407 311h32M218 351h25M423 288h16M316 319h19M510 320h4M188 342h30M151 268h11" stroke="#212852" stroke-opacity=".5" stroke-width="1.4"/>
+      <path d="M10 293h18M412 303h22M189 355h35M550 302h44M459 283h5M95 353h10M541 289h14M312 214h14M599 272h35M613 240h5M175 216h35M542 320h27M210 215h22M390 245h23M425 331h45M552 326h45M209 349h38M283 278h41M555 216h13M291 335h32M94 333h23M348 345h10M379 217h27M194 321h11M194 320h38M200 263h4M196 225h21M167 355h30M129 236h19M83 303h26M285 343h25M72 327h24M222 246h21M78 286h41M133 329h13M24 245h41M513 216h14M248 357h43M557 333h40M116 312h12M461 224h7M323 251h12" stroke="#9890c7" stroke-opacity=".5" stroke-width="1.4"/>
+      <path d="M237 221h29M342 348h33M472 261h8M221 342h7M553 220h42M232 236h33M400 211h46M449 213h21M306 313h7M146 225h3M291 214h28M209 329h18M417 262h2M535 305h33M547 245h38M436 236h31M415 240h6M331 246h22M121 348h33M76 274h22M301 327h10M591 225h40M287 344h19M182 216h3M595 327h46M98 224h29M44 309h3M320 326h34M191 266h24M619 243h29M589 289h20M559 262h31M496 354h44M431 260h4M545 289h28M313 311h22M617 350h7M605 288h12M419 348h43M486 321h8M97 298h34M352 289h13" stroke="#d492b3" stroke-opacity=".5" stroke-width="1.4"/>
+      <path d="M167 291h4M173 309h12M185 261h5M175 305h39M157 331h7M163 282h22M134 228h48M170 271h23M170 265h35M142 274h31M140 217h47M154 323h41M167 275h7M173 323h23M167 298h8M150 318h37M151 336h38M162 320h4M157 333h23M145 318h38M145 253h31M169 331h17" stroke="#ffd282" stroke-width="1.6"/>
+      <path d="M141 308h34M171 322h31M150 227h35M163 319h29M162 304h40M146 312h22M172 292h43M171 229h45M171 331h19M161 296h34M157 222h15M146 325h35M179 236h28M161 250h34M177 274h23M169 315h23M158 260h28M145 323h24M155 221h26M176 237h31M189 244h12M158 211h15" stroke="#ffecb2" stroke-width="1.6"/>
+      <path d="M178 334h29M146 304h38M159 245h25M159 231h7M171 210h11M169 324h6M146 303h36M155 218h33M145 292h30M162 214h29M188 340h10M158 287h34M188 256h6M192 339h7M156 258h10M149 211h47M153 331h18M152 302h16M170 279h39M166 230h13M170 231h34M150 211h25" stroke="#ff9a74" stroke-width="1.6"/>
+      <g fill="#182445">
+        <use xlink:href="#pine" transform="translate(2 207) scale(0.86)"/>
+        <use xlink:href="#pine" transform="translate(9 207) scale(1.5)"/>
+        <use xlink:href="#pine" transform="translate(16 207) scale(1.27)"/>
+        <use xlink:href="#pine" transform="translate(23 207) scale(0.96)"/>
+        <use xlink:href="#pine" transform="translate(30 207) scale(0.69)"/>
+        <use xlink:href="#pine" transform="translate(37 207) scale(0.9)"/>
+        <use xlink:href="#pine" transform="translate(44 207) scale(0.8)"/>
+        <use xlink:href="#pine" transform="translate(51 207) scale(0.59)"/>
+        <use xlink:href="#pine" transform="translate(58 207) scale(1.18)"/>
+        <use xlink:href="#pine" transform="translate(65 207) scale(0.89)"/>
+        <use xlink:href="#pine" transform="translate(72 207) scale(0.57)"/>
+        <use xlink:href="#pine" transform="translate(80 207) scale(0.91)"/>
+        <use xlink:href="#pine" transform="translate(87 207) scale(0.83)"/>
+        <use xlink:href="#pine" transform="translate(94 207) scale(0.67)"/>
+        <use xlink:href="#pine" transform="translate(101 207) scale(0.67)"/>
+        <use xlink:href="#pine" transform="translate(108 207) scale(0.25)"/>
+        <use xlink:href="#pine" transform="translate(115 207) scale(0.48)"/>
+        <use xlink:href="#pine" transform="translate(122 207) scale(0.46)"/>
+        <use xlink:href="#pine" transform="translate(129 207) scale(0.15)"/>
+        <use xlink:href="#pine" transform="translate(136 207) scale(0.19)"/>
+        <use xlink:href="#pine" transform="translate(143 207) scale(0.24)"/>
+        <use xlink:href="#pine" transform="translate(150 207) scale(0.11)"/>
+      </g>
+      <g fill="#182445">
+        <use xlink:href="#pine" transform="translate(640 213) scale(1.15)"/>
+        <use xlink:href="#pine" transform="translate(633 213) scale(1.47)"/>
+        <use xlink:href="#pine" transform="translate(626 213) scale(0.88)"/>
+        <use xlink:href="#pine" transform="translate(619 213) scale(1.66)"/>
+        <use xlink:href="#pine" transform="translate(612 213) scale(1.06)"/>
+        <use xlink:href="#pine" transform="translate(605 213) scale(1.42)"/>
+        <use xlink:href="#pine" transform="translate(598 213) scale(1.51)"/>
+        <use xlink:href="#pine" transform="translate(591 213) scale(0.56)"/>
+        <use xlink:href="#pine" transform="translate(584 213) scale(1.46)"/>
+        <use xlink:href="#pine" transform="translate(576 213) scale(1.33)"/>
+        <use xlink:href="#pine" transform="translate(569 213) scale(0.87)"/>
+        <use xlink:href="#pine" transform="translate(562 213) scale(0.47)"/>
+        <use xlink:href="#pine" transform="translate(555 213) scale(1.12)"/>
+        <use xlink:href="#pine" transform="translate(548 213) scale(0.47)"/>
+        <use xlink:href="#pine" transform="translate(541 213) scale(0.56)"/>
+        <use xlink:href="#pine" transform="translate(534 213) scale(0.38)"/>
+        <use xlink:href="#pine" transform="translate(527 213) scale(0.79)"/>
+        <use xlink:href="#pine" transform="translate(520 213) scale(0.99)"/>
+        <use xlink:href="#pine" transform="translate(513 213) scale(0.68)"/>
+        <use xlink:href="#pine" transform="translate(506 213) scale(0.7)"/>
+        <use xlink:href="#pine" transform="translate(499 213) scale(0.82)"/>
+        <use xlink:href="#pine" transform="translate(492 213) scale(0.62)"/>
+        <use xlink:href="#pine" transform="translate(485 213) scale(0.35)"/>
+        <use xlink:href="#pine" transform="translate(478 213) scale(0.71)"/>
+        <use xlink:href="#pine" transform="translate(471 213) scale(0.5)"/>
+        <use xlink:href="#pine" transform="translate(464 213) scale(0.59)"/>
+        <use xlink:href="#pine" transform="translate(456 213) scale(0.32)"/>
+        <use xlink:href="#pine" transform="translate(449 213) scale(0.43)"/>
+        <use xlink:href="#pine" transform="translate(442 213) scale(0.38)"/>
+        <use xlink:href="#pine" transform="translate(435 213) scale(0.36)"/>
+        <use xlink:href="#pine" transform="translate(428 213) scale(0.14)"/>
+        <use xlink:href="#pine" transform="translate(421 213) scale(0.26)"/>
+        <use xlink:href="#pine" transform="translate(414 213) scale(0.25)"/>
+        <use xlink:href="#pine" transform="translate(407 213) scale(0.2)"/>
+        <use xlink:href="#pine" transform="translate(400 213) scale(0.14)"/>
+      </g>
+
+      <path d="M0 192L56 203L155 207L98 227L0 237M640 195L563 202L400 210L325 213L431 217L640 259" fill="#172345"/>
+      <path d="M640 206L519 211L418 218L357 221L478 228L557 240H640Z" fill="#101d38"/>
+      <path d="M470 211L491 189H542L562 209V223H470Z" fill="#24182e"/>
+      <path d="M461 210L489 185H541L563 209H522L494 192L470 210Z" fill="#101735"/>
+      <path d="M460 208L489 185H541M490 186L514 209M467 208L488 190L508 208" fill="none" stroke="#fd9880" stroke-width="1.8"/>
+      <path d="M479 207H488V218H479ZM493 207H501V218H493ZM519 211H532V218H519ZM539 211H548V218H539ZM484 199H492V204H484Z" fill="#ffd890"/>
+      <path d="M524 211V219M483 206V219M476 212H503M519 214H555" stroke="#b55345"/>
+      <path d="M466 234H496M473 238H488M489 243H502M520 241H547M511 248H537M521 254H541M492 251H512M479 262H504" stroke="#ffa95d" stroke-width="1.8"/>
+      <path d="M205 263Q239 271 272 262L262 274H217Z" fill="#15152e"/>
+      <path d="M205 263Q239 271 272 262" stroke="#ffad68" stroke-width="2"/>
+      <circle cx="237" cy="244" r="5" fill="#15152e"/>
+      <path d="M229 267L231 252Q237 246 242 252L246 265Z" fill="#1a1938"/>
+      <path d="M240 253L247 259L253 255" fill="none" stroke="#15152e" stroke-width="4"/>
+      <path d="M259 245L243 278M214 280H260M224 285H238M245 290H269" stroke="#26234c" stroke-width="2.5"/>
+      <path d="M255 88Q260 86 265 93Q267 86 275 85M226 103Q231 101 235 106Q237 101 242 100M291 64Q296 64 298 69Q301 62 306 63" fill="none" stroke="#302554" stroke-width="2"/>
+      <path d="M0 258L40 277L69 288L84 315L155 337L200 360H0M640 245L590 291L561 300L548 325L493 338L463 360H640" fill="#0b1430"/>
+      <g fill="#0b1430">
+        <use xlink:href="#pine" transform="translate(0 326) scale(2.03)"/>
+        <use xlink:href="#pine" transform="translate(11 326) scale(1.61)"/>
+        <use xlink:href="#pine" transform="translate(21 326) scale(1.64)"/>
+        <use xlink:href="#pine" transform="translate(32 326) scale(1.54)"/>
+        <use xlink:href="#pine" transform="translate(43 326) scale(2.81)"/>
+        <use xlink:href="#pine" transform="translate(53 326) scale(2.42)"/>
+        <use xlink:href="#pine" transform="translate(64 326) scale(1.1)"/>
+        <use xlink:href="#pine" transform="translate(74 326) scale(1.15)"/>
+        <use xlink:href="#pine" transform="translate(85 326) scale(1.2)"/>
+        <use xlink:href="#pine" transform="translate(96 326) scale(0.74)"/>
+        <use xlink:href="#pine" transform="translate(106 326) scale(0.46)"/>
+        <use xlink:href="#pine" transform="translate(117 326) scale(0.36)"/>
+      </g>
+      <g fill="#0b1430">
+        <use xlink:href="#pine" transform="translate(644 323) scale(3.67)"/>
+        <use xlink:href="#pine" transform="translate(633 323) scale(3.1)"/>
+        <use xlink:href="#pine" transform="translate(621 323) scale(3.64)"/>
+        <use xlink:href="#pine" transform="translate(610 323) scale(1.81)"/>
+        <use xlink:href="#pine" transform="translate(599 323) scale(2.07)"/>
+        <use xlink:href="#pine" transform="translate(588 323) scale(0.63)"/>
+        <use xlink:href="#pine" transform="translate(576 323) scale(0.76)"/>
+        <use xlink:href="#pine" transform="translate(565 323) scale(0.4)"/>
+      </g>
+      <g fill="#0b1430">
+        <use xlink:href="#pine" transform="translate(598 368) scale(1.42)"/>
+        <use xlink:href="#pine" transform="translate(587 368) scale(0.98)"/>
+        <use xlink:href="#pine" transform="translate(576 368) scale(0.59)"/>
+        <use xlink:href="#pine" transform="translate(566 368) scale(0.67)"/>
+        <use xlink:href="#pine" transform="translate(555 368) scale(0.85)"/>
+        <use xlink:href="#pine" transform="translate(544 368) scale(1.1)"/>
+        <use xlink:href="#pine" transform="translate(533 368) scale(0.7)"/>
+        <use xlink:href="#pine" transform="translate(522 368) scale(0.39)"/>
+        <use xlink:href="#pine" transform="translate(512 368) scale(0.39)"/>
+        <use xlink:href="#pine" transform="translate(501 368) scale(0.19)"/>
+        <use xlink:href="#pine" transform="translate(490 368) scale(0.18)"/>
+      </g>
+    </g>
+    <clipPath id="screen"><rect width="640" height="360" rx="10"/></clipPath>
+    <clipPath id="before"><rect width="320" height="360"/></clipPath>
   </defs>
-  <rect width="1440" height="900" fill="url(#bg)"/>
-  <path d="M0 2H1440M0 898H1440" stroke="url(#rail)" stroke-width="2"/>
-  <g font-family="Arial, sans-serif">
-    <a href="mockup_home.svg"><rect x="64" y="42" width="124" height="36" rx="3" fill="#070D22" stroke="#136C8F"/><text x="126" y="65" text-anchor="middle" font-size="12" fill="#00E8FF">BACK HOME</text></a>
-    <text x="720" y="66" text-anchor="middle" font-size="24" fill="#EAF8FF">VIDEO SUPER RESOLUTION</text>
-    <rect x="180" y="128" width="1080" height="480" rx="6" fill="#070D22" stroke="#136C8F"/>
-    <circle cx="720" cy="188" r="25" fill="#00E8FF" fill-opacity=".08" stroke="#00E8FF"/>
-    <path d="M707 188L716 197L734 179" stroke="#00E8FF" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
-    <text x="720" y="246" text-anchor="middle" font-size="24" fill="#EAF8FF">Enhanced video saved</text>
-    <text x="720" y="276" text-anchor="middle" font-size="13" fill="#00E8FF">100% / Encoding finalized and output file committed</text>
-    <rect x="212" y="302" width="1016" height="98" rx="4" fill="#0A1230"/>
-    <text x="232" y="330" font-size="12" fill="#91ADCC">Final output path / Shared output folder with Merge Videos</text>
-    <text x="232" y="358" font-family="Consolas, monospace" font-size="12" fill="#EAF8FF">/Applications/FluxPlayer/Record/FluxPlayer_SR_20261016_173000_a81f.mp4</text>
-    <text x="232" y="383" font-size="12" fill="#6F89A8">Source preserved; no file overwritten. H.264 video re-encoded; audio copied unless AAC selected.</text>
-    <text x="212" y="431" font-size="13" fill="#EAF8FF">Source 1280 × 720 → general-x4v3 / Native 4x 5120 × 2880 → Output 1280 × 720</text>
-    <text x="212" y="459" font-size="13" fill="#91ADCC">1800 frames completed / Duration 1m 00s / File size 18.6 MiB / Total time 15m 08s</text>
-    <text x="212" y="487" font-size="13" fill="#91ADCC">Inference: CoreML EP (NeuralNetwork fast; may include CPU operators) / Encoder: H.264 libx264 / Audio: original AAC packets / MP4</text>
-    <g id="result-actions" text-anchor="middle" font-size="14">
-      <rect x="212" y="527" width="320" height="48" rx="4" fill="#061329" stroke="#00E8FF"/><text x="372" y="557" fill="#00E8FF">OPEN OUTPUT FOLDER</text>
-      <rect x="560" y="527" width="320" height="48" rx="4" fill="#A855FF" fill-opacity=".16" stroke="#A855FF"/><text x="720" y="557" fill="#EAF8FF">PLAY RESULT</text>
-      <a href="mockup_super_resolution.svg"><rect x="908" y="527" width="320" height="48" rx="4" fill="#0A1230" stroke="#6336A4"/><text x="1068" y="557" fill="#C9A6FF">PROCESS AGAIN</text></a>
+  <rect width="1440" height="900" fill="url(#backdrop)"/>
+  <rect y="1" width="1440" height="2" fill="url(#rail)"/>
+  <rect y="897" width="1440" height="2" fill="url(#rail)"/>
+  <g stroke-width="1.5">
+    <path d="M27 22H99L110 33H172M27 22V68M27 872H99L107 864H172M27 872V832" stroke="#116889"/>
+    <path d="M1413 22H1341L1330 33H1268M1413 22V68M1413 872H1341L1333 864H1268M1413 872V832" stroke="#623b98"/>
+    <path d="M27 22H61M27 872H61" stroke="#00e8ff"/><path d="M1413 22H1379M1413 872H1379" stroke="#ca6bff"/>
+  </g>
+  <g stroke-linecap="round" stroke-linejoin="round">
+    <g id="header">
+    <path d="M349 68H492L504 56H561M401 77H501L513 65H534" stroke="#187da4" stroke-width="1.5"/><circle cx="349" cy="68" r="3" fill="#11dfff"/>
+    <path d="M1091 68H948L936 56H879M1039 77H939L927 65H906" stroke="#7744bf" stroke-width="1.5"/><circle cx="1091" cy="68" r="3" fill="#c982ff"/>
+    <use xlink:href="#sr-mark" transform="translate(596 60) scale(1.15)" stroke="none"/><text x="750" y="72" class="title" text-anchor="middle">视频超分辨率</text>
+    <a href="mockup_home.svg" aria-label="返回首页"><rect x="64" y="43" width="141" height="42" rx="8" fill="#0d1a34" stroke="#304a70"/><path d="M84 64H101M91 57L84 64L91 71" stroke="#51ebff" stroke-width="2"/><text x="115" y="70">返回首页</text></a>
+    <text x="1374" y="70" class="muted" text-anchor="end">离线处理　·　已完成</text></g>
+    <g transform="translate(64 108)">
+      <path d="M24 0H808L832 24V530L808 554H24L0 530V24Z" fill="url(#panel)" stroke="url(#ice)" stroke-width="2"/>
+      <path d="M32 8H800L824 32V522L800 546H32L8 522V32Z" stroke="#154269" stroke-width="1"/>
+      <path d="M8 68V32L32 8H111" stroke="#00dcff" stroke-width="2"/>
+      <path d="M721 546H800L824 522V486" stroke="#00dcff" stroke-width="2"/>
     </g>
-    <!-- Alternative-state notes are not active result panels. -->
-    <g id="alternative-state-spec">
-      <text x="180" y="650" font-size="12" fill="#6F89A8">Alternative-state specifications (not shown alongside a successful result)</text>
-      <rect x="180" y="668" width="524" height="170" rx="4" fill="#070D22" stroke="#FF3B7A" stroke-opacity=".45"/>
-      <text x="200" y="695" font-size="14" fill="#FF7AA5">FAILED / UNSUPPORTED CONFIGURATION</text>
-      <text x="200" y="721" font-size="12" fill="#91ADCC">Examples: intermediate size limit, encoder limit, disk write failure.</text>
-      <text x="200" y="745" font-size="12" fill="#91ADCC">Show failed stage, specific reason and temporary-file cleanup status.</text>
-      <text x="200" y="769" font-size="12" fill="#91ADCC">Actions: edit and retry / restart on CPU / back home.</text>
-      <text x="200" y="793" font-size="12" fill="#6F89A8">No PLAY RESULT; never change model, resize or skip frames silently.</text>
-      <text x="200" y="817" font-size="12" fill="#6F89A8">Runtime EP failure ends the task. CPU retry starts a new full task.</text>
-      <rect x="736" y="668" width="524" height="170" rx="4" fill="#070D22" stroke="#6336A4"/>
-      <text x="756" y="695" font-size="14" fill="#C9A6FF">CANCELLING → CANCELLED</text>
-      <text x="756" y="721" font-size="12" fill="#91ADCC">Cancelling: wait for safe worker shutdown; disable repeated actions.</text>
-      <text x="756" y="745" font-size="12" fill="#91ADCC">Cancelled: show cleanup status; allow reconfiguration or return.</text>
-      <text x="756" y="769" font-size="12" fill="#91ADCC">If cleanup fails, show the remaining temporary path, not a result.</text>
-      <text x="756" y="793" font-size="12" fill="#6F89A8">No pause / resume or recovery from partially processed output.</text>
-      <text x="756" y="817" font-size="12" fill="#6F89A8">Finalizing is still in progress. Show 100% only after successful commit.</text>
+    <g transform="translate(920 108)">
+      <path d="M24 0H432L456 24V530L432 554H24L0 530V24Z" fill="url(#panel)" stroke="url(#iris)" stroke-width="2"/>
+      <path d="M32 8H424L448 32V522L424 546H32L8 522V32Z" stroke="#3e3266" stroke-width="1"/>
+      <path d="M8 68V32L32 8H111" stroke="#bf7cff" stroke-width="2"/>
+      <path d="M345 546H424L448 522V486" stroke="#bf7cff" stroke-width="2"/>
     </g>
+    <g transform="translate(64 684)">
+      <path d="M24 0H1288L1312 24V142L1288 166H24L0 142V24Z" fill="url(#panel)" stroke="url(#blend)" stroke-width="2"/>
+      <path d="M32 8H1280L1304 32V134L1280 158H32L8 134V32Z" stroke="#213962" stroke-width="1"/>
+      <path d="M8 68V32L32 8H111" stroke="#3ddcff" stroke-width="2"/>
+      <path d="M1201 158H1280L1304 134V98" stroke="#c572ff" stroke-width="2"/>
+    </g>
+    <rect x="896" y="384" width="24" height="2" rx="0" fill="url(#blend)"/><circle cx="896" cy="385" r="3" fill="#46ecff"/><circle cx="920" cy="385" r="3" fill="#c792ff"/>
+    <g id="frame-view">
+    <use xlink:href="#compare" transform="translate(108 151) scale(1)" stroke="#46ecff"/><text x="133" y="158" class="section">效果对比</text><text x="864" y="158" class="muted" text-anchor="end">湖畔日落.mp4</text>
+    <g transform="translate(96 178) scale(1.2)" stroke-linejoin="round" stroke-linecap="round" clip-path="url(#screen)">
+      <use xlink:href="#scene"/>
+      <g clip-path="url(#before)"><use xlink:href="#scene" filter="url(#soft)"/></g>
+    </g>
+    <rect x="96" y="178" width="768" height="432.0" rx="10" fill="none" stroke="#46527f"/>
+    <rect x="110" y="192" width="82" height="30" rx="6" fill="#08132b"/>
+    <text x="151" y="213" class="tag cyan" text-anchor="middle">原片</text>
+    <rect x="768" y="192" width="82" height="30" rx="6" fill="#08132b"/>
+    <text x="809" y="213" class="tag purple" text-anchor="middle">AI 超分</text>
+    <path d="M480.0 178v432.0" stroke="white" stroke-width="2"/>
+    <g transform="translate(480.0 394.0)"><circle cx="0" cy="0" r="18" fill="#f7fbff"/><path d="M-4-5L-9 0L-4 5M4-5L9 0L4 5" stroke="#122442" stroke-width="2.1"/></g>
+    <text x="96" y="639" class="mono">00:24</text><rect x="164" y="632" width="603" height="4" rx="2" fill="#283f61"/><rect x="164" y="632" width="241.20000000000002" height="4" rx="2" fill="url(#blend)"/><circle cx="405.20000000000005" cy="634" r="6" fill="#eef8ff"/><text x="782" y="639" class="code">01:00</text><use xlink:href="#expand" transform="translate(852 634) scale(1)" stroke="#9eb4d1"/>
+    </g>
+    <g id="export-summary">
+    <circle cx="990" cy="176" r="26" fill="#123239"/><use xlink:href="#tick" transform="translate(990 176) scale(1.65)" stroke="#55ecc0"/><text x="1035" y="186" class="success">超分完成</text><text x="1344" y="184" class="digit mint" text-anchor="end">100%</text>
+    <text x="963" y="240" class="file">湖畔日落.mp4</text><text x="1344" y="240" class="muted" text-anchor="end">01:00  ·  30 fps</text><path d="M962 263h382" stroke="#273c5e" stroke-width="1"/>
+    <text x="963" y="299" class="sub">分辨率</text><text x="963" y="333" class="mono muted">1920 × 1080</text><use xlink:href="#go" transform="translate(1152 327) scale(1)" stroke="#849abd"/><text x="1344" y="333" class="mono cyan" text-anchor="end">3840 × 2160</text>
+    <text x="963" y="378" class="sub">文件大小</text><text x="963" y="412" class="mono muted">86.4 MB</text><use xlink:href="#go" transform="translate(1152 406) scale(1)" stroke="#849abd"/><text x="1344" y="412" class="mono cyan" text-anchor="end">162.8 MB</text>
+    <path d="M963 440h381" stroke="#273c5e" stroke-width="1"/>
+    <text x="963" y="486" class="muted">处理用时</text><text x="1344" y="486" class="file" text-anchor="end">15:00</text>
+    <text x="963" y="529" class="muted">平均速度</text><text x="1344" y="529" class="file" text-anchor="end">2.0 fps</text>
+    <text x="963" y="572" class="muted">完成帧数</text><text x="1344" y="572" class="file" text-anchor="end">1800</text>
+    <text x="963" y="615" class="muted">音视频编码</text><text x="1344" y="615" class="file" text-anchor="end">H.264  /  AAC</text>
+    </g>
+    <g id="result-actions">
+    <use xlink:href="#folder" transform="translate(108 729) scale(1)" stroke="#46ecff"/><text x="133" y="736" class="section">已保存至</text><text x="246" y="736" class="mono muted">~/Movies/FluxPlayer/Record</text>
+    <text x="96" y="785" class="mono">FluxPlayer_SR_20261016_173000_a81f.mp4</text><text x="96" y="817" class="sub">原片已保留</text>
+    <a href="mockup_super_resolution.svg" aria-label="重新配置"><rect x="738" y="737" width="170" height="58" rx="8" fill="#0c1a34" stroke="#344d70"/><use xlink:href="#retry" transform="translate(772 766) scale(1)" stroke="#9eb4d1"/><text x="800" y="772">再次处理</text></a>
+    <rect x="924" y="737" width="185" height="58" rx="8" fill="#201b3e" stroke="#70509c"/><use xlink:href="#folder" transform="translate(956 766) scale(1)" stroke="#c792ff"/><text x="981" y="772">打开文件夹</text>
+    <rect x="1125" y="737" width="219" height="58" rx="8" fill="url(#primary)"/><path d="M1178 756L1194 766L1178 776Z" fill="#03182a"/><text x="1211" y="773" class="main">播放成片</text></g>
+    <!-- 失败或取消时以诊断、清理状态和残留文件路径替换成功摘要。只提供返回、调整后重试，不展示播放入口。 -->
   </g>
 </svg>

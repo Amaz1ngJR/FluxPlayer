@@ -492,6 +492,7 @@ void Image::emit(IFluxUIBackend& backend, const SkinSnapshot& skin) const {
     command.type = DrawType::Image;
     command.bounds = bounds_;
     command.imagePath = path;
+    command.radius = style.rounding;
     // White color with opacity for tinting
     command.color.r = 1.0f;
     command.color.g = 1.0f;
@@ -547,9 +548,9 @@ void Scroll::layout(const Rect& bounds) {
     Widget::layout(bounds);
     // Children are laid out against the full content box (unclipped); the backend
     // clips the visible region and applies the scroll offset.
-    const float contentH = contentHeight > 0.0f ? contentHeight : bounds.height;
-    const Rect content{bounds.x + style.padding.left, bounds.y + style.padding.top,
-                       bounds.width - style.padding.left - style.padding.right,
+    const float contentH = contentHeight > 0.0f ? contentHeight : bounds_.height;
+    const Rect content{bounds_.x + style.padding.left, bounds_.y + style.padding.top,
+                       bounds_.width - style.padding.left - style.padding.right,
                        contentH - style.padding.top - style.padding.bottom};
     for (auto& child : children) {
         if (child) child->layout(content);
@@ -567,6 +568,8 @@ void Scroll::emit(IFluxUIBackend& backend, const SkinSnapshot& skin) const {
     for (const auto& child : children) {
         if (child) child->emit(backend, skin);
     }
+    command.type = DrawType::ScrollEnd;
+    backend.submit(command);
 }
 
 bool Scroll::activateAt(Vec2 point, std::string& action,
@@ -582,6 +585,7 @@ Size Combo::measure() const { return {style.width.value_or(240.0f), style.height
 void Combo::emit(IFluxUIBackend& backend, const SkinSnapshot& skin) const {
     DrawCommand command;
     command.type = DrawType::Combo;
+    command.chevron = chevron;
     command.bounds = bounds_;
     command.id = id;
     command.action = action;

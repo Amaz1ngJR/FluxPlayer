@@ -61,6 +61,7 @@ private:
     bool superResolutionRequested_ = false;
     bool settingsRequested_ = false;
     std::vector<HistoryEntry> history_;
+    std::unordered_map<std::string, std::string> thumbnails_;
     std::unique_ptr<FluxUI::ImGuiBackend> luaBackend_;
 };
 

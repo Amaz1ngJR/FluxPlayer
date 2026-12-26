@@ -13,6 +13,10 @@ public:
     ImGuiBackend(ImFont* bodyFont = nullptr, ImFont* displayFont = nullptr,
                  ImFont* monoFont = nullptr, ImFont* subtitleFont = nullptr);
 
+    ~ImGuiBackend() override;
+    ImGuiBackend(const ImGuiBackend&) = delete;
+    ImGuiBackend& operator=(const ImGuiBackend&) = delete;
+
     void beginSurface(const std::string& name, const Rect& bounds) override;
     void submit(const DrawCommand& command) override;
     InputSnapshot input(const std::string& surface = std::string()) const override;

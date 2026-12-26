@@ -24,6 +24,7 @@
 #include "FluxPlayer/utils/VideoMerger.h"   // MergeClip
 
 #include <cstdint>
+#include <chrono>
 #include <string>
 #include <vector>
 #include <memory>
@@ -139,6 +140,12 @@ private:
 
     UiContext& ui_;
     std::unique_ptr<VideoMerger> merger_;             ///< 合并引擎（头文件零 libav 依赖）
+    struct Thumbnails;
+    std::unique_ptr<Thumbnails> thumbnails_;
+    VideoMerger::Status mergeStatus_;
+    std::chrono::steady_clock::time_point mergeStarted_;
+    bool cancelling_ = false;
+    bool startRequested_ = false;
     std::unique_ptr<VideoFramePreviewer> previewer_;  ///< 单帧预览解码器
 
     Phase phase_ = Phase::Editing;

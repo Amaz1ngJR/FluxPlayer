@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <string>
 #include "FluxPlayer/ui/PlaybackShortcuts.h"
 
 namespace FluxPlayer {
@@ -12,18 +13,19 @@ class GLRenderer;
 class Controller;
 class ToastManager;
 class ScreenshotEffect;
+class HistoryThumbnail;
 
 // Main-thread adapter. A GUI window is borrowed; only the CLI window is owned.
 class PlaybackHost {
 public:
     explicit PlaybackHost(Player& player);
     ~PlaybackHost();
-    static void run(Player& player);
+    static void run(Player& player, const std::string& historyPath = {});
     static bool renderShortcutHelp(Player& player);
 
 private:
     friend class Player;
-    void drive();
+    void drive(const std::string& historyPath);
     bool initialize();
     bool initRenderer();
     void resetRenderer();
@@ -37,7 +39,7 @@ private:
     void showSeekWarning();
     bool isLiveSource() const;
     bool canSeekByKey() const;
-    int64_t renderVideoFrame(double& lastFrameTime);
+    int64_t renderVideoFrame(double& lastFrameTime, HistoryThumbnail& thumbnail);
     void notifyAudioUnavailable();
     void notifyRecordingStopped();
     void notifyRecordingOverload(const char* message);

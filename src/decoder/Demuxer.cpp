@@ -1078,12 +1078,13 @@ int Demuxer::getBitrate() const {
  */
 bool Demuxer::seek(int64_t timestamp, const std::atomic<uint64_t>* generation,
                    uint64_t expectedGeneration) {
-    for (auto* packet : primedPackets_) av_packet_free(&packet);
-    primedPackets_.clear();
-    if (!m_formatCtx) {
-        LOG_ERROR("Cannot seek: format context is null");
+    // openDash 只复制轨道元数据，没有可供 avformat_seek_file 调用的输入格式。
+    if (!m_formatCtx || !m_formatCtx->iformat || dashPackets_) {
+        LOG_ERROR("Cannot seek: no native demuxer input");
         return false;
     }
+    for (auto* packet : primedPackets_) av_packet_free(&packet);
+    primedPackets_.clear();
 
 #ifdef FLUX_SEEK_PROBE
     if (rangeCache_) LOG_INFO("MP4 beforeSeek fetchedBytes=" + std::to_string(rangeCache_->fetched) +

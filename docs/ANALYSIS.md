@@ -1,6 +1,6 @@
 # FluxPlayer 架构纵览
 
-本文按 v0.10.8 当前工作区整理，包含尚未提交的续播、选轨、字幕和快捷键改动。使用方法见 [README](../README.md)。
+本文介绍 FluxPlayer v1.0.0 的播放架构、线程分工和会话生命周期。操作说明和界面示例见 [README](../README.md#使用方法)。
 
 | 要追踪的操作 | 推荐读图顺序 |
 | --- | --- |
@@ -55,6 +55,7 @@ flowchart TB
 | `src/main.cpp` | `main`、`playMediaCli`、`playMediaShared`、`startPlayback`、`runWithHistory` | 参数分派；共享启动策略、续播和最终进度提交 | 主线程；定期进度写入异步执行 |
 | `ui/` | `UiContext`、`Window`、`PlaybackHost`、`PlaybackShortcuts`、`Controller`、各 Screen | 窗口循环、输入映射、绘制、截图与交换缓冲 | 主线程 |
 | `ui/FluxUI/` | `Widget`/`Container`/`DrawCommand`、`IFluxUIBackend`、`ImGuiBackend` | 后端无关的保留式 UI 树与绘制命令；ImGui 是唯一渲染后端实现 | 主线程 |
+| `ui/` 播放信息 | `DanmakuOverlay`、`PlaybackMetrics` | 按播放时间绘制弹幕，统计播放源流量、整机网络流量及进程资源占用 | 主线程绘制，弹幕在后台加载 |
 | `ui/` 皮肤 | `SkinManager`、`LuaSkinLoader`、`LuaSkinRuntime`、`Skin`、`SkinRenderer`、`SettingsSchema`、`UiLanguage` | `<id>.lua` 皮肤发现/沙箱/热重载；`ui.getData` 数据注入与白名单 action 落地 | 主线程 + 热加载监听线程 |
 | `core/` | `Player`、`PlaybackSession`、`SeekState`、`SeekCoordinator`、`VideoScheduler` | 生命周期、会话资源、单轮命令处理、定位与选帧决策 | 控制线程；另有设备回调与 Worker 进度报告 |
 | `core/` | `CommandQueue`、各 `*Command` | UI→控制的串行化入口（Seek/Pause/Resume/Stop/变速/画质/录制） | 投递任意线程，执行主线程 |
@@ -863,7 +864,7 @@ flowchart TD
 
 倍速播放不重新定位输入。音频解码线程按 `playbackRate_` 处理 PCM，视频调度按主时钟选择到期画面。点播快放持续落后时，解码线程可通过 `PacketQueue::skipToKeyframe()` 从已缓存的关键帧追赶，不移动音频位置。慢放可由 `FrameInterpolator` 生成中间帧。
 
-**循环播放**：EOF 后 `handleLoopRestart()` 等解码 drain、清队列、seek 回起点、重启 Worker；用户 Stop 置 `userStopped_` 不重启。
+开启**循环播放**后，`handleLoopRestart()` 回收旧线程并清空队列。普通输入直接定位到起点，DASH 点播则[重建两路输入](网页视频播放技术方案.md#dash-点播循环播放)。用户停止时 `userStopped_` 会阻止自动重播。
 
 ---
 
@@ -1091,6 +1092,7 @@ flowchart TD
 - **配置**：`fluxplayer.ini`（`fluxplayer.ini.sample` 为模板），`Config` 单例内部互斥；`checkAndReload()` 检测 mtime 热重载；写回走 `AtomicFile` 防写坏。
 - **资源定位**：`Config::getResourcePath()` 相对可执行文件查找着色器、字体、皮肤和模型。macOS / Windows 的 `StreamExtractor` 单独定位可执行文件旁的 `yt-dlp-runtime/`。CMake、Xmake 和发布脚本均须保留目录结构、`_internal` 和可执行权限。
 - **提取器预热**：`main.cpp` 在 GUI 首页循环外创建 `ExtractorWarmup`，后台执行 `--ignore-config --no-plugin-dirs --version`。成功后在 `Config::getAppDataDir()` 写入 `yt-dlp-warmup`，按入口路径、入口与 `base_library.zip` 的修改时间判定是否重跑。退出时取消并回收线程。它不连接视频网站，与打开 DASH 后首段 GET 建立连接是两件事。
+- **历史封面**由 `PlaybackHost` 提供播放画面，`HistoryThumbnail` 在后台缩放并编码，`HistoryStore` 将 JPEG 保存到应用缓存目录的 `thumbnails/`。已有封面可直接复用。
 - **观看与操作偏好**：`getAppDataDir()` 下的 `history.json` 最多保存 10 条历史；`tracks/` 以本地规范路径、大小、修改时间的 SHA-256 摘要为文件名，保存轨道索引；`shortcut-step.txt` 单独保存短跳步长，`resumeMode` 在 `fluxplayer.ini`。删除历史与删除选轨偏好是不同操作。网络历史仍按原输入地址记录，轨道文件名的摘要不保护历史中的 URL。
 - **日志**：`Logger` 单例（级别来自配置），Windows GUI 子系统启动时附着父控制台并重开 `CONOUT$`；`ENABLE_TCP_LOG` 编译期开启 TCP 日志端口。
 
@@ -1218,10 +1220,14 @@ flowchart TD
     Read -->|否| Notify["非错误状态且注册了回调<br/>调用 playbackFinishedCallback"]
     Error --> Shutdown["shutdownWorkersAfterRun"]
     Notify --> Restart{"handleLoopRestart：循环已开、未手动停<br/>时长有效、非直播、资源可用且无错误？"}
-    Restart -->|是| Join["abort 队列并 join，独占输入后 seek 到 0"]
-    Join -->|成功| Reset["刷新解码器和字幕、重置时钟<br/>startWorkerThreads 清除 reachedEnd"]
-    Reset --> Again["回到外层循环，不返回首页"]
-    Join -->|失败| Error
+    Restart -->|是| Join["中止队列并回收旧 Worker"]
+    Join --> Dash{"DASH 分离流？"}
+    Dash -->|否| Seek["在原输入上定位到 0 秒"]
+    Seek -->|成功| Again["重启 Worker，回到外层循环"]
+    Seek -->|失败| Error
+    Dash -->|是| Reopen["启动前投递 0 秒定位请求<br/>新读包线程重建音视频输入"]
+    Reopen -->|成功| Resume["从首帧恢复播放"]
+    Reopen -->|重试耗尽| Error
     Restart -->|否| Shutdown
     Shutdown --> Cancel["撤销画质准备，先停止音频回调"]
     Cancel --> Workers["中断输入，abort 队列<br/>依次 join 读包、视频、音频 Worker"]

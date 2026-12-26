@@ -4,8 +4,7 @@
  *
  * 用户在 HomeScreen 选择媒体后，到 Player::open 返回的这段时间，
  * 历史上窗口是被销毁→重建的，导致几秒钟的可视空窗（特别是 浏览器捕获 网页提取）。
- * 引入 UiContext 后，OpeningScreen 在同一窗口内显示「OPENING / RESOLVING SOURCE…」
- * 半透明覆盖层，等 Player::open 返回再让位给 Controller。
+ * OpeningScreen 在同一窗口显示当前媒体来源和打开阶段，等 Player::open 返回再让位给 Controller。
  *
  * 实现约束：
  * - 提取以及 prepareOpenInput 的输入打开/探测在 worker 执行；主线程持续绘制
@@ -18,6 +17,9 @@
 
 #pragma once
 
+#include "FluxPlayer/ui/OpeningSource.h"
+#include <atomic>
+#include <cstdint>
 #include <memory>
 #include <string>
 
@@ -75,16 +77,15 @@ public:
     OpeningResult run(const std::string& mediaPath);
 
 private:
-    /// 在共享窗口上绘制一帧 splash（loading 文案 + 路径 + 状态点）
-    void renderSplashFrame(const std::string& mediaPath, const std::string& phase,
-                           bool canCancel = true);
+    void renderSplashFrame(const std::string& phase, bool canCancel = true);
 
     UiContext& ui_;
     Player&    player_;
-    /// 皮肤驱动的 splash：皮肤实现 opening surface 时由它绘制，C++ 只提供
-    /// mediaPath / phase / 启动时长。没有 surface 就是空屏，不再有 C++ 兜底外观。
     std::unique_ptr<FluxUI::ImGuiBackend> luaBackend_;
-    double startedAt_ = 0.0;   ///< run() 起点（ImGui 时间轴），用于皮肤做 dots 动画
+    OpeningSource source_;
+    std::atomic<std::uintmax_t> fileBytes_{0};
+    double startedAt_ = 0.0;
+    bool needsExtract_ = false;
     bool cancelRequested_ = false;
 };
 

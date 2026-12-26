@@ -172,11 +172,11 @@ struct Pipeline {
     void stage(const std::string& phase, const std::string& label) {
         stopCheck(); update([&](auto& s){ s.phase=phase; s.stage=label; });
     }
-    void openInput(bool openVideoDecoder = true) {
+    void openInput(bool openVideoDecoder = true, bool still = false) {
         stage("probing", "Probing source and validating export configuration");
         if (!fs::is_regular_file(fs::u8path(job.input))) throw std::runtime_error("Input must be one local regular file");
         if (!job.externalModel && job.scale!=4)throw std::runtime_error("Bundled model must use native scale 4");
-        if (!job.nativeOutput) {
+        if (!still && !job.nativeOutput) {
             sizeCheck(job.outputWidth,job.outputHeight);
             if (job.outputWidth%2 || job.outputHeight%2) throw std::runtime_error("Output dimensions must be even");
         }
@@ -195,7 +195,7 @@ struct Pipeline {
         if (!video) throw std::runtime_error("No main video stream");
         if(!video->time_base.num||video->time_base.den<=0)throw std::runtime_error("Invalid video time base");
         sizeCheck(video->codecpar->width,video->codecpar->height);
-        if (!job.externalModel) sizeCheck(video->codecpar->width*job.scale,video->codecpar->height*job.scale);
+        if (!still && !job.externalModel) sizeCheck(video->codecpar->width*job.scale,video->codecpar->height*job.scale);
         // 仅接受单位正交旋转；镜像、平移、缩放、透视不能作为普通方向信息复制。
         const uint8_t* matrix=nullptr;
         size_t bytes=0;
@@ -223,6 +223,10 @@ struct Pipeline {
         }
         if (input->start_time==AV_NOPTS_VALUE) throw std::runtime_error("Missing common source timeline origin");
         origin=input->start_time;
+        if (still) {
+            decode.open(video->codecpar,video->time_base,job.hardwareDecode);
+            return;
+        }
         copyAudioTrack = audio && !job.transcodeAudio;
         if(copyAudioTrack) {
             const auto* mp4 = av_guess_format("mp4",nullptr,nullptr);
@@ -322,7 +326,7 @@ struct Pipeline {
                 continue;
             }
             LOG_INFO(std::string("Offline SR encoder: ")+name);
-            encode=std::move(candidate); update([&](auto& s){s.encoder=name;}); break;
+            encode=std::move(candidate); update([&](auto& s){s.encoder=name;s.hardwareEncode=hardware;}); break;
         }
         if (!encode) throw std::runtime_error("No compatible H.264 encoder");
         outputFormat={encode->pix_fmt,encode->sample_aspect_ratio,encode->color_range,
@@ -457,6 +461,23 @@ struct Pipeline {
         });
         encodePending=true;
     }
+    void readRGB(const AVFrame* source) {
+        rgbBuffer.resize(size_t(sourceW)*sourceH*3);
+        auto range=source->color_range==AVCOL_RANGE_UNSPECIFIED?video->codecpar->color_range:source->color_range;
+        if(range!=sourceRange)throw std::runtime_error("Source range changed");
+        // 尺寸/格式/色彩已逐帧校验不变，每任务只初始化一次转换上下文。
+        if(!toRgb) {
+            toRgb.reset(sws_getContext(sourceW,sourceH,static_cast<AVPixelFormat>(sourceFormat),sourceW,sourceH,AV_PIX_FMT_RGB24,SWS_BICUBIC,nullptr,nullptr,nullptr));
+            if (!toRgb) throw std::runtime_error("Cannot create RGB converter");
+            check(sws_setColorspaceDetails(toRgb.get(),sws_getCoefficients(coefficients),range==AVCOL_RANGE_JPEG,sws_getCoefficients(coefficients),1,0,1<<16,1<<16),"RGB matrix");
+        }
+        if (sws_scale(toRgb.get(),source->data,source->linesize,0,sourceH,rgbFrame->data,rgbFrame->linesize)!=sourceH)
+            throw std::runtime_error("Incomplete source conversion");
+        const size_t rowBytes=size_t(sourceW)*3;
+        for(int row=0;row<sourceH;++row)
+            std::memcpy(rgbBuffer.data()+size_t(row)*rowBytes,rgbFrame->data[0]+size_t(row)*rgbFrame->linesize[0],rowBytes);
+    }
+    Clock::time_point nextPreview{};
     Frame convert(const AVFrame* source) {
         const auto colorStart = Clock::now();
         validateFrame(source);
@@ -472,20 +493,7 @@ struct Pipeline {
         const auto transfer=source->color_trc==AVCOL_TRC_UNSPECIFIED?video->codecpar->color_trc:source->color_trc;
         if(matrix!=outputFormat.colorspace||primaries!=outputFormat.color_primaries||transfer!=outputFormat.color_trc)throw std::runtime_error("Source color properties changed");
         const auto conversionStart=Clock::now();
-        rgbBuffer.resize(size_t(sourceW)*sourceH*3);
-        auto range=source->color_range==AVCOL_RANGE_UNSPECIFIED?video->codecpar->color_range:source->color_range;
-        if(range!=sourceRange)throw std::runtime_error("Source range changed");
-        // 尺寸/格式/色彩已逐帧校验不变，每任务只初始化一次转换上下文。
-        if(!toRgb) {
-            toRgb.reset(sws_getContext(sourceW,sourceH,static_cast<AVPixelFormat>(sourceFormat),sourceW,sourceH,AV_PIX_FMT_RGB24,SWS_BICUBIC,nullptr,nullptr,nullptr));
-            if (!toRgb) throw std::runtime_error("Cannot create RGB converter");
-            check(sws_setColorspaceDetails(toRgb.get(),sws_getCoefficients(coefficients),range==AVCOL_RANGE_JPEG,sws_getCoefficients(coefficients),1,0,1<<16,1<<16),"RGB matrix");
-        }
-        if (sws_scale(toRgb.get(),source->data,source->linesize,0,sourceH,rgbFrame->data,rgbFrame->linesize)!=sourceH)
-            throw std::runtime_error("Incomplete source conversion");
-        const size_t rowBytes=size_t(sourceW)*3;
-        for(int row=0;row<sourceH;++row)
-            std::memcpy(rgbBuffer.data()+size_t(row)*rowBytes,rgbFrame->data[0]+size_t(row)*rgbFrame->linesize[0],rowBytes);
+        readRGB(source);
         const auto inferenceStart=Clock::now();
         rgbSeconds+=std::chrono::duration<double>(inferenceStart-conversionStart).count();
         // 只复用逐字节相同的输入；仍编码当前帧及其独立 PTS，不做相似帧近似。
@@ -496,6 +504,17 @@ struct Pipeline {
         stopCheck();
         const auto outputStart=Clock::now();
         inferenceSeconds+=std::chrono::duration<double>(outputStart-inferenceStart).count();
+        if (job.displayFrames && outputStart >= nextPreview) {
+            nextPreview = outputStart + std::chrono::milliseconds(400);
+            // 预览失败不应改变编码结果；只保留最新的缩略图。
+            try {
+                auto image = snapshot(enhancedBuffer, sourceW*job.scale, sourceH*job.scale, 768);
+                update([&](auto& s){s.preview = std::move(image);});
+            } catch (const std::exception& e) {
+                job.displayFrames = false;
+                LOG_WARN(std::string("Disabling SR preview: ") + e.what());
+            }
+        }
         if(overlapOutput) {
             auto pending=newFrame();pending->width=sourceW*job.scale;pending->height=sourceH*job.scale;
             pending->format=AV_PIX_FMT_RGB24;
@@ -650,9 +669,96 @@ struct Pipeline {
     }
     int receiveVideo(AVFrame* frame) {
         const int rc=decode.receive(frame);
-        if(rc>=0)update([&](auto& s){s.decoder=decode.description();});
+        if(rc>=0)update([&](auto& s){s.decoder=decode.description();s.hardwareDecode=decode.hardware();});
         return rc;
     }
+    // Use padded FFmpeg rows for swscale, then publish tightly packed RGBA.
+    SRImage snapshot(const std::vector<uint8_t>& rgb, int w, int h, int limit) const {
+        const double scale = std::min(1., double(limit)/std::max(w,h));
+        const int dw = std::max(1, int(std::round(w*scale)));
+        const int dh = std::max(1, int(std::round(h*scale)));
+        auto display = newFrame();
+        display->format = AV_PIX_FMT_RGBA;
+        display->width = dw;
+        display->height = dh;
+        check(av_frame_get_buffer(display.get(),32),"Allocate display frame");
+        std::unique_ptr<SwsContext, decltype(&sws_freeContext)> scaler(
+            sws_getContext(w,h,AV_PIX_FMT_RGB24,dw,dh,AV_PIX_FMT_RGBA,SWS_AREA,nullptr,nullptr,nullptr),
+            sws_freeContext);
+        if (!scaler) throw std::runtime_error("Cannot scale preview");
+        const uint8_t* pixels[] = {rgb.data(), nullptr, nullptr, nullptr};
+        int stride[] = {w*3,0,0,0};
+        if (sws_scale(scaler.get(),pixels,stride,0,h,display->data,display->linesize) != dh)
+            throw std::runtime_error("Incomplete display frame");
+        auto result = std::make_shared<SuperResolutionImage>();
+        result->width = dw;
+        result->height = dh;
+        result->rgba.resize(size_t(dw)*dh*4);
+        for (int row=0;row<dh;++row)
+            std::memcpy(result->rgba.data()+size_t(row)*dw*4,display->data[0]+row*display->linesize[0],dw*4);
+        return result;
+    }
+
+    // Seek to a preceding key frame. Keep the last decoded picture at EOF so the
+    // right end of the timeline also works for short and variable-rate clips.
+    void readStill(double seconds) {
+        openInput(true, true);
+        const double duration = double(input->duration)/AV_TIME_BASE;
+        if (duration>0) seconds = std::min(seconds, std::max(0.,duration-0.001));
+        const int64_t start = video->start_time==AV_NOPTS_VALUE ? origin :
+            av_rescale_q(video->start_time,video->time_base,AV_TIME_BASE_Q);
+        const int64_t target = start+int64_t(seconds*AV_TIME_BASE);
+        if (seconds>0) {
+            check(av_seek_frame(input,-1,target,AVSEEK_FLAG_BACKWARD),"Seek preview");
+            avcodec_flush_buffers(decode.get());
+        }
+        auto packet = newPacket();
+        auto frame = newFrame();
+        auto chosen = newFrame();
+        bool eof = false, found = false;
+        while (!eof && !found) {
+            stopCheck();
+            int rc = av_read_frame(input,packet.get());
+            eof = rc==AVERROR_EOF;
+            if (!eof) {
+                check(rc,"Read preview");
+                if (packet->stream_index!=video->index) { av_packet_unref(packet.get()); continue; }
+            }
+            check(avcodec_send_packet(decode.get(),eof?nullptr:packet.get()),"Send preview");
+            av_packet_unref(packet.get());
+            while (!found) {
+                stopCheck();
+                rc = decode.receive(frame.get());
+                if (rc==AVERROR(EAGAIN) || rc==AVERROR_EOF) break;
+                check(rc,"Decode preview");
+                // Display the frame whose presentation interval contains the
+                // requested time, also for VFR material with long gaps.
+                const auto pts = frame->best_effort_timestamp;
+                const auto at = pts == AV_NOPTS_VALUE ? target :
+                    av_rescale_q(pts, video->time_base, AV_TIME_BASE_Q);
+                if (at <= target || !chosen->data[0]) {
+                    av_frame_unref(chosen.get());
+                    av_frame_move_ref(chosen.get(), frame.get());
+                }
+                found = at >= target;
+            }
+        }
+        if (!chosen->data[0]) throw std::runtime_error("Preview unavailable");
+        validateFrame(chosen.get());
+        const auto* source = colors.prepare(chosen.get(),video->codecpar,video->time_base);
+        sourceW = source->width;
+        sourceH = source->height;
+        sizeCheck(sourceW,sourceH);
+        sourceFormat = source->format;
+        sourceRange = source->color_range==AVCOL_RANGE_UNSPECIFIED ? video->codecpar->color_range : source->color_range;
+        const auto matrix = source->colorspace==AVCOL_SPC_UNSPECIFIED ? video->codecpar->color_space : source->colorspace;
+        coefficients = matrix==AVCOL_SPC_BT709 ? SWS_CS_ITU709 : SWS_CS_ITU601;
+        rgbFrame = newFrame();
+        rgbFrame->width=sourceW;rgbFrame->height=sourceH;rgbFrame->format=AV_PIX_FMT_RGB24;
+        check(av_frame_get_buffer(rgbFrame.get(),32),"Allocate preview RGB");
+        readRGB(source);
+    }
+
     void run() {
         const auto inputSize=fs::file_size(fs::u8path(job.input));
         const auto inputModified=fs::last_write_time(fs::u8path(job.input));
@@ -762,6 +868,34 @@ struct Pipeline {
     }
 };
 }
+SRImage VideoSuperResolutionExporter::compare(SuperResolutionJob job, double seconds,
+        const std::string& result, std::atomic<bool>& cancelled,
+        const std::function<void(SRImage)>& original, int& detectedScale) {
+    const auto ignore = [](const auto&) {};
+    if (!std::isfinite(seconds) || seconds < 0) throw std::invalid_argument("Invalid preview time");
+    if (!result.empty()) {
+        {
+            srExport::Pipeline input(job,cancelled,ignore);
+            input.readStill(seconds);
+            original(input.snapshot(input.rgbBuffer,input.sourceW,input.sourceH,1600));
+        }
+        job.input = result;
+        srExport::Pipeline output(job,cancelled,ignore);
+        output.readStill(seconds);
+        return output.snapshot(output.rgbBuffer,output.sourceW,output.sourceH,1600);
+    }
+    srExport::Pipeline p(job,cancelled,ignore);
+    p.readStill(seconds);
+    original(p.snapshot(p.rgbBuffer,p.sourceW,p.sourceH,1600));
+    p.stopCheck();
+    p.model.load(job.runtime,job.model,job.scale,job.cpu,job.externalModel);
+    detectedScale = p.model.scale();
+    srExport::sizeCheck(p.sourceW*detectedScale,p.sourceH*detectedScale);
+    p.stopCheck();
+    p.model.enhance(p.rgbBuffer,p.sourceW,p.sourceH,p.enhancedBuffer,cancelled,{});
+    return p.snapshot(p.enhancedBuffer,p.sourceW*detectedScale,p.sourceH*detectedScale,1600);
+}
+
 struct VideoSuperResolutionExporter::Impl {
     mutable std::mutex mutex;
     std::mutex terminal;

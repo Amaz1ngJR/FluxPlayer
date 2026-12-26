@@ -43,7 +43,7 @@ enum class DrawType { RectFilled, RectOutline, Text, Line, GradientLine, Panel, 
                       Input, Slider, Checkbox, CircleDashed, GearIcon, PlaybackTool, Image,
                       RectGradient, RadialGradient,
                       // v2 widgets needed for settings panel migration
-                      Combo, NumberInput, Scroll, SelectableList };
+                      Combo, NumberInput, Scroll, ScrollEnd, SelectableList };
 
 struct BackendEvent {
     enum class Type { InputChanged, SliderChanged, CheckboxChanged,
@@ -91,6 +91,7 @@ struct DrawCommand {
     double minimum = 0.0;
     double maximum = 1.0;
     bool checked = false;
+    bool chevron = false;
     // Combo, NumberInput, SelectableList extended fields
     std::vector<std::string> comboLabels;   ///< display labels (parallel to comboValues)
     std::vector<std::string> comboValues;   ///< option values
@@ -452,6 +453,7 @@ class Combo final : public Widget {
 public:
     std::string value;             ///< currently selected item value
     std::vector<ComboOption> options;
+    bool chevron = false;
     std::string action;
     std::string backgroundRole;
     std::string borderRole;

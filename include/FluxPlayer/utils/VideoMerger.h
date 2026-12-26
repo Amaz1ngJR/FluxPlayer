@@ -181,6 +181,12 @@ public:
     /// 当前状态（原子读取，可在 UI 线程每帧调用）
     State state() const { return state_.load(); }
 
+    struct ClipProgress {
+        enum class Stage { Waiting, Processing, Complete };
+        Stage stage = Stage::Waiting;
+        double seconds = 0.0;  ///< 相对入点的处理时长，独立于总体进度的封装权重
+    };
+
     struct Status {
         State state = State::Idle;
         double totalDuration = 0.0;
@@ -191,6 +197,7 @@ public:
         bool audioDropped = false;
         bool pcmAudio = false;
         HWAccelInfo hardware;
+        std::vector<ClipProgress> clips;
         double progress() const {
             if (totalDuration <= 0.0) return 0.0;
             return std::clamp(processedDuration / totalDuration, 0.0, 1.0);
@@ -251,6 +258,7 @@ private:
     mutable std::mutex mutex_;   ///< 保护 error_ / outputPath_ / hwAccelInfo_
     std::string error_;
     std::string outputPath_;
+    std::vector<ClipProgress> clipProgress_;  ///< 与硬件信息共用 mutex_，并行转码可有多个活动片段
     HWAccelInfo hwAccelInfo_;   ///< 硬件加速信息
 };
 

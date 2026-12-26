@@ -94,23 +94,13 @@ template<class F> Cleanup<F> onExit(F fn) { return {std::move(fn)}; }
 
 /// 流拷贝合并的时间轴游标（输出时间基）。
 ///
-/// 片段起点必须由上一片段**实际写出的末 DTS** 推导，不能用容器时长：容器时长是最后
-/// 一包的结束时刻，比末 DTS 晚一帧/一个采样块，用它推进偏移会让下一片段的首包落在
-/// 上一片段尾部之内。mp4 的 muxer 会静默重排掩盖这个错误，matroska 则直接以
-/// "non monotonically increasing dts" 拒绝——所以问题只在 mkv 落地时暴露。
-///
-/// 末 DTS 只能在写完整个片段后由调用方给出（av_interleaved_write_frame 会接管并可能
-/// 改写包，写完后再读 pkt->dts 已不可靠），因此游标只保留"下一起点"这一个状态。
+/// 用成功写出的包在输出时间基下的结束位置衔接下一段。不能只加一个 tick：
+/// 例如 Matroska 的 1 ms 会截短 30 fps 视频的末帧，并在连续拼接时累积误差。
 struct StreamCursor {
     int64_t next = 0;  ///< 下一片段首包的 DTS（相对于合并起点）
 
     /// 把片段首包对齐到 next，返回该片段所有时间戳需要的位移
     int64_t alignTo(int64_t firstDts) const { return next - firstDts; }
-
-    /// 片段写完后推进到其末 DTS 之后；maxDts 为 AV_NOPTS_VALUE 时保持不动
-    void advancePast(int64_t maxDts) {
-        if (maxDts != AV_NOPTS_VALUE) next = maxDts + 1;
-    }
 };
 
 int interruptMerge(void* opaque) {
@@ -585,6 +575,7 @@ bool VideoMerger::start(const std::vector<MergeClip>& clips,
         // 每次任务都从空的处理链路状态开始，避免“再次合并”时短暂显示上一次任务的
         // 解码器、编码器或零拷贝结果。后台线程打开编解码器后会逐项填充这些信息。
         hwAccelInfo_ = {};
+        clipProgress_.assign(clips.size(), {});
         state_.store(State::Probing);
     }
     try {
@@ -622,6 +613,7 @@ VideoMerger::Status VideoMerger::status() const {
     result.audioDropped = audioDropped_.load();
     result.pcmAudio = pcmAudio_.load();
     result.hardware = hwAccelInfo_;
+    result.clips = clipProgress_;
     return result;
 }
 
@@ -679,10 +671,13 @@ void VideoMerger::updateHWAccelInfo(bool isHWDecoding, const std::string& decode
 
 namespace {
 
+using ClipStage = VideoMerger::ClipProgress::Stage;
+using ReportClip = std::function<void(size_t, ClipStage, double)>;
+
 /// 流拷贝 concat：infos 已保证全整段、视频参数一致、音频要么全无要么全一致
 bool runStreamCopy(const std::vector<ClipInfo>& infos, const std::string& outputPath,
                    std::atomic<bool>& cancelFlag, std::atomic<double>& processed,
-                   std::string& err) {
+                   std::string& err, const ReportClip& report) {
     bool keepAudio = (infos.front().aIdx >= 0);
 
     AVFormatContext* out = nullptr;
@@ -739,8 +734,12 @@ bool runStreamCopy(const std::vector<ClipInfo>& infos, const std::string& output
         }
 
         // 逐包读取并平移时间戳：每流各自对齐到自己的游标，A/V 由各自的真实数据驱动
+        report(i, ClipStage::Processing, 0.0);
+        const double baseSec = processed.load();
+        const double duration = std::max(0.0, infos[i].clipDuration);
+        double lastReport = 0.0;
         int64_t fileFirst[2] = {AV_NOPTS_VALUE, AV_NOPTS_VALUE};
-        int64_t segmentMax[2] = {AV_NOPTS_VALUE, AV_NOPTS_VALUE};
+        int64_t segmentEnd[2] = {cursor[0].next, cursor[1].next};
         AVPacket* pkt = av_packet_alloc();
         auto freePacket = onExit([&]() { av_packet_free(&pkt); });
         if (!pkt) { avformat_close_input(&in); cleanup(); err = "Cannot allocate packet"; return false; }
@@ -758,14 +757,26 @@ bool runStreamCopy(const std::vector<ClipInfo>& infos, const std::string& output
             if (pkt->dts == AV_NOPTS_VALUE) pkt->dts = pkt->pts;
             if (fileFirst[slot] == AV_NOPTS_VALUE)
                 fileFirst[slot] = (pkt->dts != AV_NOPTS_VALUE) ? pkt->dts : 0;
+            if (slot == 0 && pkt->dts != AV_NOPTS_VALUE) {
+                const double seconds = std::min(duration, (double(pkt->dts) - fileFirst[slot]) * av_q2d(outTb));
+                if (seconds >= lastReport + 0.1) {
+                    processed.store(baseSec + seconds);
+                    report(i, ClipStage::Processing, seconds);
+                    lastReport = seconds;
+                }
+            }
             const int64_t base = cursor[slot].alignTo(fileFirst[slot]);
             if (pkt->pts != AV_NOPTS_VALUE) pkt->pts += base;
             if (pkt->dts != AV_NOPTS_VALUE) pkt->dts += base;
             pkt->stream_index = outIdx;
             pkt->pos = -1;
             const int64_t sentDts = pkt->dts;  // muxer 会接管包，先留快照
+            const int64_t durationTicks = std::max<int64_t>(1, pkt->duration);
             const int writeRet = av_interleaved_write_frame(out, pkt);
-            if (writeRet >= 0 && sentDts > segmentMax[slot]) segmentMax[slot] = sentDts;
+            if (writeRet >= 0 && sentDts != AV_NOPTS_VALUE &&
+                sentDts <= std::numeric_limits<int64_t>::max() - durationTicks) {
+                segmentEnd[slot] = std::max(segmentEnd[slot], sentDts + durationTicks);
+            }
             av_packet_unref(pkt);
             if (writeRet < 0) {
                 av_packet_free(&pkt); avformat_close_input(&in); cleanup();
@@ -777,10 +788,10 @@ bool runStreamCopy(const std::vector<ClipInfo>& infos, const std::string& output
             avformat_close_input(&in); cleanup(); err = "Failed to read input"; return false;
         }
 
-        // 各流游标推进到本片段实际写出的末 DTS 之后，供下一片段对齐
-        cursor[0].advancePast(segmentMax[0]);
-        if (keepAudio) cursor[1].advancePast(segmentMax[1]);
-        processed.store(processed.load() + (infos[i].clipDuration > 0 ? infos[i].clipDuration : 0.0));
+        cursor[0].next = segmentEnd[0];
+        if (keepAudio) cursor[1].next = segmentEnd[1];
+        processed.store(baseSec + duration);
+        report(i, ClipStage::Complete, duration);
         avformat_close_input(&in);
     }
 
@@ -1874,7 +1885,9 @@ private:
 bool transcodeClip(const ClipInfo& info, TranscodeCtx& tc, int targetW, int targetH,
                    const MergeOptions& options,
                    std::atomic<bool>& cancelFlag, std::atomic<double>& processed,
-                   double timelineBaseSec, double& outConsumedSec, std::string& err) {
+                   double timelineBaseSec, double& outConsumedSec, std::string& err,
+                   const ReportClip& report = {}, size_t index = 0) {
+    double lastReport = 0.0;
     AVFormatContext* in = nullptr;
     AVCodecContext* vDec = nullptr;
     bool videoDecoderProducedFrame = false;
@@ -2176,6 +2189,10 @@ bool transcodeClip(const ClipInfo& info, TranscodeCtx& tc, int targetW, int targ
                     }
 
                     processed.store(timelineBaseSec + relSec);
+                    if (report && relSec >= lastReport + 0.1) {
+                        report(index, ClipStage::Processing, relSec);
+                        lastReport = relSec;
+                    }
                     av_frame_unref(frame);
                 }
             }
@@ -2268,7 +2285,8 @@ bool transcodeClip(const ClipInfo& info, TranscodeCtx& tc, int targetW, int targ
 bool runTranscode(VideoMerger& merger, const std::vector<ClipInfo>& infos, const std::string& outputPath,
                   bool keepAudio, bool pcmOutput, const MergeOptions& options, bool hardwareDecode,
                   std::atomic<bool>& cancelFlag, std::atomic<double>& processed,
-                  std::string& err, const ClipInfo* outputPolicy = nullptr,
+                  std::string& err, const ReportClip& report, size_t firstIndex = 0,
+                  const ClipInfo* outputPolicy = nullptr,
                   double* consumedDuration = nullptr, int codecThreadLimit = 0,
                   VideoMerger::HWAccelInfo* hardwareResult = nullptr,
                   std::function<void(const VideoMerger::HWAccelInfo&)> hardwareChanged = {}) {
@@ -2426,6 +2444,7 @@ bool runTranscode(VideoMerger& merger, const std::vector<ClipInfo>& infos, const
 
     // 时间轴起点：逐片段累计「裁剪后」消耗时长
     double timelineBaseSec = 0.0;
+    size_t index = firstIndex;
     for (const auto& info : infos) {
         if (cancelFlag.load()) { cleanup(); return false; }
 
@@ -2437,9 +2456,12 @@ bool runTranscode(VideoMerger& merger, const std::vector<ClipInfo>& infos, const
                 ? info.frameRate : AVRational{25, 1};
         }
         double consumed = 0.0;
-        if (!transcodeClip(info, tc, targetW, targetH, options, cancelFlag, processed, timelineBaseSec, consumed, err)) {
+        report(index, ClipStage::Processing, 0.0);
+        if (!transcodeClip(info, tc, targetW, targetH, options, cancelFlag, processed,
+                           timelineBaseSec, consumed, err, report, index)) {
             cleanup(); return false;
         }
+        report(index++, ClipStage::Complete, info.clipDuration);
         // 按实际消耗时长推进时间轴；为零（异常）时回退校验裁剪时长
         timelineBaseSec += consumed > 0.0 ? consumed
                                           : (info.clipDuration > 0 ? info.clipDuration : 0.0);
@@ -2620,7 +2642,7 @@ bool assemblePrepared(VideoMerger& merger, const std::vector<ClipInfo>& infos,
 bool runParallelTranscode(VideoMerger& merger, const std::vector<ClipInfo>& infos,
                           const std::string& outputPath, bool keepAudio, bool pcmOutput,
                           const MergeOptions& options, bool hardwareDecode, std::atomic<bool>& cancelled,
-                          std::atomic<double>& processed, std::string& err) {
+                          std::atomic<double>& processed, std::string& err, const ReportClip& report) {
     SegmentDirectory staging;
     if (!staging.create(outputPath, err)) return false;
     MergeOptions unified = options;
@@ -2683,7 +2705,7 @@ bool runParallelTranscode(VideoMerger& merger, const std::vector<ClipInfo>& info
                     auto& result = segments[i];
                     try {
                         result.ok = runTranscode(merger, {infos[i]}, result.path, false, false,
-                            unified, hardwareDecode, stop, result.processed, result.error, &infos.front(),
+                            unified, hardwareDecode, stop, result.processed, result.error, report, i, &infos.front(),
                             &result.duration, codecThreads, &result.hardware,
                             [&, i](const VideoMerger::HWAccelInfo& info) { reportHardware(i, info); });
                     } catch (const std::exception& e) {
@@ -2808,24 +2830,31 @@ void VideoMerger::mergeLoop(std::vector<MergeClip> clips, std::string outputPath
             audioDropped_.store(!streamCopy && !keepAudio);
             state_.store(State::Merging);
         }
+        const ReportClip report = [this](size_t index, ClipStage stage, double seconds) {
+            std::lock_guard<std::mutex> lock(mutex_);
+            clipProgress_[index] = {stage, seconds};
+        };
         bool ok = false;
         if (streamCopy) {
-            ok = runStreamCopy(infos, temporaryPath, cancelRequested_, processedDuration_, err);
+            ok = runStreamCopy(infos, temporaryPath, cancelRequested_, processedDuration_, err, report);
         } else {
             const bool parallel = options.resolutionMode == MergeOptions::ResolutionMode::Unified &&
                                   options.maxParallelClips > 1 && infos.size() > 1;
             if (parallel) {
                 ok = runParallelTranscode(*this, infos, temporaryPath, keepAudio, pcmOutput, options, hardwareDecode,
-                                          cancelRequested_, processedDuration_, err);
+                                          cancelRequested_, processedDuration_, err, report);
                 if (!ok && !cancelRequested_.load()) {
                     LOG_WARN("VideoMerger: parallel path unavailable (" + err + "); retrying serially");
                     err.clear();
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    clipProgress_.assign(infos.size(), {});
+                    hwAccelInfo_ = {};
                     processedDuration_.store(0.0);
                 }
             }
             if (!ok && !cancelRequested_.load())
                 ok = runTranscode(*this, infos, temporaryPath, keepAudio, pcmOutput, options, hardwareDecode,
-                                  cancelRequested_, processedDuration_, err);
+                                  cancelRequested_, processedDuration_, err, report);
         }
         if (ok && !cancelRequested_.load()) {
             completedFile = true;
