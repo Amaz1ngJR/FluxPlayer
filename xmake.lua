@@ -317,6 +317,8 @@ target(name)
         add_files("src/utils/WebLogin_win.cpp", {unity_ignored = true})
         -- 单独编译，确保 winsock2.h 先于其他源文件引入的 windows.h。
         add_files("src/utils/BrowserPreviewService.cpp", {unity_ignored = true})
+        -- 避免 ONNX Runtime 与其他编译单元的 Windows SAL 头重复定义 _Check_return_。
+        add_files("src/utils/RealESRGAN.cpp", {unity_ignored = true})
         -- 资源脚本：把 source/pic.ico 嵌入 exe，让资源管理器/任务栏/快捷方式都显示图标
         -- （缺此步快捷方式图标为空白）。windres 默认在 .rc 所在目录搜索 pic.ico。
         if not entry then add_files("source/app.rc") end

@@ -3,6 +3,7 @@
 
 #if defined(_WIN32)
 #include <winsock2.h>
+#include <ws2tcpip.h> // MinGW-w64 需要先引入 IP 类型，netioapi.h 才会声明 GetIfTable2。
 #include <windows.h>
 #include <iphlpapi.h>
 #include <psapi.h>
