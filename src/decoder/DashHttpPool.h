@@ -37,7 +37,7 @@ inline int64_t dashInitialSize(std::string_view value, int64_t requested) {
 } // namespace FluxPlayer
 
 #if defined(__APPLE__) || defined(_WIN32)
-#include <curl/curl.h>
+#include "FluxPlayer/utils/CurlTrust.h"
 #include "DashRangeStream.h"
 #include <algorithm>
 #include <array>
@@ -152,6 +152,7 @@ public:
                     curl_slist_free_all(list);
                 }
             } reset{h};
+            if (configureCurlTrust(h) != CURLE_OK) return false;
             for (size_t i = 0; i < headers.size();) {
                 const auto j = headers.find("\r\n", i);
                 const auto line = headers.substr(i, j - i);

@@ -9,7 +9,7 @@
 #endif
 #include "BrowserPreviewService.h"
 #include "BrowserPreviewDecode.h"
-#include <curl/curl.h>
+#include "FluxPlayer/utils/CurlTrust.h"
 #include <cstring>
 #include <sstream>
 
@@ -87,7 +87,7 @@ bool fetch(Deadline& deadline,const std::string& url,const std::string& headers,
     std::unique_ptr<CURL,decltype(&curl_easy_cleanup)> easy(curl_easy_init(),curl_easy_cleanup);
     std::unique_ptr<CURLM,decltype(&curl_multi_cleanup)> multi(curl_multi_init(),curl_multi_cleanup);
     auto* handle = easy.get();
-    if (!handle || !multi) return false;
+    if (!handle || !multi || configureCurlTrust(handle) != CURLE_OK) return false;
     const auto range = std::to_string(start)+"-"+std::to_string(start+out.limit-1);
     if (curl_easy_setopt(handle,CURLOPT_URL,url.c_str())!=CURLE_OK ||
         curl_easy_setopt(handle,CURLOPT_OPENSOCKETFUNCTION,openPublic)!=CURLE_OK ||

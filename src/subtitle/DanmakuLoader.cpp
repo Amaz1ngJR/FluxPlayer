@@ -1,6 +1,7 @@
 #include "FluxPlayer/subtitle/Danmaku.h"
+#include "FluxPlayer/utils/CurlTrust.h"
+#include "FluxPlayer/utils/Logger.h"
 
-#include <curl/curl.h>
 #include <nlohmann/json.hpp>
 #include <filesystem>
 #include <fstream>
@@ -24,6 +25,10 @@ std::string fetch(const std::string& url, const std::atomic_bool& cancel) {
     std::unique_ptr<CURLM, decltype(&curl_multi_cleanup)> multi(curl_multi_init(), curl_multi_cleanup);
     auto* h = easy.get();
     if (!h || !multi) return {};
+    if (const auto result = configureCurlTrust(h); result != CURLE_OK) {
+        LOG_WARN(std::string("Danmaku: TLS setup failed: ") + curl_easy_strerror(result));
+        return {};
+    }
     curl_easy_setopt(h, CURLOPT_URL, url.c_str());
     curl_easy_setopt(h, CURLOPT_NOSIGNAL, 1L);
     curl_easy_setopt(h, CURLOPT_CONNECTTIMEOUT_MS, 4000L);
@@ -43,9 +48,14 @@ std::string fetch(const std::string& url, const std::atomic_bool& cancel) {
     const auto* msg = curl_multi_info_read(multi.get(), &remaining);
     long status = 0;
     curl_easy_getinfo(h, CURLINFO_RESPONSE_CODE, &status);
-    const bool ok = msg && msg->msg == CURLMSG_DONE && msg->data.result == CURLE_OK && status == 200;
+    const auto result = msg && msg->msg == CURLMSG_DONE ? msg->data.result : CURLE_FAILED_INIT;
     curl_multi_remove_handle(multi.get(), h);
-    if (!ok || cancel.load()) return {};
+    if (cancel.load()) return {};
+    if (result != CURLE_OK || status != 200) {
+        LOG_WARN("Danmaku: request failed, curl=" + std::to_string(result) +
+                 " (" + curl_easy_strerror(result) + "), HTTP=" + std::to_string(status));
+        return {};
+    }
     return body;
 }
 } // namespace
@@ -76,7 +86,10 @@ std::optional<Comments> load(const Source& source, std::atomic_bool& cancel) {
             !page.contains("cid") || !page["cid"].is_number_unsigned()) continue;
         const auto cid = page["cid"].get<uint64_t>();
         if (!cid) return {};
-        return parseXml(fetch("https://comment.bilibili.com/" + std::to_string(cid) + ".xml", cancel));
+        auto comments = parseXml(fetch("https://comment.bilibili.com/" + std::to_string(cid) + ".xml", cancel));
+        if (comments) LOG_INFO("Danmaku: loaded " + std::to_string(comments->size()) +
+                               " comments for part " + std::to_string(source.part));
+        return comments;
     }
     return {};
 }
