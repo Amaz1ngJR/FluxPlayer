@@ -58,6 +58,12 @@ public:
      */
     void show(const ToastMessage& msg);
 
+    /// 首个回退帧触发一次，恢复硬解或换片时撤销，独立于截图通知开关。
+    void setDecodeFallback(bool active);
+    bool hasDecodeFallbackNotice() const {
+        return !activeToasts_.empty() && activeToasts_.front().decodeFallback;
+    }
+
     /**
      * @brief 更新所有活动的 Toast（处理淡入淡出动画和过期移除）
      * @param deltaTime 距离上一帧的时间间隔（秒）
@@ -93,6 +99,7 @@ public:
 private:
     struct ActiveToast {
         ToastMessage message;
+        bool decodeFallback = false;
         float remainingTime;  // 剩余显示时间
         float alpha;          // 当前透明度（用于淡入淡出）
     };

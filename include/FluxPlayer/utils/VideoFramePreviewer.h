@@ -1,13 +1,13 @@
 /**
  * @file VideoFramePreviewer.h
- * @brief 异步单帧预览解码器（供 MergeScreen 拖动入点/出点时实时展示画面）
+ * @brief 异步单帧预览解码器（进度条和 MergeScreen 入点/出点）
  *
  * 职责：根据 path + timestampSec，在后台线程 seek 到目标时间附近并解码一帧，
  * 用 swscale 转为 RGBA 供 UI 上传 OpenGL 纹理。设计要点：
  * - 不阻塞 UI 线程：request() 仅入队，worker 线程执行 FFmpeg seek/decode/sws。
  * - 每次 request 带递增 generation；worker 完成时若 generation 已过期则丢弃。
  * - 不持有 OpenGL 纹理、不调用 GL（GL 上下文属于渲染线程，纹理由 UI 线程创建/更新）。
- * - 小型 LRU 缓存（key = path + round(timestampSec*10)，0.1s 粒度）避免来回拖动反复解码。
+ * - 小型 LRU 缓存（key = 硬解开关 + path + round(timestampSec*10)，0.1s 粒度）避免来回拖动反复解码。
  *
  * 设计约束（遵守项目开发守则）：头文件不暴露任何 libav 类型；资源 RAII / 显式释放；
  * 跨线程数据用 mutex + condition_variable 保护。
@@ -38,6 +38,7 @@ struct PreviewFrame {
     std::vector<uint8_t> rgba;   ///< width*height*4 字节，RGBA8888
     bool    ok = false;          ///< 解码是否成功（失败时 UI 显示占位框）
     uint64_t generation = 0;     ///< 对应的请求代号
+    bool hardwareFallback = false; ///< 请求硬解但实际选中软件帧
     bool hardwareDecoded = false; ///< 实际选中的帧来自硬件表面
 };
 
@@ -70,6 +71,9 @@ public:
     uint64_t request(const std::string& path, double timestampSec,
                      std::shared_ptr<const class Mp4CacheData> input = {});
 
+    /// 网页点播仅接受 demux 线程发布的输入，UI 不拼接真实播放地址或请求头。
+    uint64_t requestWeb(std::shared_ptr<const struct WebPreviewSource> source, double timestampSec);
+
     /**
      * @brief 取出一帧已完成且未过期的预览结果（非阻塞）
      * @param outFrame 输出帧
@@ -84,17 +88,12 @@ public:
     static double probeDuration(const std::string& path);
 
 private:
-    friend struct PreviewRegressionAccess;
     /// worker 线程主循环
     void workerLoop();
 
-    /// 实际解码一帧（在 worker 线程执行）
-    PreviewFrame decodeFrame(const std::string& path, double timestampSec, uint64_t generation,
-                             std::shared_ptr<const Mp4CacheData> input, bool* missing);
     const bool keyframeOnly_;
-
-    /// 缓存 key：path + 0.1s 粒度时间
-    static std::string cacheKey(const std::string& path, double timestampSec);
+    struct Session;
+    std::unique_ptr<Session> reusable_; // 仅 worker 访问，空闲后释放独立输入与解码器
 
     std::thread worker_;
     std::mutex mutex_;
@@ -107,7 +106,12 @@ private:
         std::string path;
         double timestamp = 0.0;
         std::shared_ptr<const Mp4CacheData> input;
+        bool hardwareRequested = false;
+        std::shared_ptr<const WebPreviewSource> web;
+        std::string cacheKey() const;
     };
+    uint64_t enqueue(PreviewRequest request);
+    PreviewFrame decodeFrame(const PreviewRequest& request, bool* missing);
     bool hasPending_ = false;
     PreviewRequest pending_;
     std::atomic<uint64_t> generation_{0};   ///< 最新请求代号

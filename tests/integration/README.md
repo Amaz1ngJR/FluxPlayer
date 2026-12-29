@@ -8,6 +8,17 @@ macOS 和 Windows 首次启动：连续运行两次 `build/bin/FluxPlayerProbe -
 先按 [媒体样本说明](../media/README.md) 生成 `/tmp/fp-p0-media`。需要图形会话与真实音频设备。
 `FLUX_SEEK_PROBE` 只由 `FluxPlayerProbe` 定义，不会给正式播放器增加事件记录或故障开关。
 
+## 单片段剪切导出
+
+在临时目录中生成一段 24 fps 的视频。以下命令在仓库根目录运行，输入和输出请使用尚不存在的文件名。
+
+```sh
+ffmpeg -f lavfi -i testsrc2=s=320x180:r=24 -t 3 -c:v libx264 -g 72 -sc_threshold 0 trim-source.mp4
+build/bin/FluxPlayerProbe trim-source.mp4 --trim-test trim-result.mp4
+```
+
+探针检查空列表被拒绝，再导出 1.125 至 1.875 秒的单个片段。预期输出为 `PROBE trim frames=18 seconds=0.750`。验证后可删除两个测试文件。
+
 ## Windows / macOS 网络 Seek 回归
 
 使用媒体样本生成器中的 hls/index.m3u8、video.mp4 和 audio.m4a，通过支持 HTTP Range 的测试服务器提供文件。两端执行相同的探针命令（Windows 使用 FluxPlayerProbe.exe）：
@@ -101,6 +112,16 @@ build/bin/FluxPlayerProbe sample.mp4 --muted --sync 6.1 7.5 8.6 9.9 6.1 6.2
 对照 `TRACE` 的 `serial`、`epoch`、`presented` 和 `audio`。命中 `seek reused packet queues` 时包序号不变，解码输出代际推进；命中 `seek reused decoded frames` 时两者均不变。向后跳转和任一轨覆盖不足时应回到普通 Seek。`--seek-pixels` 需读取解码输出，因此不选已解码帧复用路径。比较时使用相同的解码后端。
 
 **网络缓存**：将文件换成可 Range 定位的 HTTP(S) MP4，用同一进程重复一组跳转。对照 `MP4 beforeSeek` 的累计 `fetchedBytes` 和 `DECODE` 的 `wait`；耗时用 `TRACE` 的 `t4 - t0`。短片（不超过 120 秒、32 MiB）可跳到中后段并用 `--hold=16` 留出空闲补齐时间，再核对退出时的 `MP4 cache` 读入量与文件长度。`fetchedBytes` 只统计提交到缓存的字节，不是网卡流量。
+
+`build/bin/FluxPlayerProbe <视频> --muted --expect-decode=hardware` 检查首帧前状态、硬解及零拷贝。改为 `software` 关闭硬解，要求无警告。对 FFV1 或本机不支持零拷贝显示的 4:4:4 片源使用 `fallback`，要求软解、CPU、禁用零拷贝并显示警告。测试会在打开视频后反转内存中的开关，验证当前会话不会误读下一次播放的设置。
+
+`build/bin/FluxPlayerProbe <本地视频> --preview-switch` 在同一预览器中切换硬解开关，成对请求相同时间点，验证预览缓存和解码器复用不会串用模式。在能硬解的片源上，20 次请求应有 10 次硬解。
+
+`build/bin/FluxPlayerProbe --seek-input` 用 ImGui 无窗口模拟悬停、拖动、释放、移出及面板禁用输入，验证仅释放时提交跳转。
+
+`python3 tests/integration/web_preview.py build/bin/FluxPlayerProbe` 验证网页点播进度条。需要图形会话和带 libx264、libvpx-vp9 的 ffmpeg 命令。脚本生成三段纯色视频，通过本机 HTTP 服务校验 Referer、Cookie 和 Range 读取。探针注入网页解析结果，等主画面显示后，从控制器上传的 OpenGL 纹理读回像素，检查跨段往返时的颜色、软解回退提示和主播放跳转次数。覆盖 MP4、带查询参数的无扩展名地址、WebM、DASH 分轨和 MPD、HLS 主清单和 TS/fMP4 分段。慢请求场景还要求新目标在旧请求返回前出图。可在命令尾部添加 `master.m3u8` 或 `stream?delay` 等用例名来单独执行。此测试不访问外部站点，也不运行浏览器提取流程。
+
+`build/bin/FluxPlayerProbe <本地视频> --preview-local` 交错取 20 张关键帧预览，包含回到零秒。对比同一片源的逐张 RGBA 哈希、实际硬解帧数和总耗时（含轮询、校验，不含 UI 节流）。主播放与进度条预览均遵循硬解总开关。缩略图以每次请求时的设置为准，回退独立提示。
 
 `build/bin/FluxPlayerProbe <本地MP4> --preview-cache`：使用不超过 32 MiB 的视频，在关闭原输入后通过独立内存游标解码缩略图。按 100 个等距时间点统计预览请求数，预览路径使用不可打开的 `memory-only:` 协议，防止误回源。该模式不测正式 Seek 延迟。
 

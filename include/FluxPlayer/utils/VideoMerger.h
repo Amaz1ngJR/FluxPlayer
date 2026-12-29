@@ -47,7 +47,7 @@ struct MergeClip {
 
     /// 是否为「整段」（未设置自定义截取范围）
     bool isFullClip() const {
-        return startSec <= 0.0 && (endSec < 0.0 || endSec >= durationSec);
+        return startSec <= 0.0 && (endSec < 0.0 || (durationSec > 0.0 && endSec >= durationSec));
     }
 };
 
@@ -115,7 +115,7 @@ struct MergeOptions {
 };
 
 /**
- * @brief 多视频合并器
+ * @brief 视频合并与剪切导出器
  *
  * 用法：
  * @code
@@ -149,7 +149,7 @@ public:
 
     /**
      * @brief 启动后台合并线程（整段合并，向后兼容旧入口）
-     * @param inputs     按合并顺序排列的本地文件路径（至少 2 个）
+     * @param inputs     按合并顺序排列的本地文件路径（至少 1 个）
      * @param outputPath 输出文件完整路径（扩展名会按实际策略校正为 .mkv/.mp4）
      * @param options    合并选项（分辨率策略、硬件加速等）
      * @return 已在运行 / 参数非法时返回 false
@@ -163,7 +163,7 @@ public:
 
     /**
      * @brief 启动后台合并线程（支持每个片段自定义截取范围）
-     * @param clips      按合并顺序排列的片段（至少 2 个；可含同一 path 的多个片段）
+     * @param clips      按合并顺序排列的片段（至少 1 个；可含同一 path 的多个片段）
      * @param outputPath 输出文件完整路径（扩展名会按实际策略校正为 .mkv/.mp4）
      * @param options    合并选项（分辨率策略、硬件加速等）
      * @return 已在运行 / 参数非法时返回 false

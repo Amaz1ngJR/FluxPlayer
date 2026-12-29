@@ -42,6 +42,9 @@ public:
 
     // 在 start 前调用；同一媒体会话共享压缩块和连接池，不共享 AVIO 游标、回调或解封装状态。
     void prepareSeekCache(const DashMerger* previous);
+    // Call only after waitReady(). The preview does not borrow the merger or its HTTP pool.
+    std::shared_ptr<const class Mp4CacheData> videoCache() const;
+    const std::string& videoProxy() const { return videoProxy_; }
     bool preparePacketSeek(const AVStream* video, const AVStream* audio);
     std::shared_ptr<DashPacketSource> packets() const { return packets_; }
     bool copyTracks(AVFormatContext* target) const;
@@ -105,6 +108,7 @@ private:
     struct Cache;
     std::function<bool(const AVPacket&)> submitVideo_;
     std::shared_ptr<Cache> cache_;
+    std::string videoProxy_;
     std::shared_ptr<DashPacketSource> packets_;
     struct Tracks;
     std::shared_ptr<Tracks> tracks_;

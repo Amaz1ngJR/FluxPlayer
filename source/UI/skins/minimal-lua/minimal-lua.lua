@@ -300,7 +300,7 @@ local function render_home()
             align = "center"
         },
         ui.button {
-            text = ui.tr("MERGE VIDEOS"),
+            text = ui.tr("MERGE / TRIM"),
             action = "openMerge",
             theme = "secondary",
             width = math.min(360, width - 80),
@@ -483,7 +483,7 @@ local function render_super_resolution()
     text(ui.tr(d.hardwareEncode=="true" and "H.264 / Fall back to libx264 if unavailable" or "H.264 / libx264 / CRF 18"),816,609,564,"textMuted",13)
     button(ui.tr("Keep original / Auto MP4 or MKV"),"srSetAudio","copy",560,642,400,d.audioMode~="aac")
     button(ui.tr("Convert to AAC / MP4"),"srSetAudio","aac",980,642,400,d.audioMode=="aac")
-    text(ui.tr("Output folder / Shared with Merge Videos: ")..(d.outputDir or ""),40,708,1340)
+    text(ui.tr("Output folder / Shared with Merge / Trim: ")..(d.outputDir or ""),40,708,1340)
     text(d.outputName,40,744,1340,"textMuted",13)
     text(d.status,40,800,1040,"textPrimary",14)
     text(d.error,40,840,1040,"textPrimary",13)
@@ -540,6 +540,13 @@ local function render_player()
             y = dockY-ph-8, width = pw, height = ph } or nil
     }
     for _, node in ipairs(foreground) do nodes[#nodes+1] = node end
+    if preview >= 0 and ratio > 0 and player.seekPreviewFallback=="true" then
+        local w = math.max(0, math.min(180, width-32))
+        local x = math.max(16, math.min(width-16-w, previewX-w/2))
+        nodes[#nodes+1] = ui.rect {color="bgPanel", x=x,y=dockY-28,width=w,height=20,absolute=true}
+        nodes[#nodes+1] = ui.text {content=ui.tr("Preview: software fallback"),color="textPrimary",
+            textAlign="center",size=12,x=x,y=dockY-28,width=w,height=20,absolute=true}
+    end
     local inset = width>=480 and 16 or 8
     local downloading = player.downloading=="true"
     local step = math.min(44,math.floor((width-2*inset)/(downloading and 10 or 9)))
@@ -578,9 +585,13 @@ local function render_player()
     end
     local statusW=right-3*step-(left+3*step)
     if statusW>110 then
+        local stats=(ui.getData("statistics") or {})[1] or {}
+        local mode=stats.framePresented=="true" and ui.tr(stats.hardware=="true" and "HW D" or "SW D") or ""
+        local warning=stats.decodeFallback=="true" and preview<0 and player.seeking~="true"
         nodes[#nodes+1]=ui.text {content=player.seeking=="true" and ui.tr("Seeking...")
-                or preview>=0 and sr_duration(preview*(tonumber(player.duration) or 0)) or "",
-            color="textPrimary",textAlign="center",x=left+3*step,y=y,width=statusW,height=36,absolute=true}
+                or preview>=0 and sr_duration(preview*(tonumber(player.duration) or 0)) or mode,
+            color=warning and "stateWarning" or "textPrimary",textAlign="center",
+            x=left+3*step,y=y,width=statusW,height=36,absolute=true}
     end
     if brightnessOpen then
         local length = math.max(26,math.min(108,dockY-56))
@@ -607,35 +618,64 @@ local function render_merge()
     local width, height = ui.getWindowSize()
     local status = (ui.getData("merge") or {})[1] or {}
     local clips = ui.getData("mergeClips") or {}
+    local single = #clips == 1
+    local editing = status.phase == "editing"
+    local running = status.phase == "merging"
+    local margin = math.min(40, width * .055)
+    local bw = (width - margin * 2 - 20) / 3
+    local compact = height < 320
+    local titleY = compact and 0 or 30
     local children = {
         ui.rect { color = "bgCanvas", x = 0, y = 0, width = width, height = height, absolute = true },
-        ui.text { content = ui.tr("MERGE VIDEOS"), font = "display", color = "textPrimary",
-            x = 40, y = 30, width = width - 80, height = 50, size = 28, absolute = true },
-        ui.button { text = ui.tr("+ ADD FILES"), action = "mergeAddFiles", theme = "primary",
-            x = 40, y = height - 64, width = 160, height = 38, absolute = true },
-        ui.button { text = ui.tr("START"), action = "mergeStart", theme = "secondary",
-            x = width - 330, y = height - 64, width = 140, height = 38, absolute = true },
-        ui.button { text = ui.tr("BACK"), action = "mergeBack", theme = "secondary",
-            x = width - 180, y = height - 64, width = 140, height = 38, absolute = true },
+        ui.text { content = ui.tr("MERGE / TRIM"), font = "display", color = "textPrimary",
+            x = margin, y = titleY, width = width - 2*margin - 154, height = 50, size = width < 560 and 18 or 28, absolute = true },
     }
-    if status.phase == "editing" then
+    local function button(col, key, action, theme)
+        children[#children+1] = ui.button { text = ui.tr(key), action = action, theme = theme or "secondary",
+            x = margin + col*(bw+10), y = height - 64, width = bw, height = 38, absolute = true }
+    end
+    button(2, "BACK", "mergeBack")
+    if editing then
+        button(0, "+ ADD FILES", "mergeAddFiles", "primary")
+        if #clips > 0 then button(1, single and "Export clip" or "Start merge", "mergeStart") end
         children[#children + 1] = ui.checkbox { id = "hardwareEncode", action = "mergeOption",
             text = ui.tr("Hardware Encoding"), value = (status.hardwareEncode == "true"),
-            x = width - 240, y = 42, width = 200, height = 24, absolute = true }
+            x = width - margin - 150, y = titleY + 12, width = 150, height = 24, absolute = true }
+    elseif running then
+        button(1, single and "Cancel export" or "Cancel merge", "mergeCancel", "danger")
+    else
+        button(1, "Back to editor", "mergeAgain")
     end
-    local y = 100
+    local y = compact and 50 or 100
     for i, clip in ipairs(clips) do
         if i > 10 then break end
         children[#children + 1] = ui.button { text = tostring(i) .. ". " .. (clip.name or ui.tr("clip")),
             action = "mergeSelect", payload = { index = tostring(i) }, theme = "primary", textAlign = "left",
-            x = 60, y = y, width = width - 170, height = 42, absolute = true }
+            x = margin, y = y, width = width - 2*margin - 50, height = 42, absolute = true }
         children[#children + 1] = ui.button { text = "X", action = "mergeRemove", payload = { index = tostring(i) },
-            theme = "danger", x = width - 100, y = y, width = 40, height = 42, absolute = true }
+            theme = "danger", x = width - margin - 40, y = y, width = 40, height = 42, absolute = true }
         y = y + 48
     end
-    if status.phase == "merging" then
-        children[#children + 1] = ui.text { content = string.format(ui.tr("MERGING %d%%"), math.floor((tonumber(status.progress) or 0) * 100)),
-            color = "textPrimary", x = 40, y = height - 110, width = width - 80, height = 30, absolute = true }
+    if editing and single and tonumber(clips[1].durationSec) > 0 then
+        local clip = clips[1]
+        for i, edge in ipairs({"IN", "OUT"}) do
+            local left = margin + (i-1)*(width/2-margin+6)
+            children[#children+1] = ui.text { content=ui.tr(edge).." (s)", color="textMuted",
+                x=left, y=y, width=100, height=24, absolute=true }
+            children[#children+1] = ui.slider { id=i==1 and "mergeIn" or "mergeOut",
+                value=tonumber(i==1 and clip.startSec or clip.endSec), min=0, max=tonumber(clip.durationSec),
+                x=left, y=y+26, width=width/2-margin-6, height=26, absolute=true }
+        end
+    end
+    local message = ui.tr(status.error or "")
+    if running then
+        message = string.format(ui.tr(single and "Exporting %d%%" or "MERGING %d%%"), math.floor((tonumber(status.progress) or 0)*100))
+    elseif status.phase == "done" then
+        message = ui.tr(single and "Export complete" or "MERGE COMPLETE").."  "..status.resultPath
+    end
+    if message ~= "" then
+        children[#children+1] = ui.text { content=message, color="textPrimary", x=margin, y=height-100,
+            width=width-2*margin, height=30, absolute=true, ellipsis=true }
     end
     return ui.container { layout = "absolute", width = width, height = height, table.unpack(children) }
 end

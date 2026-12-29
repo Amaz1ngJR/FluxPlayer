@@ -6,6 +6,7 @@
 #include "FluxPlayer/core/Player.h"
 #include "FluxPlayer/core/MediaInfo.h"
 #include "../decoder/Mp4RangeCache.h"
+#include "../utils/WebPreviewSource.h"
 #include "FluxPlayer/ui/Window.h"
 #include "FluxPlayer/ui/UiContext.h"
 #include "FluxPlayer/ui/SkinManager.h"
@@ -179,8 +180,12 @@ void Controller::destroy() {
     danmaku_.reset();
     cancelGopProbe();
     seekPreview_.reset();
+    seekPreviewId_ = 0;
+    seekPreviewSource_.clear();
+    releasedSeekTarget_ = -1.0;
     if (seekTexture_) glDeleteTextures(1, &seekTexture_);
     seekTexture_ = 0;
+    seekTextureWidth_ = seekTextureHeight_ = 0;
     seekPreviewRatio_ = 0.0;
     if (!initialized_) {
         return;
@@ -251,7 +256,7 @@ void Controller::processInput() {
         bool mouseInWindow = (io.MousePos.x >= 0.0f && io.MousePos.y >= 0.0f &&
                               io.MousePos.x < io.DisplaySize.x && io.MousePos.y < io.DisplaySize.y);
         // 长按松手后也留出完整的控件显示时间，便于观察定位结果。
-        if (pendingLuaSeekProgress_ >= 0.0 || io.MouseDown[0] ||
+        if (hoverSeekProgress_ >= 0.0 || pendingLuaSeekProgress_ >= 0.0 || io.MouseDown[0] ||
             io.MouseDelta.x * io.MouseDelta.x + io.MouseDelta.y * io.MouseDelta.y >= 4.0f) {
             lastMouseMoveTime_ = glfwGetTime();
         }
@@ -302,6 +307,7 @@ void Controller::render() {
     const bool helpOpen = !settingsOnly_ && PlaybackHost::renderShortcutHelp(player_);
     if (luaBackend_) {
         const bool playerInput = !showSettingsMenu_ && !showTracks_ && !helpOpen;
+        if (!visible_ || !playerInput || ImGui::IsMouseDown(0)) hoverSeekProgress_ = -1.0;
         luaBackend_->setSurfaceInputEnabled("player", playerInput);
         luaBackend_->setSurfaceInputEnabled("statistics", playerInput);
         luaBackend_->setSurfaceInputEnabled("subtitle", playerInput);
@@ -402,6 +408,12 @@ void Controller::render() {
 
     if (showMediaInfo_ && !settingsOnly_ && (visible_ || !forceVisible_)) updateGopProbe();
     if (!visible_) {
+        if (seekPreviewId_) {
+            seekPreview_->cancel();
+            seekPreviewId_ = 0;
+            seekPreviewTime_ = -1.0;
+            seekPreviewRatio_ = 0.0;
+        }
         // Keep an explicitly opened monitor readable when the mouse goes idle.
         // Respect the user's manual hide command and skins without a monitor.
         if ((showStats_ || showMediaInfo_) && !forceVisible_ && !settingsOnly_ && luaBackend_ &&
@@ -410,6 +422,8 @@ void Controller::render() {
             SkinManager::instance().renderLuaSurface("statistics", *luaBackend_,
                 {0, 0, io.DisplaySize.x, io.DisplaySize.y}, io.DeltaTime);
         }
+        if (auto* manager = player_.getToastManager(); manager && manager->hasDecodeFallbackNotice())
+            renderToasts();
         // 即使不可见也需要调用 ImGui::Render，否则上一帧的 DrawData 会残留警告
         ImGui::Render();
         ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
@@ -517,59 +531,91 @@ void Controller::applyPendingSkinOps() {
     pendingSkinOp_ = PendingSkinOp::None;
 }
 
+namespace {
+double seekPreviewTarget(const Player& player, const WebPreviewSource* web, double seconds) {
+    const auto* info = player.getMediaInfo();
+    if (web && web->hls) return web->previewTime(seconds);
+    return info ? info->previewTime(seconds) : seconds;
+}
+}
+
 void Controller::updateSeekPreview() {
-    const auto& path = player_.getCurrentSourceUrl();
+    const bool network = player_.isCurrentSourceNetwork() || !player_.getLastPageUrl().empty();
+    const auto web = network ? player_.webPreviewSource() : nullptr;
+    static const std::string empty;
+    const auto& path = web ? web->key : network ? empty : player_.getCurrentSourceUrl();
     if (pendingLuaSeekProgress_ < 0 && releasedSeekTarget_ >= 0 && path == seekPreviewSource_ &&
         !showSettingsMenu_ && player_.awaitingSeekFrame(releasedSeekTarget_)) return;
     releasedSeekTarget_ = -1.0;
-    if (pendingLuaSeekProgress_ < 0 || path != seekPreviewSource_) {
+    const double progress = seekDisplayProgress_;
+    if (progress < 0 || path != seekPreviewSource_) {
         if (seekPreview_ && seekPreviewId_) seekPreview_->cancel();
         seekPreviewId_ = 0;
         seekPreviewTime_ = -1.0;
         seekPreviewRatio_ = 0.0;
         seekPreviewSource_ = path;
+        seekPreviewCursor_ = -1.0;
+        seekPreviewRequestedAt_ = -1.0;
     }
-    if (pendingLuaSeekProgress_ < 0 || path.empty() || player_.getDuration() <= 0) return;
-    // 不将网页地址、直播清单或浏览器的认证信息传给独立预览解码器。
-    if (player_.isCurrentSourceNetwork()) {
-        if (path.rfind("https://", 0) != 0 && path.rfind("http://", 0) != 0) return;
-        const auto end = path.find_first_of("?#");
-        const auto len = end == std::string::npos ? path.size() : end;
-        if (len < 4 || path.compare(len - 4, 4, ".mp4") != 0) return;
-    }
-    const double seconds = pendingLuaSeekProgress_ * player_.getDuration();
-    const auto* info = player_.getMediaInfo();
-    const double target = info ? info->previewTime(seconds) : seconds;
+    if (progress < 0 || path.empty() || player_.getDuration() <= 0) return;
+    const double seconds = progress * player_.getDuration();
+    const double target = seekPreviewTarget(player_, web.get(), seconds);
+    const double now = glfwGetTime();
     const bool changed = std::abs(target - seekPreviewTime_) >= 0.1;
-    if (changed) seekPreviewRatio_ = 0.0;
+    if (seekPreviewCursor_ < 0) seekPreviewEnteredAt_ = now;
+    if (std::abs(target - seekPreviewCursor_) >= 0.1) {
+        seekPreviewCursor_ = target;
+        seekPreviewMovedAt_ = now;
+    }
+    // 经过进度条时不立刻发起远程请求。拖动时限速，停稳后抢占旧位置的慢 I/O。
+    const bool settled = now - seekPreviewMovedAt_ >= 0.12;
+    if (network && changed && settled && seekPreviewId_) {
+        seekPreview_->cancel();
+        seekPreviewId_ = 0;
+    }
+    // 拖动中可以保留最近的图。停稳后不把旧图标在新时间上，即使新请求已发出。
+    if (network && settled && std::abs(target - seekTextureTime_) >= 0.1) seekPreviewRatio_ = 0.0;
     if (!seekPreview_) seekPreview_ = std::make_unique<VideoFramePreviewer>(true);
     PreviewFrame f;
     if (seekPreview_->poll(f) && f.generation == seekPreviewId_) {
         seekPreviewId_ = 0;
-        if (!changed && f.path == path && f.ok && f.width > 0 && f.height > 0 && !f.rgba.empty()) {
+        if ((!network || !changed || !settled) && f.path == path && f.ok && f.width > 0 && f.height > 0 && !f.rgba.empty()) {
             GLint previous = 0;
             glGetIntegerv(GL_TEXTURE_BINDING_2D, &previous);
             if (!seekTexture_) glGenTextures(1, &seekTexture_);
             glBindTexture(GL_TEXTURE_2D, seekTexture_);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, f.width, f.height, 0, GL_RGBA, GL_UNSIGNED_BYTE, f.rgba.data());
+            if (f.width != seekTextureWidth_ || f.height != seekTextureHeight_) {
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+                glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, f.width, f.height, 0, GL_RGBA, GL_UNSIGNED_BYTE, f.rgba.data());
+                seekTextureWidth_ = f.width;
+                seekTextureHeight_ = f.height;
+            } else {
+                glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, f.width, f.height, GL_RGBA, GL_UNSIGNED_BYTE, f.rgba.data());
+            }
             glBindTexture(GL_TEXTURE_2D, previous);
+            seekTextureTime_ = f.timestampSec;
             seekPreviewRatio_ = double(f.width) / f.height;
+            seekPreviewFallback_ = f.hardwareFallback;
+        } else {
+            seekPreviewRatio_ = 0.0;
         }
     }
     // 旧组请求已结束但仍在节流窗口：折返时允许重新命中 LRU，不重试静止的失败请求。
     if (changed && !seekPreviewId_) seekPreviewTime_ = -1.0;
-    const double now = glfwGetTime();
-    if (!seekPreviewId_ && now - seekPreviewRequestedAt_ >= 0.15 && changed) {
+    const bool due = network ? (settled || (now - seekPreviewEnteredAt_ >= 0.15 && now - seekPreviewRequestedAt_ >= 0.35))
+                             : now - seekPreviewRequestedAt_ >= 0.05;
+    if (!seekPreviewId_ && due && changed) {
         seekPreviewTime_ = target;
         seekPreviewRequestedAt_ = now;
-        seekPreviewId_ = seekPreview_->request(path, target, player_.cachedInput());
+        seekPreviewId_ = web ? seekPreview_->requestWeb(web, target) : seekPreview_->request(path, target);
     }
 }
 
 void Controller::renderLuaPlayer() {
     if (!luaBackend_) return;
+    seekDisplayProgress_ = pendingLuaSeekProgress_ >= 0 ? pendingLuaSeekProgress_ : hoverSeekProgress_;
+    hoverSeekProgress_ = -1.0; // 仅当滑块仍被悬停时，后端才会再次发送。
     updateSeekPreview();
     luaBackend_->bindTexture("texture:seekPreview", reinterpret_cast<void*>(static_cast<intptr_t>(seekTexture_)));
     const ImGuiIO& io = ImGui::GetIO();
@@ -663,6 +709,8 @@ Controller::provideLuaData(const std::string& name) const {
             {"mediaRate", std::to_string(metrics_.mediaRate)}, {"estimated", metrics_.estimated ? "true" : "false"},
             {"dropped", std::to_string(stats.droppedFrames)}, {"videoQueue", std::to_string(stats.videoQueueSize)},
             {"audioQueue", std::to_string(stats.audioQueueSize)}, {"hardware", stats.hardwareFrameActive ? "true" : "false"},
+            {"framePresented", stats.videoFramePresented ? "true" : "false"},
+            {"decodeFallback", stats.hardwareDecodeFallback ? "true" : "false"},
             {"backend", stats.hardwareBackend}, {"device", stats.hardwareDevice},
             {"zeroCopy", stats.zeroCopyActive ? "true" : "false"}, {"path", stats.zeroCopyMode},
             {"state", stateText(player_.getState())}}};
@@ -682,6 +730,8 @@ Controller::provideLuaData(const std::string& name) const {
     if (name == "settingsStatus") {
         const auto stats = settingsOnly_ ? PlayerStats{} : player_.getStats();
         return {{{"feedback", settingsFeedback_}, {"opening", settingsModalWasOpen_ ? "false" : "true"},
+                 {"framePresented", stats.videoFramePresented ? "true" : "false"},
+                 {"decodeFallback", stats.hardwareDecodeFallback ? "true" : "false"},
                  {"device", stats.hardwareFrameActive ? stats.hardwareDevice : ""},
                  {"backend", stats.hardwareFrameActive ? stats.hardwareBackend : ""},
                  {"playingVideo", !settingsOnly_ && videoWidth_ > 0 ? "true" : "false"}}};
@@ -795,7 +845,8 @@ Controller::provideLuaData(const std::string& name) const {
              {"current", std::to_string(current)},
              {"seeking", player_.showSeekIndicator() ? "true" : "false"},
              {"seekPreviewProgress", std::to_string(releasedSeekTarget_ >= 0 && duration > 0
-                 ? releasedSeekTarget_ / duration : pendingLuaSeekProgress_)},
+                 ? releasedSeekTarget_ / duration : seekDisplayProgress_)},
+             {"seekPreviewFallback", seekPreviewRatio_ > 0 && seekPreviewFallback_ ? "true" : "false"},
              {"seekPreviewRatio", std::to_string(seekPreviewRatio_)},
              {"duration", std::to_string(duration)},
              {"progress", std::to_string(duration > 0.0 ? current / duration : 0.0)},
@@ -1002,6 +1053,9 @@ void Controller::handleLuaAction(
         pendingSkinOp_ = PendingSkinOp::RestoreDefault;
     } else if (action == "openSkinsFolder") {
         openInFileManager(Config::getAppDataDir() + "/skins");
+    } else if (action == "hoverSeek") {
+        if (player_.getDuration() > 0.0)
+            hoverSeekProgress_ = std::clamp(number("value", 0.0), 0.0, 1.0);
     } else if (action == "previewSeek") {
         if (player_.getDuration() > 0.0)
             pendingLuaSeekProgress_ = std::clamp(number("value", 0.0), 0.0, 1.0);
@@ -1015,9 +1069,9 @@ void Controller::handleLuaAction(
             const double duration = player_.getDuration();
             if (duration > 0.0 && glfwGetWindowAttrib(window_.getGLFWWindow(), GLFW_FOCUSED)) {
                 const double target = std::clamp(number("value", 0.0), 0.0, 1.0) * duration;
-                const auto* info = player_.getMediaInfo();
-                const double preview = info ? info->previewTime(target) : target;
-                if (player_.seek(target) && seekPreviewRatio_ > 0 && std::abs(preview - seekPreviewTime_) < 0.1)
+                const auto web = player_.webPreviewSource();
+                const double preview = seekPreviewTarget(player_, web.get(), target);
+                if (player_.seek(target) && !seekPreviewId_ && seekPreviewRatio_ > 0 && std::abs(preview - seekTextureTime_) < 0.1)
                     releasedSeekTarget_ = target;
             }
         } else if (id->second == "playerBrightness") {

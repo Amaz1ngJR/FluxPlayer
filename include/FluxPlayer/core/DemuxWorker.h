@@ -51,6 +51,9 @@ public:
     void join();
 
     std::shared_ptr<const struct PlaybackTraffic> traffic() const { return std::atomic_load(&traffic_); }
+    std::shared_ptr<const struct WebPreviewSource> webPreviewSource() const {
+        return std::atomic_load(&webPreview_);
+    }
     bool isJoinable() const { return thread_ && thread_->joinable(); }
     std::shared_ptr<const class Mp4CacheData> cachedInput() const { return std::atomic_load(&cachedInput_); }
 
@@ -129,9 +132,12 @@ private:
     std::atomic<bool> paused_{false};
     std::shared_ptr<const Mp4CacheData> cachedInput_; ///< 仅用 atomic_load/store 跨线程发布。
     std::shared_ptr<const PlaybackTraffic> traffic_;
+    std::shared_ptr<const WebPreviewSource> webPreview_;
+    void publishWebPreview();
     bool cachePublished_ = false; ///< 仅解复用线程访问，避免每包操作共享指针。
     void resetCachedInput() {
         cachePublished_ = false;
+        std::atomic_store(&webPreview_, std::shared_ptr<const WebPreviewSource>{});
         std::atomic_store(&traffic_, std::shared_ptr<const PlaybackTraffic>{});
         std::atomic_store(&cachedInput_, std::shared_ptr<const Mp4CacheData>{});
     }

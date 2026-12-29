@@ -1,6 +1,6 @@
 /**
  * @file VideoMerger.cpp
- * @brief 多视频合并器实现（智能模式）
+ * @brief 视频合并与剪切实现（智能模式）
  *
  * 后台线程用 libav* API 完成合并，分两条路径：
  * 1. 流拷贝 concat —— 输入参数完全一致时，逐文件读包、按累计时长平移时间戳后直接
@@ -386,7 +386,7 @@ ClipInfo probeClip(const MergeClip& clip, std::atomic<bool>& cancel) {
     if (src > 0.0 && end > src) end = src;               // 截断到源时长
     if (src > 0.0 && start > src) start = src;
     // 源时长未知（src==0）时无法精确校验 end，保留用户输入
-    if (end > 0.0 && end - start < kMinClipDuration) {
+    if (clip.endSec == 0.0 || (end > 0.0 && end - start < kMinClipDuration)) {
         // 范围非法（start>=end 或过短）：标记失败
         LOG_WARN("VideoMerger: 片段范围非法 " + clip.path);
         return info;
@@ -395,7 +395,7 @@ ClipInfo probeClip(const MergeClip& clip, std::atomic<bool>& cancel) {
     info.endSec   = end;
     info.clipDuration = (end > 0.0) ? (end - start)
                                      : (src > 0.0 ? src - start : 0.0);
-    info.fullClip = (start <= 0.0) && (src <= 0.0 || end >= src - 1e-6);
+    info.fullClip = (start <= 0.0) && (clip.endSec < 0.0 || (src > 0.0 && end >= src - 1e-6));
     info.ok = true;
     return info;
 }
@@ -558,8 +558,8 @@ bool VideoMerger::start(const std::vector<MergeClip>& clips,
     }
     // 业务终态不代表线程已回收；复用前必须 join。
     if (thread_.joinable()) thread_.join();
-    if (clips.size() < 2 || outputPath.empty()) {
-        fail(outputPath.empty() ? "Output path is empty" : "Please select at least 2 clips");
+    if (clips.empty() || outputPath.empty()) {
+        fail(outputPath.empty() ? "Output path is empty" : "Please add a video");
         return false;
     }
     cancelRequested_.store(false);
@@ -873,6 +873,13 @@ struct TranscodeCtx {
 #endif
 };
 
+// 编码器和临时分片的解复用器都可能只返回时间戳。补齐缺失的帧时长，
+// 避免 MP4 把最后一帧的起点当作片段终点。
+void fillVideoDuration(AVPacket* pkt, AVRational fps, AVRational timeBase) {
+    if (pkt->duration <= 0 && fps.num > 0 && fps.den > 0)
+        pkt->duration = av_rescale_q(1, av_inv_q(fps), timeBase);
+}
+
 /// 通用：把一帧送编码器并把产出的包写入输出（frame==nullptr 表示 flush）
 int encodeWriteFrame(AVFormatContext* out, AVCodecContext* enc, int streamIdx,
                      AVFrame* frame, AVPacket* pkt) {
@@ -922,6 +929,8 @@ int encodeWriteFrame(AVFormatContext* out, AVCodecContext* enc, int streamIdx,
         if (ret == AVERROR(EAGAIN) || ret == AVERROR_EOF) return 0;
         if (ret < 0) return ret;
         pkt->stream_index = streamIdx;
+        if (enc->codec_type == AVMEDIA_TYPE_VIDEO)
+            fillVideoDuration(pkt, enc->framerate, enc->time_base);
         av_packet_rescale_ts(pkt, enc->time_base, out->streams[streamIdx]->time_base);
         const int writeRet = av_interleaved_write_frame(out, pkt);
         av_packet_unref(pkt);
@@ -1846,6 +1855,7 @@ public:
                 err = "Prepared segment does not start at a keyframe";
                 return false;
             }
+            fillVideoDuration(packet_, input_->streams[videoIndex_]->avg_frame_rate, sourceTb);
             av_packet_rescale_ts(packet_, sourceTb, outputTb);
             const int64_t offset = secToTs(baseSec_, outputTb);
             packet_->pts += offset;

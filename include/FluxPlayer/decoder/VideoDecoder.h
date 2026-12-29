@@ -90,8 +90,11 @@ public:
      */
     bool prepareFrame(AVFrame* srcFrame, Frame& dstFrame);
 
+    /// 当前输入打开时的选择。设备不可用、格式协商失败或重建软解均不改变它。
+    bool hardwareRequested() const { return hardwareRequested_; }
+
     /** @brief 是否正在使用硬件加速解码 */
-    bool isHWAccelActive() const { return m_hwDeviceCtx != nullptr; }
+    bool isHWAccelActive() const { return m_hwDeviceCtx && !softwareOutput_; }
 
     /** @brief 获取当前硬件加速设备类型，未启用时返回 AV_HWDEVICE_TYPE_NONE */
     AVHWDeviceType getHWDeviceType() const;
@@ -110,6 +113,9 @@ public:
     bool disableHardwareAcceleration();
 
 private:
+    bool hardwareRequested_ = false;
+    bool softwareOutput_ = false; // 仅解码线程跟踪协商结果，保留设备引用供后续格式切换使用
+    bool openCodec(const AVCodecParameters* codecParams, AVRational timeBase, bool tryHardware);
     int lastResult_ = 0;
     AVCodecContext* m_codecCtx;     ///< 视频解码器上下文
     SwsContext* m_swsCtx;           ///< 图像格式转换上下文（延迟初始化）

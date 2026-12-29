@@ -222,12 +222,12 @@
     </g>
 
     <g id="offline-tools">
-      <a class="tool" href="mockup_merge.svg" aria-label="合并视频">
+      <a class="tool" href="mockup_merge.svg" aria-label="合并/剪切视频">
         <rect x="117" y="514" width="295" height="66" rx="9" stroke="#36588a" fill="#0f2241"/>
-        <g transform="translate(211 547)" stroke="#68caff" stroke-width="2.1">
+        <g transform="translate(190 547)" stroke="#68caff" stroke-width="2.1">
           <path d="M-14-10H-9Q-5-10-3-5T3 0H14M-14 10H-9Q-5 10-3 5T3 0M9-5L14 0L9 5"/>
         </g>
-        <text x="242" y="554" font-size="18" font-weight="500">合并视频</text>
+        <text x="221" y="554" font-size="18" font-weight="500">合并/剪切视频</text>
       </a>
       <a class="tool" href="mockup_super_resolution.svg" aria-label="视频超分辨率">
         <rect x="430" y="514" width="295" height="66" rx="9" stroke="#594593" fill="#1b1b40"/>

@@ -186,13 +186,16 @@ void PlaybackHost::populateStats(PlayerStats& stats) const {
         // 统计面板展示的是渲染器当前实际画面来源，而不是仅依据配置项推断。
         // 这样硬件互操作已初始化、但当前帧因格式变化走了软件路径时，
         // “Hardware/Zero-copy” 会立即变为未启用，避免给排障造成误导。
+        stats.videoFramePresented = videoFramePresented_;
+        stats.hardwareDecodeFallback = decodeFallback_;
         stats.hardwareInteropReady = renderer_->isHardwareInteropReady();
-        stats.hardwareFrameActive = renderer_->isHardwareFrameActive();
-        stats.zeroCopyActive =
-            stats.hardwareInteropReady && stats.hardwareFrameActive;
-        stats.hardwareBackend = renderer_->hardwareBackendName();
-        stats.hardwareDevice = renderer_->hardwareDeviceName();
-        stats.zeroCopyMode = renderer_->zeroCopyModeName();
+        stats.hardwareFrameActive = videoFramePresented_ && renderer_->isHardwareFrameActive();
+        stats.zeroCopyActive = stats.hardwareInteropReady && stats.hardwareFrameActive;
+        if (stats.hardwareFrameActive) {
+            stats.hardwareBackend = renderer_->hardwareBackendName();
+            stats.hardwareDevice = renderer_->hardwareDeviceName();
+            stats.zeroCopyMode = renderer_->zeroCopyModeName();
+        }
     }
 }
 
@@ -435,6 +438,14 @@ int64_t PlaybackHost::renderVideoFrame(double& lastFrameTime, HistoryThumbnail& 
             if (renderer_->renderFrame(avFrame, colorInfo)) {
                 // 只有画面真正提交后才推进最后渲染 PTS，避免互操作异常时
                 // 进度条继续前进而画面停在旧帧。
+                videoFramePresented_ = true;
+                // 以本次成功提交的画面为准，预览解码和用户之后修改的开关不影响主播放。
+                const bool fallback = player_.session_.videoDecoder_->hardwareRequested() &&
+                                      !renderer_->isHardwareFrameActive();
+                if (fallback != decodeFallback_) {
+                    decodeFallback_ = fallback;
+                    toastManager_->setDecodeFallback(fallback);
+                }
                 player_.lastRenderedPTS_.store(framePTS);
                 thumbnail.offer(avFrame, framePTS);
                 if (presentSeekFrame && player_.seekFirstFrameStartNs_.compare_exchange_strong(seekStarted, 0)) {
@@ -694,6 +705,9 @@ void PlaybackHost::takeScreenshot() {
 
 bool PlaybackHost::initRenderer() {
     glfwMakeContextCurrent(window_->getGLFWWindow());
+    videoFramePresented_ = false;
+    decodeFallback_ = false;
+    toastManager_->setDecodeFallback(false);
     // 创建渲染器；旧硬件引用先在当前 GL 上下文释放。
     renderer_.reset();
     renderer_ = std::make_unique<GLRenderer>();

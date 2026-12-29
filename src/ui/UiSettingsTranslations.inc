@@ -79,7 +79,7 @@
     {"Select Download Directory", "选择下载目录"},
     {"Select Media File", "选择媒体文件"},
     {"Media Files", "媒体文件"},
-    {"Select Videos to Merge", "选择要合并的视频"},
+    {"Select videos to merge or trim", "选择要合并或剪切的视频"},
     {"Video Files", "视频文件"},
     {"Cancel export", "取消导出"},
     {"Cancel this task and return home after cleanup?", "是否取消此任务，并在清理完成后返回首页？"},

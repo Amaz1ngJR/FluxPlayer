@@ -2,11 +2,11 @@
  * @file MergeScreen.h
  * @brief 多视频合并与片段截取界面（共享 UiContext，复用 HomeScreen 过场界面模式）
  *
- * 用户在 HomeScreen 点击「MERGE VIDEOS」后进入本界面，可：
+ * 用户在 HomeScreen 点击「MERGE / TRIM」后进入本界面，可：
  * - 添加多个本地视频文件（按钮多选 / 拖放追加），每次添加生成一个独立片段（Clip）
  * - 拖拽调序、删除单个片段、清空
  * - 选中片段后在右侧用 IN/OUT 滑块设置截取范围，并实时预览入点/出点画面
- * - 一键合并：调用 VideoMerger 按顺序裁剪拼接，输出到 Config::recordDir
+ * - 导出片段或开始合并：调用 VideoMerger 按顺序裁剪拼接，输出到 Config::recordDir
  *
  * 片段是合并时间线的基本单位（不是「文件」）：同一文件可多次添加，各自独立范围。
  *

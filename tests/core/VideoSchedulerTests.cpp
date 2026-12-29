@@ -30,6 +30,14 @@ TEST(Video_EarlyFrameWaits) {
     CHECK(r.waitSeconds > 0.4 && r.waitSeconds <= 0.5);
 }
 
+TEST(Video_WaitUsesWallTimeAtPlaybackRate) {
+    auto in = base(10.08, 10.0);
+    in.playbackRate = 4.0;
+    CHECK(std::abs(VS::decide(in).waitSeconds - 0.018) < 1e-6);
+    in.playbackRate = 0.5;
+    CHECK(std::abs(VS::decide(in).waitSeconds - 0.158) < 1e-6);
+}
+
 TEST(Video_SeekPresentationIgnoresSyncRules) {
     auto in = base(30.0, 0.0);  // 目标帧远在未来
     in.presentingSeek = true;

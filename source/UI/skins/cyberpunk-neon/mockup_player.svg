@@ -89,36 +89,42 @@
     <text x="18" y="28" font-size="17" font-weight="bold">Playback statistics</text>
     <text x="314" y="27" text-anchor="end" fill="#00E8FF">Playing</text>
     <path d="M329 17L339 27M329 27L339 17" stroke="#B8CAE3" stroke-width="1.6"/>
-    <path d="M18 81H342M18 113H342M18 145H342" stroke="#5A8CBE" stroke-opacity=".22"/>
+    <path d="M96 86H341M96 115.6H341M96 145H341" stroke="#5A8CBE" stroke-opacity=".22"/>
     <path d="M18 212H342M18 302H342M18 378H342M18 460H342" stroke="#A855FF" stroke-opacity=".35"/>
     <g fill="#B8CAE3">
       <text x="18" y="66">System network</text>
-      <text x="342" y="66" text-anchor="end">Last 30 seconds</text>
-      <text x="47" y="171">Upload</text>
-      <text x="47" y="198">Receive</text>
+      <text x="342" y="66" text-anchor="end">30 s · Log scale</text>
+      <g text-anchor="end" font-size="13">
+        <text x="88" y="83" font-size="12">Peak</text>
+        <text x="88" y="97">1.70 MB/s</text>
+        <text x="88" y="120">40 KB/s</text>
+        <text x="88" y="149">0</text>
+      </g>
+      <text x="47" y="171">Upload now</text>
+      <text x="47" y="198">Receive now</text>
       <text x="18" y="236">FluxPlayer</text>
       <text x="342" y="236" text-anchor="end">100% = 1 core</text>
       <text x="47" y="261">Memory (RSS)</text>
       <text x="47" y="288">CPU</text>
       <g text-anchor="end">
-        <text x="342" y="171">KB/s</text><text x="342" y="198">MB/s</text>
+        <text x="342" y="171">KB/s</text><text x="342" y="198">KB/s</text>
         <text x="342" y="261">MB</text><text x="342" y="288">%</text>
       </g>
     </g>
     <g fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-width="2">
-      <path d="M19 144L30 144L41 143L52 142L63 144L74 144L86 144L97 142L108 141L119 142L130 144L141 143L152 143L163 142L174 144L185 144L197 143L208 141L219 142L230 144L241 143L252 142L263 143L274 142L285 144L297 144L308 142L319 144L330 143L341 143" stroke="#FFAA28"/>
-      <path d="M19 138L30 136L41 132L52 102L63 94L74 95L86 92L97 108L108 132L119 140L130 139L141 136L152 131L163 113L174 108L185 112L197 130L208 134L219 139L230 128L241 98L252 83L263 86L274 94L285 111L297 126L308 101L319 92L330 98L341 107" stroke="#3295FF"/>
+      <path d="M96 134L104.4 145L112.9 136.3L121.3 86L129.8 111.2L138.2 127.6L146.7 130.8L155.1 123L163.6 132.2L172 101L180.5 86.1L188.9 139.5L197.4 145L205.8 132.2L214.3 126L222.7 125.3L231.2 136.3L239.6 123L248.1 113.1L256.5 86L265 126.7L273.4 134L281.9 116.4L290.3 125.3L298.8 126.7L307.2 134L315.7 134L324.1 129.6L332.6 129.6L341 136.3" stroke="#FFAA28"/>
+      <path d="M96 139.5L104.4 145L112.9 136.3L121.3 119.2L129.8 121.6L138.2 130.8L146.7 136.3L155.1 88.1L163.6 120.1L172 115.5L180.5 117.3L188.9 139.5L197.4 145L205.8 128.5L214.3 124.7L222.7 87.8L231.2 117.8L239.6 107.1L248.1 107L256.5 120.9L265 130.8L273.4 139.5L281.9 106.3L290.3 86L298.8 123.5L307.2 123.5L315.7 124.1L324.1 120.1L332.6 119.8L341 125.3" stroke="#3295FF"/>
       <path d="M27 174V159M20 166L27 159L34 166" stroke="#FFAA28"/>
       <path d="M27 185V200M20 193L27 200L34 193" stroke="#3295FF"/>
       <rect x="20" y="249" width="14" height="14" rx="3" stroke="#EAF8FF"/>
       <rect x="24" y="253" width="6" height="6" rx="1" stroke="#EAF8FF"/>
       <path d="M23 246V249M27 246V249M31 246V249M23 263V266M27 263V266M31 263V266M17 252H20M17 256H20M17 260H20M34 252H37M34 256H37M34 260H37M17 283H22L25 275L30 291L33 283H37" stroke="#EAF8FF" stroke-width="1.6"/>
     </g>
-    <circle cx="341" cy="143" r="2.6" fill="#FFAA28"/>
-    <circle cx="341" cy="107" r="2.6" fill="#3295FF"/>
+    <circle cx="341" cy="136.3" r="2.6" fill="#FFAA28"/>
+    <circle cx="341" cy="125.3" r="2.6" fill="#3295FF"/>
     <g font-size="17" text-anchor="end">
-      <text x="269" y="172" fill="#FFAA28">9.66</text>
-      <text x="269" y="199" fill="#3295FF">1.22</text>
+      <text x="269" y="172" fill="#FFAA28">2.00</text>
+      <text x="269" y="199" fill="#3295FF">11.0</text>
       <text x="269" y="262">157.4</text>
       <text x="269" y="289">12.3</text>
     </g>

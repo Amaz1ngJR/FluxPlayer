@@ -49,6 +49,8 @@ private:
     std::unique_ptr<Window> ownedWindow_;
     Window* window_ = nullptr;
     std::unique_ptr<GLRenderer> renderer_;
+    bool videoFramePresented_ = false;
+    bool decodeFallback_ = false;
     Controller* controller_ = nullptr;
     KeyMap::SeekBatch seekBatch_;
     int shortcutStep_ = KeyMap::kDefaultStep;

@@ -66,6 +66,8 @@ struct PlayerStats {
 
     // “链路就绪”与“当前帧启用”必须分开：前者表示平台互操作初始化成功，
     // 后者才表示正在显示的画面确实来自硬件 surface，没有经过 CPU 像素上传。
+    bool videoFramePresented = false;
+    bool hardwareDecodeFallback = false;
     bool hardwareInteropReady = false;
     bool hardwareFrameActive = false;
     bool zeroCopyActive = false;
@@ -278,6 +280,7 @@ public:
     /// 整片已驻留时返回剩余时长，否则按待解码包估计前向缓存（秒）。
     double getBufferedDuration(double current) const;
     std::shared_ptr<const class Mp4CacheData> cachedInput() const;
+    std::shared_ptr<const struct WebPreviewSource> webPreviewSource() const;
 
     /**
      * 获取播放器统计信息

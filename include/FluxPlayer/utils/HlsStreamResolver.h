@@ -30,7 +30,7 @@ struct HlsSeekIndex {
 
     static HlsSeekIndex parse(const std::string& playlist, const std::string& url, double expectedDuration,
                               const std::string& effectiveUrl = {});
-    std::string playlistAt(double relativeTarget, double& segmentStart) const;
+    std::string playlistAt(double relativeTarget, double& segmentStart, bool singleSegment = false) const;
 };
 
 // Parse actual master-playlist variants into the player's existing quality

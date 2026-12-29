@@ -19,18 +19,23 @@ inline constexpr auto device = AV_HWDEVICE_TYPE_NONE;
 inline constexpr auto pixelFormat = AV_PIX_FMT_NONE;
 #endif
 
+inline bool supportsDevice(const AVCodec* codec) {
+    if (!codec || device == AV_HWDEVICE_TYPE_NONE) return false;
+    for (int i = 0; ; ++i) {
+        const auto* cfg = avcodec_get_hw_config(codec, i);
+        if (!cfg) return false;
+        if (cfg->device_type == device && cfg->pix_fmt == pixelFormat &&
+            (cfg->methods & AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX)) return true;
+    }
+}
+
 inline const AVCodec* decoder(AVCodecID id) {
     if (device == AV_HWDEVICE_TYPE_NONE) return nullptr;
     // 同一格式可能有多个实现，默认解码器（如 libdav1d）不一定支持目标设备。
     void* it = nullptr;
     while (const auto* codec = av_codec_iterate(&it)) {
         if (codec->id != id || !av_codec_is_decoder(codec)) continue;
-        for (int i = 0; ; ++i) {
-            const auto* cfg = avcodec_get_hw_config(codec, i);
-            if (!cfg) break;
-            if (cfg->device_type == device && cfg->pix_fmt == pixelFormat &&
-                (cfg->methods & AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX)) return codec;
-        }
+        if (supportsDevice(codec)) return codec;
     }
     return nullptr;
 }

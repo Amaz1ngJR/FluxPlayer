@@ -4,7 +4,7 @@
   <defs>
     <style>
       text { font: 17px "PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif; fill: #ecf5ff }
-      .title { font-size: 34px; font-weight: 600; letter-spacing: 4px }
+      .title { font-size: 34px; font-weight: 600; letter-spacing: 1px }
       .section { font-size: 21px; font-weight: 600; letter-spacing: 1px }
       .file { font-size: 18px; font-weight: 500 }
       .mono,.code,.digit { font-family: "SF Mono",Menlo,Consolas,monospace; font-variant-numeric: tabular-nums }
@@ -205,7 +205,7 @@
     <g id="header">
     <path d="M349 68H492L504 56H561M401 77H501L513 65H534" stroke="#187da4" stroke-width="1.5"/><circle cx="349" cy="68" r="3" fill="#11dfff"/>
     <path d="M1091 68H948L936 56H879M1039 77H939L927 65H906" stroke="#7744bf" stroke-width="1.5"/><circle cx="1091" cy="68" r="3" fill="#c982ff"/>
-    <use xlink:href="#merge" transform="translate(626 60) scale(1.2)" stroke="none"/><text x="749" y="72" class="title" text-anchor="middle">合并视频</text>
+    <use xlink:href="#merge" transform="translate(592 60) scale(1.2)" stroke="none"/><text x="743" y="72" class="title" text-anchor="middle">合并/剪切视频</text>
     <circle cx="79" cy="65" r="5" fill="#53efc1"/><text x="97" y="71" class="mint">正在合并</text>
     <text x="1374" y="70" class="muted" text-anchor="end">6 个片段　·　1.86 GB</text>
     </g>

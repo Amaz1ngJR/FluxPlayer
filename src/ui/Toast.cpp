@@ -40,6 +40,23 @@ void ToastManager::show(const ToastMessage& msg) {
     }
 }
 
+void ToastManager::setDecodeFallback(bool active) {
+    if (hasDecodeFallbackNotice()) activeToasts_.erase(activeToasts_.begin());
+    if (!active) return;
+    ActiveToast toast;
+    toast.message = {ToastType::Warning, "Switched to software decoding",
+                     translateUi("Hardware decoding is unavailable for this video."), {}, 4.0f};
+    toast.decodeFallback = true;
+    toast.remainingTime = toast.message.duration + kFadeInDuration;
+    toast.alpha = 0.0f;
+    if (activeToasts_.size() >= kMaxToasts) {
+        if (pendingToasts_.size() < kMaxPendingToasts)
+            pendingToasts_.insert(pendingToasts_.begin(), activeToasts_.back().message);
+        activeToasts_.pop_back();
+    }
+    activeToasts_.insert(activeToasts_.begin(), std::move(toast));
+}
+
 void ToastManager::update(float deltaTime) {
     for (auto& toast : activeToasts_) {
         toast.remainingTime -= deltaTime;

@@ -258,13 +258,15 @@ local badgeWidth = 92
 local function pipeline_badges(c, stats, x, y)
     local gap = 4
     local hw = (badgeWidth-gap)/2
-    local function badge(left, top, w, label, active)
-        local ink = active and "accentPrimary" or "#9099A9"
+    local function badge(left, top, w, label, active, warning)
+        local ink = warning and "stateWarning" or active and "accentPrimary" or "#9099A9"
         c.rect(left,top,w,17,ink,active and .12 or .08,false,4)
         c.rect(left,top,w,17,ink,active and .40 or .20,true,4)
         c.add("text",left,top,w,17,{content=ui.tr(label),size=13,color=ink,textAlign="center"})
     end
-    badge(x,y,hw,"HW D",stats.hardware=="true")
+    local ready = stats.framePresented=="true"
+    badge(x,y,hw,ready and (stats.hardware=="true" and "HW D" or "SW D") or "--",
+        ready,stats.decodeFallback=="true")
     -- Playback and packet remuxing do not run a video encoder.
     badge(x+hw+gap,y,hw,"HW E",false)
     badge(x,y+19,badgeWidth,"ZERO-COPY",stats.zeroCopy=="true")
@@ -711,6 +713,7 @@ local function stats_panel(width,height,p,stats)
         if not bytes or bytes<0 then return "--","KB/s" end
         local rate,unit=bytes/1000,"KB/s"
         if rate>=1000 then rate,unit=rate/1000,"MB/s" end
+        if rate>=1000 then rate,unit=rate/1000,"GB/s" end
         return string.format(rate<10 and "%.2f" or "%.1f",rate),unit
     end
     local function metric(y,name,value,unit,color)
@@ -719,17 +722,42 @@ local function stats_panel(width,height,p,stats)
         label(unit,277,y,65,16,muted,"right")
     end
     label(ui.tr("System network"),18,61,174,16,muted)
-    label(ui.tr("Last 30 seconds"),196,61,146,14,muted,"right")
-    for i=0,2 do c.rect(18,81+32*i,W-36,1,"lineSubtle",1,false,0) end
-    local peak=1
-    for _,v in ipairs(history) do peak=math.max(peak,tonumber(v.up),tonumber(v.down)) end
+    label(ui.tr("30 s · Log scale"),196,61,146,14,muted,"right")
+    -- Both directions use bytes/s. log(1 + KB/s) keeps zero on the baseline
+    -- and leaves room for smaller transfers after a burst of buffered video.
+    local peak=0
+    for _,v in ipairs(history) do
+        peak=math.max(peak,tonumber(v.up) or 0,tonumber(v.down) or 0)
+    end
+    local left,right,top,bottom=96,341,86,145
+    local ceiling=math.max(10000,peak)
+    local span=math.log(1+ceiling/1000)
+    local function graphY(bytes)
+        return bottom-(bottom-top)*math.log(1+bytes/1000)/span
+    end
+    local function tick(bytes,caption,offset)
+        local y=graphY(bytes)
+        label(caption,14,y+(offset or 0),left-22,13,muted,"right")
+        c.rect(left,y,right-left,1,"lineSubtle",1,false,0)
+    end
+    -- On idle links the minimum axis range is not an observed peak.
+    local value,unit=speed(ceiling)
+    label(ui.tr(ceiling==peak and "Peak" or "Axis limit"),14,top-7,left-22,12,muted,"right")
+    tick(ceiling,value.." "..unit,7)
+    -- Snap the middle guide to a round rate, then place it on the same scale as the samples.
+    local midKB=math.sqrt(1+ceiling/1000)-1
+    local step=10^math.floor(math.log(midKB,10))
+    midKB=math.floor(midKB/step+.5)*step
+    tick(midKB*1000,midKB>=1000 and string.format("%.0f MB/s",midKB/1000)
+        or string.format("%.0f KB/s",midKB))
+    tick(0,"0")
     local function graph(key,color)
         local px,py
         for i,v in ipairs(history) do
             local rate=tonumber(v[key])
-            local x=341-(#history-i)*322/29
+            local x=right-(#history-i)*(right-left)/29
             if rate and rate>=0 then
-                local y=145-62*rate/peak
+                local y=graphY(rate)
                 if px then c.line(px,py,x,y,color,2.3) end
                 px,py=x,y
                 if i==#history then c.dot(x,y,2.6,color) end
@@ -747,8 +775,8 @@ local function stats_panel(width,height,p,stats)
     arrow(166,-1,orange); arrow(193,1,blue)
     local up,upUnit=speed(tonumber(latest.up))
     local down,downUnit=speed(tonumber(latest.down))
-    metric(166,"Upload",up,upUnit,orange)
-    metric(193,"Receive",down,downUnit,blue)
+    metric(166,"Upload now",up,upUnit,orange)
+    metric(193,"Receive now",down,downUnit,blue)
     divider(212)
     label("FluxPlayer",18,231,145,16,muted)
     label(ui.tr("100% = 1 core"),164,231,178,14,muted,"right")
@@ -799,10 +827,13 @@ local function stats_panel(width,height,p,stats)
         label(ui.tr(key),18,y,90,15,muted)
         label(value,112,y,230,15,text,"right")
     end
-    detail(480,"Decoder",ui.tr(stats.hardware=="true" and "Hardware" or "Software").." · "..(stats.backend or ""))
-    detail(507,"Device",stats.device or "--")
+    local ready = stats.framePresented=="true"
+    local decoder = stats.hardware=="true" and stats.backend
+        or ui.tr(stats.decodeFallback=="true" and "Software (fallback)" or "Software decode")
+    detail(480,"Decoder",ready and decoder or "--")
+    detail(507,"Device",ready and stats.device or "--")
     detail(534,"Zero-copy",ui.tr(stats.zeroCopy=="true" and "Active" or "Inactive"))
-    detail(561,"Path",stats.path or "--")
+    detail(561,"Path",stats.zeroCopy=="true" and stats.path or "--")
     return c.finish()
 end
 
@@ -842,6 +873,13 @@ local function render_player()
         local pw = math.min(240, 135*ratio, dockW-16)
         local px = math.max(8, math.min(dockW-pw-8, seekX+seekW*preview-pw/2))
         c.add("image", px, 792-pw/ratio, pw, pw/ratio, {path="texture:seekPreview"})
+        if p.seekPreviewFallback=="true" then
+            local w = math.min(180, dockW-16)
+            local x = math.max(8, math.min(dockW-w-8, px+(pw-w)/2))
+            c.rect(x,772,w,20,"bgPanel",.94,false,4)
+            c.add("text",x,772,w,20,{content=ui.tr("Preview: software fallback"),
+                size=12,color="stateWarning",textAlign="center"})
+        end
     end
     c.rect(seekX, seekY-3, seekW, 6, "lineSubtle", 1, false, 3)
     for _, range in ipairs(ui.getData("cachedRanges") or {}) do
@@ -1273,7 +1311,7 @@ local function mediaPanel(c,x,y,w,h,s,input)
 
     local toolY,toolH=y+h*.599,h*.109
     local bw=(w-18*z)/2
-    for i,name in ipairs({"Merge videos",w<375 and "Upscale video" or "Video super resolution"}) do
+    for i,name in ipairs({"Merge / Trim",w<375 and "Upscale video" or "Video super resolution"}) do
         local merge=i==1
         local left=merge and x or x+w-bw
         local hovered=over(input,left,toolY,bw,toolH)
@@ -1283,6 +1321,7 @@ local function mediaPanel(c,x,y,w,h,s,input)
         local mid=toolY+toolH/2
         local caption=ui.tr(name)
         local fs=math.max(14,25*s)
+        if merge then fs=math.min(fs,(bw-42*z)/7) end
         local textW=math.min(bw-76*z,utf8.len(caption)*fs*(#caption>utf8.len(caption) and .7 or .34))
         local iconX=left+(bw-textW)/2-18*z
         local line=glyph(c,iconX,mid,z,color)
@@ -1535,13 +1574,14 @@ local function mergeHeader(c,m,x,y,w)
             c.dot(x+w/2+side*370*s,y+8*s,3*s,side<0 and cyan or violet)
         end
     end
-    if w>440 then
-        mergeIcon(c,x+w/2-98*z,y,z*1.14)
-        label(c,ui.tr("Merge videos"),x+w/2-75*z,y,198*z,42*z,white,"center")
+    local showTitle=w>440
+    if showTitle then
+        mergeIcon(c,x+w/2-128*z,y,z*1.14)
+        label(c,ui.tr("Merge / Trim"),x+w/2-104*z,y,254*z,34*z,white,"center")
     end
     if m.running then
         c.dot(x+8,y,5*z,"#55ECC0")
-        label(c,ui.tr(m.d.probing=="true" and "Probing clips" or "Merging"),x+21,y,150*z,21*z,"#55ECC0")
+        label(c,ui.tr(m.d.probing=="true" and "Probing clips" or m.single and "Exporting" or "Merging"),x+21,y,150*z,21*z,"#55ECC0")
     else
         local bw=math.max(104,142*s)
         local bh=math.max(28,42*s)
@@ -1555,8 +1595,10 @@ local function mergeHeader(c,m,x,y,w)
     local bytes=m.bytes
     local size=bytes>=1073741824 and string.format("%.2f GB",bytes/1073741824)
         or bytes>0 and string.format("%.1f MB",bytes/1048576) or ""
-    local count=string.format(ui.tr("%d clips"),#m.clips)
-    label(c,count..(size~="" and "   ·   "..size or ""),x+w-225*z,y,225*z,20*z,muted,"right")
+    local count=m.single and ui.tr("1 clip") or string.format(ui.tr("%d clips"),#m.clips)
+    local space=math.min(225*z,showTitle and w/2-160*z or w-112)
+    if space<210*z then size="" end
+    label(c,count..(size~="" and "   ·   "..size or ""),x+w-space,y,space,20*z,muted,"right")
 end
 
 local function mergeQueue(c,m,x,y,w,h)
@@ -1571,7 +1613,7 @@ local function mergeQueue(c,m,x,y,w,h)
         c.dot(lx,mid+i*7*z,1.7*z,cyan)
         c.rect(lx+6*z,mid+i*7*z-1,16*z,2,cyan)
     end
-    label(c,ui.tr(m.running and "Merge queue" or "Clip list"),lx+34*z,mid,w*.41,26*z,white)
+    label(c,ui.tr(m.queueTitle),lx+34*z,mid,w*.41,26*z,white)
     if m.running then
         label(c,string.format(ui.tr("Done %d / %d"),m.done,#m.clips),right-140*z,mid,140*z,19*z,muted,"right")
     else
@@ -1913,7 +1955,7 @@ local function mergeSettings(c,m,x,y,w,h)
             c.add("numberInput",left+textW,yy-11,stride-textW-7,22,{id=f[2],value=tonumber(f[3]),size=14,
                 min=i==3 and 1 or 2,max=i==3 and 10000 or 16384,background="#091328",border="#344C72",textColor=white,rounding=4})
         end
-    elseif original then
+    elseif original and not m.single then
         label(c,ui.tr("Mixed resolutions may be incompatible with other players."),x+(narrow and 0 or .145*w),
             narrow and y+172 or y+h-11*z,w*.85,15*z,"stateWarning")
     end
@@ -1931,7 +1973,7 @@ local function mergeFooter(c,m,x,y,w,h)
     local clock=glyph(c,x,mid,z,cyan)
     c.rect(x+z,mid-10*z,20*z,20*z,cyan,1,true,10*z,1.6)
     clock(11,-5,11,0,15,2)
-    label(c,ui.tr("Merged length").."   "..mergeTime(m.duration,m.duration%1>.001),x+31*z,mid,(narrow and w-bw-34*z or w*.184),19*z,white)
+    label(c,ui.tr(m.single and "Clip length" or "Merged length").."   "..mergeTime(m.duration,m.duration%1>.001),x+31*z,mid,(narrow and w-bw-34*z or w*.184),19*z,white)
     local dx=narrow and x or x+w*.224
     local dy=narrow and y-18 or mid
     if not narrow then c.rect(dx-40*z,mid-16*z,1,32*z,"#374A68") end
@@ -1941,25 +1983,27 @@ local function mergeFooter(c,m,x,y,w,h)
     label(c,ui.tr("Output folder").."    "..m.d.outputDir,dx+30*z,dy,(narrow and w or w-bw-w*.224)-39*z,18*z,muted)
     local bx=x+w-bw
     local cancel=m.d.cancelling=="true"
-    local enabled=m.running and not cancel or not m.running and #m.clips>=2
+    local enabled=m.running and not cancel or not m.running and #m.clips>0
     local hover=over(m.mouse,bx,mid-bh/2,bw,bh)
     if m.running then
         c.rect(bx,mid-bh/2,bw,bh,hover and "#461B37" or "#26172F",1,false,7)
         c.rect(bx,mid-bh/2,bw,bh,"#9B506B",1,true,7)
         c.rect(bx+bw*.18,mid-7*z,14*z,14*z,"#FF91AB",1,false,3)
-        label(c,ui.tr(cancel and "Cancelling…" or "Cancel merge"),bx+bw*.26,mid,bw*.68,21*z,"#FF98AC","center")
+        label(c,ui.tr(cancel and "Cancelling…" or m.single and "Cancel export" or "Cancel merge"),bx+bw*.26,mid,bw*.68,21*z,"#FF98AC","center")
     else
         c.add("rectGradient",bx,mid-bh/2,bw,bh,{colorTop=enabled and (hover and "#94FAFF" or "#4AF4FF") or "#405675",
             colorBottom=enabled and "#00C9FB" or "#273A5B",direction="horizontal",rounding=8})
         local ink=enabled and "#03182A" or muted
         mergeIcon(c,bx+bw*.22,mid,z*.8,ink)
-        label(c,ui.tr("Start merge"),bx+bw*.3,mid,bw*.62,23*z,ink,"center")
+        label(c,ui.tr(m.single and "Export clip" or "Start merge"),bx+bw*.3,mid,bw*.62,23*z,ink,"center")
     end
     if enabled then c.hit(m.running and "mergeCancel" or "mergeStart",nil,bx,mid-bh/2,bw,bh) end
 end
 
 local function mergeModel(d,clips)
     local m={d=d,clips=clips,running=d.phase=="merging",duration=0,bytes=0,done=0,mouse=ui.getInput()}
+    m.single=#clips==1
+    m.queueTitle=m.running and (m.single and "Export queue" or "Merge queue") or "Clip list"
     for i,e in ipairs(clips) do
         e.length=math.max(0,tonumber(e.endSec)-tonumber(e.startSec))
         e.trimmed=tonumber(e.startSec)>0 or tonumber(e.endSec)<tonumber(e.durationSec)
@@ -2198,10 +2242,12 @@ local function render_merge()
         local w,h=math.min(660,width-20),math.min(280,height-16)
         local x,y=(width-w)/2,(height-h)/2
         shell(c,x,y,w,h,.6,true)
-        label(c,ui.tr(done and "MERGE COMPLETE" or "MERGE FAILED"),x,y+h*.2,w,29,done and "#55ECC0" or "stateError","center")
+        local title=done and "MERGE COMPLETE" or "MERGE FAILED"
+        if m.single then title=done and "Export complete" or "Export failed" end
+        label(c,ui.tr(title),x,y+h*.2,w,29,done and "#55ECC0" or "stateError","center")
         label(c,done and d.resultPath or d.error,x+20,y+h*.4,w-40,18,white,"center")
         label(c,d.resultHint,x+20,y+h*.55,w-40,16,muted,"center")
-        action(c,"mergeAgain",nil,x+22,y+h*.72,w*.56-28,36,ui.tr("MERGE AGAIN"),cyan)
+        action(c,"mergeAgain",nil,x+22,y+h*.72,w*.56-28,36,ui.tr(m.single and "Back to editor" or "MERGE AGAIN"),cyan)
         action(c,"mergeBack",nil,x+w*.56,y+h*.72,w*.44-22,36,ui.tr("BACK HOME"),muted)
         return c.finish()
     end
@@ -2212,7 +2258,7 @@ local function render_merge()
     if small then
         local tab=state.get("mergeTab") or "clips"
         if state.get("mergePhase")~=d.phase then tab=m.running and "detail" or "clips";state.set("mergeTab",tab) end
-        local tabs={{"clips",m.running and "Merge queue" or "Clip list"},{"detail",m.running and "Progress" or "Trim clip"},
+        local tabs={{"clips",m.queueTitle},{"detail",m.running and "Progress" or "Trim clip"},
                     {"output",m.running and "Pipeline" or "Output settings"}}
         for i,v in ipairs(tabs) do
             action(c,"setUiState",{key="mergeTab",value=v[1]},side+(i-1)*(w+6)/3,y,(w-12)/3,27,
@@ -2514,7 +2560,9 @@ local function settingsBody(c,page,x,y,w,h,status,input)
             local stacked=r.type~="bool" and r.type~="action" and (narrow or r.type=="text")
             local hint=r.hint or ""
             if r.key=="hwaccel" then
-                local current=status.device~="" and status.device and (status.device.." · "..status.backend) or ui.tr("Software")
+                local current=status.framePresented~="true" and ui.tr("Waiting for the first frame")
+                    or status.device~="" and status.device and (status.device.." · "..status.backend)
+                    or ui.tr(status.decodeFallback=="true" and "Software (fallback)" or "Software decode")
                 hint=ui.tr("Next video or task")
                 if status.playingVideo=="true" then hint=ui.tr("In use").."  "..current.."    /    "..hint end
             elseif r.key=="uiVisible" then hint=ui.tr("Applied on next launch.")

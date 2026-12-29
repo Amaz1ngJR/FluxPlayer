@@ -802,7 +802,8 @@ bool Player::selectVideoFrame(Frame& selectedFrame, int64_t seekStarted, bool pr
         input.rebaseLag = LiveLatencyTracker::kMaxBacklog;
         const auto result = VideoScheduler::decide(input);
         if (result.decision == FrameDecision::Wait) {
-            waitSeconds = result.waitSeconds;
+            // 已有到期帧时直接提交，不能为下一张尚未到期的帧休眠。
+            waitSeconds = selected ? 0.0 : result.waitSeconds;
             break;
         }
         // 换代后放弃整轮旧候选，不用旧时钟判定消费新队列。
@@ -842,6 +843,8 @@ bool Player::probeWithoutWindow(const std::string& filePath) {
         double wait = 0.0;
         if (selectVideoFrame(frame, 0, false, last, wait)) {
             if (frame.getPTS() <= last) break;
+            if (!frames) std::printf("PROBE firstFrame format=%s\n",
+                av_get_pix_fmt_name(static_cast<AVPixelFormat>(frame.getAVFrame()->format)));
             last = frame.getPTS();
             session_.clockController_->avSync()->updateVideoClock(last);
             ++frames;
@@ -1081,6 +1084,11 @@ double Player::getDuration() const {
 
 std::shared_ptr<const Mp4CacheData> Player::cachedInput() const {
     return session_.demuxWorker_ ? session_.demuxWorker_->cachedInput() : nullptr;
+}
+
+std::shared_ptr<const WebPreviewSource> Player::webPreviewSource() const {
+    if (!canSeekMedia() || audioOnly_ || !session_.demuxWorker_) return {};
+    return session_.demuxWorker_->webPreviewSource();
 }
 
 double Player::getBufferedDuration(double current) const {
@@ -1718,7 +1726,7 @@ bool Player::shouldDropFrameForSpeed(const AVFrame* avFrame, double rate) {
 #endif
 
     // 判断是否启用高倍数抽帧：本地文件 + 硬件加速 + 高倍数（>=2x）
-    bool hwAccelEnabled = Config::getInstance().read(&Config::Settings::hwaccel);
+    const bool hwAccelEnabled = avFrame->format == AV_PIX_FMT_VIDEOTOOLBOX || avFrame->format == AV_PIX_FMT_D3D11;
     bool useHighSpeedSkip = isLocalFile_ && hwAccelEnabled && (rate >= 2.0);
 
     // 调试日志：首次8倍速时打印条件

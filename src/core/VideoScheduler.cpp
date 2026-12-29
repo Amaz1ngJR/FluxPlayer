@@ -30,7 +30,9 @@ Result decide(const Input& in) {
     // 3) 尚未到显示时间：等待。
     if (!in.presentingSeek && pts > in.masterClock + in.presentThreshold) {
         out.decision = FrameDecision::Wait;
-        out.waitSeconds = std::max(0.0, pts - in.masterClock - 0.002);
+        // 时间戳差是媒体时间，倍速播放时换算为真实等待时长。
+        const double rate = in.playbackRate > 0.0 ? in.playbackRate : 1.0;
+        out.waitSeconds = std::max(0.0, (pts - in.masterClock) / rate - 0.002);
         return out;
     }
 

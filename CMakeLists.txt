@@ -2,7 +2,7 @@
 cmake_minimum_required(VERSION 3.16)
 
 # 声明项目名称、版本，启用 C 和 C++ 两种语言
-project(FluxPlayer VERSION 1.0.0 LANGUAGES C CXX)
+project(FluxPlayer VERSION 1.0.1 LANGUAGES C CXX)
 
 # macOS 上需要 Objective-C++ 才能编译 WebLogin_mac.mm（WKWebView 桥接层）
 if(APPLE)
@@ -668,37 +668,44 @@ endif()
 #   排除 Windows 系统 DLL。两台机器装出来的内容一致，Inno Setup 只需抓 staging。
 install(TARGETS FluxPlayer RUNTIME DESTINATION .)
 
-install(DIRECTORY third_party/cctv_h5e/ DESTINATION licenses/cctv_h5e)
-install(DIRECTORY assets/shaders/ DESTINATION shaders)
-install(DIRECTORY assets/fonts/   DESTINATION fonts)
-# source/ 安装策略：仅安装运行时必需文件，不安装整个 UI/ 设计目录。
-# pic2.png 是纯音频封面兜底图，Player 通过 Config::getResourcePath("pic2.png")
-# 加载（Win/Linux 解析为 <exe>/resources/），故装到 resources/ 而非 source/
-install(FILES source/pic2.png DESTINATION resources)
-# video_01.mp4 是启动真实解码测速样片，HardwareInfo 通过
-# Config::getResourcePath("video/video_01.mp4") 查找。
-install(FILES source/video/video_01.mp4 DESTINATION resources/video)
-# 离线超分按资源路径动态加载；模型和许可不能只留在开发期 source 副本中。
+# macOS 打包只安装此组件到临时目录。Windows 全量安装使用同一份资源清单。
+install(DIRECTORY third_party/cctv_h5e/ DESTINATION licenses/cctv_h5e COMPONENT PlayerResources)
+install(DIRECTORY assets/shaders assets/fonts DESTINATION . COMPONENT PlayerResources
+    PATTERN ".DS_Store" EXCLUDE)
+install(FILES source/pic2.png DESTINATION resources COMPONENT PlayerResources)
+install(FILES source/video/video_01.mp4 DESTINATION resources/video COMPONENT PlayerResources)
+
 # 仅内置通用轻量 general-x4v3；清理增量 staging 的旧模型，不触碰源码。
 install(CODE [[
     file(REMOVE_RECURSE "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/resources/models/realesrgan")
     file(REMOVE_RECURSE "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/source/models/realesrgan")
-]])
-# 其他模型由用户按兼容契约自行选择。
+]] COMPONENT PlayerResources)
 install(FILES
     source/models/realesrgan/realesr-general-x4v3.onnx
     source/models/realesrgan/README.md
     source/models/realesrgan/LICENSE
-    DESTINATION resources/models/realesrgan)
-install(DIRECTORY source/onnxruntime/ DESTINATION resources/onnxruntime)
-# 安装阶段同步把单文件 Lua 皮肤包放到 resources/skins。
-install(DIRECTORY source/UI/skins/cyberpunk-neon/
-    DESTINATION resources/skins/cyberpunk-neon)
-install(DIRECTORY source/UI/skins/minimal-lua/
-    DESTINATION resources/skins/minimal-lua
-    PATTERN "mockup_*" EXCLUDE)
+    DESTINATION resources/models/realesrgan COMPONENT PlayerResources)
 
+# 离线超分按平台加载，保留通用许可和各自运行库附带的声明。
+if(APPLE OR WIN32)
+    install(FILES source/onnxruntime/LICENSE source/onnxruntime/ThirdPartyNotices.txt
+        source/onnxruntime/README.md DESTINATION resources/onnxruntime COMPONENT PlayerResources)
+    if(APPLE)
+        install(FILES source/onnxruntime/macos-arm64/libonnxruntime.1.23.2.dylib
+            DESTINATION resources/onnxruntime/macos-arm64 COMPONENT PlayerResources)
+    else()
+        install(DIRECTORY source/onnxruntime/windows-x64
+            DESTINATION resources/onnxruntime COMPONENT PlayerResources)
+    endif()
+endif()
 
+# 仅分发 Lua 入口、首页 Logo 和皮肤声明的预览，设计稿保留在源码中。
+install(FILES source/UI/skins/cyberpunk-neon/cyberpunk-neon.lua
+    source/UI/skins/cyberpunk-neon/logo.png
+    source/UI/skins/cyberpunk-neon/mockup_player.svg
+    DESTINATION resources/skins/cyberpunk-neon COMPONENT PlayerResources)
+install(FILES source/UI/skins/minimal-lua/minimal-lua.lua
+    DESTINATION resources/skins/minimal-lua COMPONENT PlayerResources)
 
 if(WIN32)
     get_filename_component(_MINGW_BIN_DIR "${CMAKE_CXX_COMPILER}" DIRECTORY)

@@ -268,7 +268,7 @@ HlsSeekIndex HlsSeekIndex::parse(const std::string& playlist, const std::string&
     return index;
 }
 
-std::string HlsSeekIndex::playlistAt(double relativeTarget, double& segmentStart) const {
+std::string HlsSeekIndex::playlistAt(double relativeTarget, double& segmentStart, bool singleSegment) const {
     if (segments.empty() || !std::isfinite(relativeTarget) || relativeTarget < 0.0 || relativeTarget >= duration) return {};
     auto it = std::upper_bound(segments.begin(), segments.end(), relativeTarget,
         [](double target, const Segment& segment) { return target < segment.start; });
@@ -289,6 +289,7 @@ std::string HlsSeekIndex::playlistAt(double relativeTarget, double& segmentStart
             LOG_WARN("HLS expanded playlist rejected: bytesBeforeEndList=" + std::to_string(bytes));
             return {};
         }
+        if (singleSegment) break;
     }
     manifest << endList;
     const auto text = manifest.str();

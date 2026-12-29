@@ -180,6 +180,13 @@ Step "prepare staging" {
     if (-not (Test-Path -LiteralPath $stage -PathType Container)) {
         New-Item -ItemType Directory -Path $stage | Out-Null
     }
+    # Inno Setup 递归打包这些目录。先清除旧平台库、设计稿和旧版 yt-dlp 的 Python 依赖。
+    foreach ($name in @("resources\onnxruntime", "resources\skins", "yt-dlp-runtime")) {
+        $dir = Join-Path $stage $name
+        if (Test-Path -LiteralPath $dir) {
+            Remove-Item -LiteralPath $dir -Recurse -Force
+        }
+    }
 }
 Step "cmake install (staging)" {
     & $cmakeExe --install $build --config Release --prefix $stage
@@ -208,16 +215,10 @@ function Remove-StaleFiles([string]$sourceDir, [string]$installedDir) {
 
 foreach ($tree in @(
     @{ Source = "$root\assets\shaders"; Destination = "$stage\shaders" },
-    @{ Source = "$root\assets\fonts"; Destination = "$stage\fonts" },
-    @{ Source = "$root\source\UI\skins\cyberpunk-neon"; Destination = "$stage\resources\skins\cyberpunk-neon" },
-    @{ Source = "$root\source\UI\skins\minimal-lua"; Destination = "$stage\resources\skins\minimal-lua" }
+    @{ Source = "$root\assets\fonts"; Destination = "$stage\fonts" }
 )) {
     Remove-StaleFiles $tree.Source $tree.Destination
 }
-$skinsDir = "$stage\resources\skins"
-Get-ChildItem -LiteralPath $skinsDir -Directory | Where-Object {
-    $_.Name -notin @("cyberpunk-neon", "minimal-lua")
-} | Remove-Item -Recurse -Force
 
 $runtimeDllManifest = Join-Path $stage "runtime-dlls.txt"
 if (-not (Test-Path -LiteralPath $runtimeDllManifest -PathType Leaf)) {
@@ -244,9 +245,7 @@ foreach ($file in $requiredFiles) {
     }
 }
 # 动态加载的 ORT 不在主程序导入表中；增量打包还需清掉已从源码移除的模型。
-foreach ($resource in @("onnxruntime", "models")) {
-    Remove-StaleFiles "$root\source\$resource" "$stage\resources\$resource"
-}
+Remove-StaleFiles "$root\source\models" "$stage\resources\models"
 $ortManifest = "$root\source\onnxruntime\windows-x64\SHA256SUMS"
 foreach ($line in Get-Content -LiteralPath $ortManifest) {
     if ($line -notmatch '^([0-9a-f]{64})  (.+)$') { throw "Invalid ORT hash manifest line: $line" }
@@ -280,6 +279,26 @@ if (-not (Get-ChildItem -LiteralPath $stage -Filter "*.dll" -File | Select-Objec
 if ((Test-Path -LiteralPath "$root\third_party\webview2\include\WebView2.h") -and
     -not (Test-Path -LiteralPath (Join-Path $stage "WebView2Loader.dll") -PathType Leaf)) {
     throw "WebView2 SDK was enabled, but WebView2Loader.dll is missing from staging."
+}
+
+# avformat 是当前 FFmpeg 中唯一仍带 COFF 符号表的 DLL。只替换 staging 中的副本。
+Step "strip and verify avformat" {
+    & $cmakeExe "-DFFMPEG_BIN=$ffmpegRoot\bin" "-DSTAGE=$stage" `
+        "-DSTRIP=$mingwBin\strip.exe" "-DOBJDUMP=$mingwBin\objdump.exe" `
+        -P "$PSScriptRoot\ffmpeg\strip_windows.cmake"
+}
+
+# 复用现有探针，验证打包目录中的 DLL 可加载、版本匹配且能枚举格式和协议。
+Step "load staged FFmpeg DLLs" {
+    $probe = Join-Path $stage "verify_ffmpeg_windows.exe"
+    try {
+        & $cCompiler -std=c11 "-I$ffmpegRoot\include" "$PSScriptRoot\ffmpeg\verify_ffmpeg_windows.c" `
+            "-L$ffmpegRoot\lib" -lavformat -lavcodec -lavutil -o $probe
+        if ($LASTEXITCODE -ne 0) { throw "Failed to build FFmpeg load probe." }
+        & $probe --capabilities | Out-Null
+    } finally {
+        if (Test-Path -LiteralPath $probe) { Remove-Item -LiteralPath $probe -Force }
+    }
 }
 
 # ── 4. Inno Setup 打包 ────────────────────────────────────────────────────────

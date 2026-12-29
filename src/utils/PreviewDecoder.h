@@ -9,7 +9,8 @@ namespace FluxPlayer {
 class PreviewDecoder {
 public:
     enum class Mode { Accurate, Keyframe, Browser };
-    PreviewDecoder() = default;
+    explicit PreviewDecoder(bool hardware = Config::getInstance().read(&Config::Settings::hwaccel))
+        : hardware_(hardware) {}
     ~PreviewDecoder() { avcodec_free_context(&ctx_); }
     PreviewDecoder(const PreviewDecoder&) = delete;
     PreviewDecoder& operator=(const PreviewDecoder&) = delete;
@@ -18,6 +19,11 @@ public:
         if (hardware_ && tryOpen(videoHardware::decoder(par->codec_id), par, mode, true))
             return ctx_;
         return tryOpen(avcodec_find_decoder(par->codec_id), par, mode, false) ? ctx_ : nullptr;
+    }
+
+    AVCodecContext* restart() {
+        if (ctx_) avcodec_flush_buffers(ctx_);
+        return ctx_;
     }
 
     // 硬件错误可能直到首包或读回时才暴露。调用者可从关键帧重新开始一次。
@@ -47,7 +53,7 @@ public:
 
 private:
     AVCodecContext* ctx_ = nullptr;
-    bool hardware_ = Config::getInstance().read(&Config::Settings::hwaccel);
+    bool hardware_;
 
     bool tryOpen(const AVCodec* codec, const AVCodecParameters* par, Mode mode, bool hardware) {
         avcodec_free_context(&ctx_);

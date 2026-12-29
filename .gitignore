@@ -7,6 +7,7 @@ __pycache__/
 # CMake build files
 /build-*/
 *.cmake
+!scripts/ffmpeg/strip_windows.cmake
 
 # Compiled files
 *.o

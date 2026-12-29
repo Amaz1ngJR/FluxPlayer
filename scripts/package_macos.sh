@@ -6,7 +6,7 @@
 #   - sips         图片缩放（系统工具）
 #   - iconutil     .iconset -> .icns 转换（系统工具）
 #   - hdiutil      创建 .dmg 磁盘镜像（系统工具）
-#   - otool        检查动态库引用（系统工具）
+#   - otool / lipo / codesign   检查依赖、裁剪架构和本地签名
 #
 # 图标优先级：
 #   1. source/pic.icns（已有则直接使用）
@@ -29,7 +29,6 @@ BIN_DIR="$ROOT/build/bin"
 APP_NAME="FluxPlayer"
 # 从 CMakeLists.txt 读取版本号，发版只需改那一处
 VERSION=$(grep -m1 'project(FluxPlayer VERSION' "$ROOT/CMakeLists.txt" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+')
-APP_BUNDLE="$BIN_DIR/$APP_NAME.app"
 DMG_OUT="$ROOT/dist/$APP_NAME-$VERSION.dmg"
 FFMPEG_LIB_DIR="$ROOT/third_party/ffmpeg/macos-arm64/lib"
 YTDLP="$ROOT/third_party/yt-dlp/macos"
@@ -54,48 +53,28 @@ printf '%s  %s\n' 'd306d2bc768540766c7ed8a1e0ff05d2870c77a934ebeee4a7bafa1b732ef
 cmake -S "$ROOT" -B "$BUILD_DIR" -DCMAKE_BUILD_TYPE=Release
 cmake --build "$BUILD_DIR" --config Release --parallel
 
-# ── 2. 创建 .app bundle 目录结构 ──────────────────────────────────────────────
-# macOS .app 规范：
-#   Contents/MacOS/   存放可执行文件和运行时依赖
-#   Contents/Resources/ 存放图标等资源
-rm -rf "$APP_BUNDLE"
-mkdir -p "$APP_BUNDLE/Contents/MacOS"
-mkdir -p "$APP_BUNDLE/Contents/Resources"
+# ── 2. 全新暂存目录，打包成功后才替换原产物 ───────────────────────────────
+STAGE="$(mktemp -d "$BUILD_DIR/package.XXXXXX")"
+trap 'rm -rf "$STAGE"' EXIT
+APP_BUNDLE="$STAGE/$APP_NAME.app"
+MACOS="$APP_BUNDLE/Contents/MacOS"
+RESOURCES="$APP_BUNDLE/Contents/Resources"
+mkdir -p "$MACOS"
+cp "$BIN_DIR/$APP_NAME" "$MACOS/"
+if [[ "$(lipo -archs "$MACOS/$APP_NAME")" != arm64 ]]; then
+    echo "Expected an arm64 executable matching the bundled runtime" >&2
+    exit 1
+fi
 
-# 复制 build/bin 中的共享可执行文件
-cp "$BIN_DIR/$APP_NAME" "$APP_BUNDLE/Contents/MacOS/"
-mkdir -p "$APP_BUNDLE/Contents/Resources/licenses"
-cp -R "$ROOT/third_party/cctv_h5e" "$APP_BUNDLE/Contents/Resources/licenses/"
-
-# shaders/fonts 必须与可执行文件同目录：
-# GLRenderer 用 getExeDir()+"/shaders/..." 定位着色器，字体按可执行文件同级 fonts/
-# 加载，二者都依赖「与 exe 同级」而非 Resources，因此放进 Contents/MacOS/
-cp -r "$BIN_DIR/shaders" "$APP_BUNDLE/Contents/MacOS/"
-cp -r "$BIN_DIR/fonts"   "$APP_BUNDLE/Contents/MacOS/"
-
-# pic2.png：纯音频封面兜底图，Player 通过 Config::getResourcePath("pic2.png") 加载，
-# macOS 优先解析 ../Resources/，故直接放在 Resources 根下
-cp "$ROOT/source/pic2.png" "$APP_BUNDLE/Contents/Resources/pic2.png"
-
-# video_01.mp4：硬件解码测速样片，HardwareInfo 通过 Config::getResourcePath("video/video_01.mp4") 加载
-mkdir -p "$APP_BUNDLE/Contents/Resources/video"
-cp "$ROOT/source/video/video_01.mp4" "$APP_BUNDLE/Contents/Resources/video/video_01.mp4"
-
-# 离线超分按 Resources 下的固定路径查找模型及动态运行库，不依赖开发目录。
-mkdir -p "$APP_BUNDLE/Contents/Resources/models/realesrgan"
-for model_resource in realesr-general-x4v3.onnx LICENSE README.md; do
-    cp "$ROOT/source/models/realesrgan/$model_resource" "$APP_BUNDLE/Contents/Resources/models/realesrgan/"
+# 和 Windows 共用发布清单，从源码取资源，避免增量 build/bin 中的嵌套副本。
+cmake --install "$BUILD_DIR" --config Release --component PlayerResources --prefix "$STAGE/assets"
+mv "$STAGE/assets/resources" "$RESOURCES"
+mv "$STAGE/assets/"{fonts,shaders,licenses} "$RESOURCES/"
+cmp "$ORT_LIBRARY" "$RESOURCES/onnxruntime/macos-arm64/$(basename "$ORT_LIBRARY")"
+# MacOS 下的普通文件会被当作可执行代码验签。用相对链接兼容按 exe 目录查找的逻辑。
+for name in fonts shaders yt-dlp-runtime; do
+    ln -s "../Resources/$name" "$MACOS/$name"
 done
-cp -R "$ROOT/source/onnxruntime" "$APP_BUNDLE/Contents/Resources/"
-
-# 皮肤包：Config::getResourcePath("skins") 在 macOS 优先解析到 ../Resources/skins，
-# 单文件 Lua 皮肤是唯一运行时入口；保留目录内 SVG 预览和设计稿。
-mkdir -p "$APP_BUNDLE/Contents/Resources/skins/cyberpunk-neon"
-cp -R "$ROOT/source/UI/skins/cyberpunk-neon/." \
-      "$APP_BUNDLE/Contents/Resources/skins/cyberpunk-neon/"
-mkdir -p "$APP_BUNDLE/Contents/Resources/skins/minimal-lua"
-cp -R "$ROOT/source/UI/skins/minimal-lua/." \
-      "$APP_BUNDLE/Contents/Resources/skins/minimal-lua/"
 
 # 从当前声明的 FFmpeg 目录复制完整依赖闭包，避免共享 build/bin 中的旧库混入发布包。
 # dylib 内部使用 @loader_path，版本别名为相对符号链接，两者都要求库与 exe 同级。
@@ -127,7 +106,40 @@ for binary in "$APP_BUNDLE/Contents/MacOS/$APP_NAME" "$APP_BUNDLE/Contents/MacOS
     done
 done
 
-ditto "$YTDLP" "$APP_BUNDLE/Contents/MacOS/yt-dlp-runtime"
+# 仅修改暂存副本。仓库中的 Python.framework 包含展开的别名，
+# 先检查文件内容一致，再重建相对链接，避免依赖升级时误删不同文件。
+runtime="$RESOURCES/yt-dlp-runtime"
+ditto "$YTDLP" "$runtime"
+framework="$runtime/_internal/Python.framework"
+versions=("$framework"/Versions/[0-9]*)
+if [[ ${#versions[@]} -ne 1 || ! -f "${versions[0]}/Python" ]]; then
+    echo "Unexpected Python.framework layout" >&2
+    exit 1
+fi
+restore_alias() {
+    local path="$1" target="$2"
+    diff -qr "$path" "$(dirname "$path")/$target"
+    rm -rf "$path"
+    ln -s "$target" "$path"
+}
+restore_alias "$framework/Versions/Current" "$(basename "${versions[0]}")"
+restore_alias "$framework/Resources" Versions/Current/Resources
+restore_alias "$framework/Python" Versions/Current/Python
+restore_alias "$runtime/_internal/Python" Python.framework/Python
+
+# 仅保留与主程序一致的架构。保留 PyInstaller 启动器的嵌入数据并实际启动验证。
+find "$runtime" -type f \
+    \( -name '*.so' -o -name '*.dylib' -o -name Python -o -name yt-dlp_macos \) \
+    -print0 > "$STAGE/mach-o.list"
+while IFS= read -r -d '' binary; do
+    if [[ "$(lipo -archs "$binary")" != arm64 ]]; then
+        lipo "$binary" -thin arm64 -output "$binary"
+    fi
+done < "$STAGE/mach-o.list"
+codesign --force --sign - "$framework"
+codesign --verify --strict "$framework"
+"$MACOS/yt-dlp-runtime/yt-dlp_macos" --ignore-config --list-extractors > "$STAGE/extractors"
+test -s "$STAGE/extractors"
 
 # ── 3. 图标处理 ───────────────────────────────────────────────────────────────
 ICNS_OUT="$APP_BUNDLE/Contents/Resources/AppIcon.icns"
@@ -165,11 +177,16 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<EOF
 </plist>
 EOF
 
-# ── 5. 打包为 .dmg 磁盘镜像 ──────────────────────────────────────────────────
-# UDZO = zlib 压缩格式，体积小，兼容性好
-mkdir -p "$ROOT/dist"
-rm -f "$DMG_OUT"
+# ── 5. 本地临时签名及 ULMO 压缩镜像 ──────────────────────────────────────
+# 此处仅保证本地签名完整性。外部分发仍需 Developer ID 签名与公证。
+codesign --force --sign - "$APP_BUNDLE"
+codesign --verify --deep --strict "$APP_BUNDLE"
 hdiutil create -volname "$APP_NAME" -srcfolder "$APP_BUNDLE" \
-    -ov -format UDZO "$DMG_OUT"
+    -format ULMO "$STAGE/$APP_NAME.dmg"
+hdiutil verify -quiet "$STAGE/$APP_NAME.dmg"
 
+mkdir -p "$ROOT/dist"
+rm -rf "$BIN_DIR/$APP_NAME.app"
+mv "$APP_BUNDLE" "$BIN_DIR/"
+mv -f "$STAGE/$APP_NAME.dmg" "$DMG_OUT"
 echo "Done: $DMG_OUT"

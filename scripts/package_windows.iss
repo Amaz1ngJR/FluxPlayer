@@ -18,7 +18,7 @@ DefaultGroupName=FluxPlayer
 OutputDir=..\dist
 OutputBaseFilename=FluxPlayer-{#AppVersion}-Setup
 SetupIconFile=..\source\pic.ico
-Compression=lzma2
+Compression=lzma2/ultra64
 SolidCompression=yes
 WizardStyle=modern
 

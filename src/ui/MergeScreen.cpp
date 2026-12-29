@@ -97,7 +97,7 @@ std::string formatTime(double sec) {
 }
 
 /// 生成时间戳输出路径（扩展名占位 .mp4，实际由 VideoMerger 按策略校正）
-std::string makeOutputPath() {
+std::string makeOutputPath(bool singleClip) {
     const auto& cfg = Config::getInstance().get();
     auto now = std::chrono::system_clock::now();
     auto timeT = std::chrono::system_clock::to_time_t(now);
@@ -109,7 +109,7 @@ std::string makeOutputPath() {
 #endif
     char buf[64];
     std::strftime(buf, sizeof(buf), "%Y%m%d_%H%M%S", &tm);
-    return cfg.recordDir + "/FluxPlayer_Merge_" + buf + ".mp4";
+    return cfg.recordDir + (singleClip ? "/FluxPlayer_Clip_" : "/FluxPlayer_Merge_") + buf + ".mp4";
 }
 
 } // anonymous namespace
@@ -726,7 +726,7 @@ void MergeScreen::addFilesViaDialog() {
         "*.wmv", "*.webm", "*.ts", "*.m4v", "*.3gp"
     };
     const char* res = tinyfd_openFileDialog(
-        translateUi("Select Videos to Merge").c_str(), "", 10, filterPatterns,
+        translateUi("Select videos to merge or trim").c_str(), "", 10, filterPatterns,
         translateUi("Video Files").c_str(), 1 /*多选*/);
     for (auto& p : splitMultiSelect(res)) addClip(p);
 }
@@ -741,8 +741,8 @@ std::string MergeScreen::formatHintText() const {
 }
 
 void MergeScreen::startMerge() {
-    if (clips_.size() < 2) {
-        errorMessage_ = "Please add at least 2 clips";
+    if (clips_.empty()) {
+        errorMessage_ = "Please add a video";
         return;
     }
     // 校验范围（仅对已知时长的片段）；非法则提示并中止
@@ -774,11 +774,11 @@ void MergeScreen::startMerge() {
     options.audioCodec = audioCodec_;
     options.hardwareEncode = hardwareEncode_;
 
-    std::string output = makeOutputPath();
+    std::string output = makeOutputPath(clips_.size() == 1);
     errorMessage_.clear();
     resultHint_.clear();
     if (!merger_->start(mclips, output, options)) {
-        errorMessage_ = merger_->error().empty() ? "Failed to start merge" : merger_->error();
+        errorMessage_ = merger_->error().empty() ? "Failed to start export" : merger_->error();
         return;
     }
     mergeStatus_ = merger_->status();

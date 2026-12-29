@@ -565,13 +565,14 @@ void ImGuiBackend::submit(const DrawCommand& cmd) {
             }
             const bool held = ImGui::IsItemActive() && ImGui::IsMouseDown(0);
             const bool released = seek && ImGui::IsItemDeactivated() && ImGui::IsMouseReleased(0);
-            if (edited || ((seek || cmd.invisible) && held) || released) {
+            const bool hover = currentSurfaceInputEnabled_ && seek && !held && !released && !ImGui::IsMouseDown(0) && ImGui::IsItemHovered();
+            if (hover || edited || ((seek || cmd.invisible) && held) || released) {
                 BackendEvent event;
                 event.type = BackendEvent::Type::SliderChanged;
                 event.id = cmd.id;
-                event.action = seek && held ? "previewSeek" : cmd.action;
+                event.action = hover ? "hoverSeek" : (seek && held ? "previewSeek" : cmd.action);
                 event.number = value;
-                if ((cmd.invisible || seek) && (held || released)) {
+                if ((cmd.invisible || seek) && (held || released || hover)) {
                     const auto mouse = ImGui::GetIO().MousePos;
                     const double ratio = cmd.vertical
                         ? 1.0 - (mouse.y - min.y) / std::max(1.0f, cmd.bounds.height)

@@ -8,6 +8,7 @@
 #include "FluxPlayer/decoder/VideoDecoder.h"
 #include "FluxPlayer/utils/Logger.h"
 #include "FluxPlayer/utils/Config.h"
+#include "../utils/VideoDecodeHardware.h"
 #ifdef FLUX_SEEK_PROBE
 #include "../../tests/integration/SeekTrace.h"
 #endif
@@ -62,7 +63,12 @@ static enum AVPixelFormat getHWFormat(AVCodecContext* ctx, const enum AVPixelFor
     if (ctx->hw_device_ctx)
         type = reinterpret_cast<AVHWDeviceContext*>(ctx->hw_device_ctx->data)->type;
 
-    for (const enum AVPixelFormat* p = pix_fmts; *p != AV_PIX_FMT_NONE; p++) {
+    // 播放器的两条零拷贝路径只接收 NV12/P010。设备本身可能可以解码
+    // 4:4:4 或 4:2:2，但交给 GL 后无法导入。按本次协商的格式判断，覆盖中途换格式。
+    const auto* sw = av_pix_fmt_desc_get(ctx->sw_pix_fmt);
+    const bool compatible = !sw || (sw->log2_chroma_w == 1 && sw->log2_chroma_h == 1 &&
+        (sw->comp[0].depth == 8 || sw->comp[0].depth == 10));
+    for (const enum AVPixelFormat* p = pix_fmts; compatible && *p != AV_PIX_FMT_NONE; p++) {
         if ((type == AV_HWDEVICE_TYPE_VIDEOTOOLBOX && *p == AV_PIX_FMT_VIDEOTOOLBOX) ||
             (type == AV_HWDEVICE_TYPE_D3D11VA      && *p == AV_PIX_FMT_D3D11))
             return *p;
@@ -118,6 +124,15 @@ VideoDecoder::~VideoDecoder() {
  * @return 成功返回 true，失败返回 false
  */
 bool VideoDecoder::init(const AVCodecParameters* codecParams, AVRational timeBase, bool forceSoftware) {
+#ifdef FLUX_SEEK_PROBE
+    forceSoftware = forceSoftware || Probe::forceSoftwareVideo;
+#endif
+    softwareOutput_ = false;
+    hardwareRequested_ = !forceSoftware && Config::getInstance().read(&Config::Settings::hwaccel);
+    return openCodec(codecParams, timeBase, hardwareRequested_);
+}
+
+bool VideoDecoder::openCodec(const AVCodecParameters* codecParams, AVRational timeBase, bool tryHardware) {
     if (!codecParams) {
         LOG_ERROR("Codec parameters is null");
         return false;
@@ -158,10 +173,7 @@ bool VideoDecoder::init(const AVCodecParameters* codecParams, AVRational timeBas
 
     // 步骤3.5：尝试硬件加速（失败不影响后续软件解码）
     bool hwAccelConfigured = false;
-#ifdef FLUX_SEEK_PROBE
-    forceSoftware = forceSoftware || Probe::forceSoftwareVideo;
-#endif
-    if (!forceSoftware && Config::getInstance().get().hwaccel) {
+    if (tryHardware && videoHardware::supportsDevice(codec)) {
         if (initHWAccel(m_codecCtx)) {
             // 设置 get_format 回调，这是硬件加速的关键步骤
             // 没有这个回调，FFmpeg 无法稳定选择 D3D11/VideoToolbox 硬件格式
@@ -175,12 +187,22 @@ bool VideoDecoder::init(const AVCodecParameters* codecParams, AVRational timeBas
     // 参考帧、帧级并行任务和渲染队列共同耗尽 D3D11/VideoToolbox surface 池，
     // 导致首帧或 seek 后的解码器重建失败。
     m_codecCtx->thread_count = hwAccelConfigured ? kHardwareDecodeThreadCount : 0;
+#ifdef __APPLE__
+    // AVC 帧线程会延迟输出，VideoToolbox 自行调度硬件任务，减少首帧和跳转的预填包。
+    if (hwAccelConfigured && codecParams->codec_id == AV_CODEC_ID_H264)
+        m_codecCtx->thread_count = 2;
+#endif
 
     // 步骤4：打开解码器
     ret = avcodec_open2(m_codecCtx, codec, nullptr);
     if (ret < 0) {
         char errBuf[AV_ERROR_MAX_STRING_SIZE];
         av_strerror(ret, errBuf, sizeof(errBuf));
+        if (hwAccelConfigured) {
+            LOG_WARN("Hardware codec open failed, retrying software: " + std::string(errBuf));
+            close();
+            return openCodec(codecParams, timeBase, false);
+        }
         LOG_ERROR("Failed to open codec: " + std::string(errBuf));
         close();
         return false;
@@ -340,9 +362,16 @@ bool VideoDecoder::receiveFrame(Frame& frame) {
         }
     }
 
-    // 计算 PTS（Presentation Time Stamp，显示时间戳）
-    // best_effort_timestamp 内部按 pts → dts → 推断的优先级取值，能减少 NOPTS 概率
     AVFrame* avFrame = frame.getAVFrame();
+    // 设备创建成功不代表该流的 profile 能硬解。以实际输出帧修正预滚和坏包策略。
+    if (m_hwDeviceCtx) {
+        const bool software = avFrame->format != videoHardware::pixelFormat;
+        if (software != softwareOutput_) {
+            softwareOutput_ = software;
+            LOG_INFO(software ? "Video decoder output switched to software [SW]" :
+                                "Video decoder output switched to hardware [HW]");
+        }
+    }
     // Frame 对象循环复用，每帧重新标记，不能继承上一帧缺失 PTS 时的估算状态。
     frame.setPTSEstimated(false);
     if (avFrame->best_effort_timestamp != AV_NOPTS_VALUE) {
@@ -408,7 +437,7 @@ void VideoDecoder::flush() {
 }
 
 AVHWDeviceType VideoDecoder::getHWDeviceType() const {
-    if (!m_hwDeviceCtx) return AV_HWDEVICE_TYPE_NONE;
+    if (!isHWAccelActive()) return AV_HWDEVICE_TYPE_NONE;
     AVHWDeviceContext* ctx = reinterpret_cast<AVHWDeviceContext*>(m_hwDeviceCtx->data);
     return ctx->type;
 }
@@ -449,8 +478,9 @@ bool VideoDecoder::reinitAsSoftware() {
         return false;
     }
 
-    // 软件解码：单线程避免多线程状态残留问题
-    m_codecCtx->thread_count = 1;
+    // 全新的软件上下文沿用流时间基和正常软解的并行策略。
+    m_codecCtx->pkt_timebase = m_timeBase;
+    m_codecCtx->thread_count = 0;
 
     if (avcodec_open2(m_codecCtx, codec, nullptr) < 0) {
         avcodec_free_context(&m_codecCtx);
@@ -484,6 +514,10 @@ bool VideoDecoder::initHWAccel(AVCodecContext* codecCtx) {
         int ret = av_hwdevice_ctx_create(&m_hwDeviceCtx, type, nullptr, nullptr, 0);
         if (ret == 0) {
             codecCtx->hw_device_ctx = av_buffer_ref(m_hwDeviceCtx);
+            if (!codecCtx->hw_device_ctx) {
+                av_buffer_unref(&m_hwDeviceCtx);
+                return false;
+            }
             LOG_INFO("HW accel enabled: " + std::string(typeName));
             return true;
         }

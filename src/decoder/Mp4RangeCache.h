@@ -131,7 +131,11 @@ public:
 #endif
     }
     explicit Mp4RangeCache(std::shared_ptr<const Mp4CacheData> data, AVIOInterruptCB cancel = {})
-        : data_(std::move(data)), source_(nullptr), size_(data_->size), cancel_(cancel) {}
+        : data_(std::move(data)), source_(nullptr), cancel_(cancel) {
+        // A DASH writer can still be publishing a Range response.
+        std::lock_guard<std::mutex> lock(data_->mutex);
+        size_ = data_->size;
+    }
     Mp4RangeCache(const Mp4RangeCache&) = delete;
     Mp4RangeCache& operator=(const Mp4RangeCache&) = delete;
     ~Mp4RangeCache() {

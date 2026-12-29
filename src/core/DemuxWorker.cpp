@@ -20,6 +20,8 @@
 #include "FluxPlayer/subtitle/SubtitleManager.h"
 #include "FluxPlayer/audio/AudioOutput.h"
 #include "FluxPlayer/utils/DashMerger.h"
+#include "FluxPlayer/utils/PathUtils.h"
+#include "../utils/WebPreviewSource.h"
 #include "DashPacketSource.h"
 #include "FluxPlayer/utils/Config.h"
 #include "FluxPlayer/utils/Logger.h"
@@ -836,6 +838,44 @@ bool DemuxWorker::restartDashMerger(double seekTime, uint64_t generation) {
 
 // Demux 主循环
 
+void DemuxWorker::publishWebPreview() {
+    const auto& source = sourceSession_;
+    auto* demuxer = ports_.demuxer_.get();
+    if (!demuxer || demuxer->getVideoStreamIndex() < 0 || pipeline_.isLiveStream_ || source.isLive ||
+        source.webMedia != WebMediaState::Native || source.cctvProtection != CctvProtectionMode::None)
+        return;
+    const bool hls = isHlsInput(demuxer);
+    if (!isHttpUrl(source.videoUrl) &&
+        !(hls && source.videoUrl.rfind("data:application/vnd.apple.mpegurl;base64,", 0) == 0)) return;
+    if (hls && hlsIndex_.missingEndList) return;
+
+    static std::atomic<uint64_t> nextId{0};
+    auto web = std::make_shared<WebPreviewSource>();
+    web->key = "web-preview:" + std::to_string(++nextId);
+    web->url = source.videoUrl;
+    web->headers = source.headers;
+    web->cookies = source.httpCookies;
+    web->hls = hls;
+    const auto* input = demuxer->getFormatContext();
+    web->dashManifest = input && input->iformat && input->iformat->name &&
+                        std::strcmp(input->iformat->name, "dash") == 0;
+    if (auto* merger = ports_.dashMerger_.get()) {
+        web->blocks = merger->videoCache();
+        web->proxy = merger->videoProxy();
+    } else {
+        web->blocks = demuxer->cachedInput();
+        if (demuxer->usedConfiguredProxy())
+            web->proxy = Config::getInstance().read(&Config::Settings::httpProxy);
+    }
+    if (hls && !hlsIndex_.segments.empty() && hlsIndex_.sourceUrl == source.videoUrl) {
+        auto index = std::make_shared<HlsSeekIndex>(hlsIndex_);
+        // The seek worker owns its mutable init cache. Copy already fetched bytes only.
+        if (index->initCache) index->initCache = std::make_shared<HlsInitCache>(*index->initCache);
+        web->index = std::move(index);
+    }
+    std::atomic_store(&webPreview_, std::shared_ptr<const WebPreviewSource>(std::move(web)));
+}
+
 void DemuxWorker::run() {
     LOG_INFO("Demux thread started");
 
@@ -970,6 +1010,7 @@ void DemuxWorker::run() {
                 }
             }
             if (!cachePublished_) {
+                publishWebPreview();
                 std::atomic_store(&cachedInput_, demuxer_->cachedInput());
                 std::atomic_store(&traffic_, dashMerger_ ? dashMerger_->traffic() : demuxer_->traffic());
                 cachePublished_ = true;

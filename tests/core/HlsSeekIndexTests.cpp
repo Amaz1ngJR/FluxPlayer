@@ -82,6 +82,23 @@ TEST(HlsSeekIndex_UsesActualSegmentDurationsAndAbsoluteUrls) {
     CHECK(index.playlistAt(12.0, start).empty());
 }
 
+TEST(HlsSeekIndex_PreviewOpensOnlyTheRequestedSegment) {
+    const auto index = FluxPlayer::HlsSeekIndex::parse(vod, source, 12);
+    double start = -1;
+    const auto uri = index.playlistAt(4.0, start, true);
+    CHECK_NEAR(start, 4.0, 1e-9);
+    const auto encoded = uri.substr(uri.find(',') + 1);
+    std::vector<uint8_t> decoded(encoded.size());
+    const int size = av_base64_decode(decoded.data(), encoded.c_str(), decoded.size());
+    CHECK(size > 0);
+    const std::string text(reinterpret_cast<const char*>(decoded.data()), size);
+    CHECK(text.find("#EXT-X-MEDIA-SEQUENCE:21") != std::string::npos);
+    CHECK(text.find("init.mp4") != std::string::npos);
+    CHECK(text.find("b.m4s?token=b") != std::string::npos);
+    CHECK(text.find("a.m4s") == std::string::npos && text.find("c.m4s") == std::string::npos);
+    CHECK(text.find("#EXT-X-ENDLIST") != std::string::npos);
+}
+
 TEST(HlsSeekIndex_RejectsIncompleteAndNonIndependentTimelineFeatures) {
     using FluxPlayer::HlsSeekIndex;
     CHECK(HlsSeekIndex::parse(vod, source, 60).segments.empty());

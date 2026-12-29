@@ -6,14 +6,19 @@
 //
 // 用法：FluxPlayerProbe <video> [seek-target ...] [--paused] [--burst] [--eof] [--hold=<seconds>]
 // 输出：每行以 PROBE 开头，便于脚本比对。
+#include <glad/glad.h>
 #include "FluxPlayer/core/Player.h"
 #include "FluxPlayer/utils/Config.h"
 #include "FluxPlayer/utils/StreamExtractor.h"
 #include "FluxPlayer/core/MediaInfo.h"
 #include "FluxPlayer/utils/VideoFramePreviewer.h"
+#include "FluxPlayer/utils/VideoMerger.h"
 #include "../../src/decoder/Mp4RangeCache.h"
 #include "FluxPlayer/core/PlayerState.h"
 #include "FluxPlayer/ui/Window.h"
+#include "FluxPlayer/ui/Toast.h"
+#include "FluxPlayer/ui/FluxUI/ImGuiBackend.h"
+#include <imgui.h>
 #include "SeekTrace.h"
 #include <GLFW/glfw3.h>
 #include <cmath>
@@ -24,6 +29,7 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include "WebPreviewProbe.h"
 
 /// src/main.cpp 的入口在探针构建中被重命名为该符号，避免与这里的 main 冲突。
 int fluxplayer_app_main(int argc, char** argv);
@@ -113,6 +119,80 @@ static int previewCacheProbe(const std::string& media, bool partial = false) {
     return requests > 0 ? 0 : 7;
 }
 
+// Exercise real slider hit testing without opening a window or seeking a player.
+static int seekInputProbe() {
+    using namespace FluxPlayer::FluxUI;
+    auto* context = ImGui::CreateContext();
+    auto& io = ImGui::GetIO();
+    io.IniFilename = nullptr;
+    io.DisplaySize = {640, 360};
+    unsigned char* pixels;
+    int w, h;
+    io.Fonts->GetTexDataAsRGBA32(&pixels, &w, &h);
+    ImGuiBackend backend;
+    DrawCommand slider;
+    slider.type = DrawType::Slider;
+    slider.id = "playerSeek";
+    slider.bounds = {20, 300, 600, 20};
+    slider.invisible = true;
+    slider.maximum = 1;
+    auto tick = [&](float x, bool down) {
+        io.AddMousePosEvent(x, 310);
+        io.AddMouseButtonEvent(0, down);
+        ImGui::NewFrame();
+        backend.beginSurface("player", {0, 0, 640, 360});
+        backend.submit(slider);
+        backend.endSurface();
+        ImGui::Render();
+        return backend.takeEvents();
+    };
+    tick(10, false);
+    const auto hover = tick(170, false);
+    const auto drag = tick(320, true);
+    const auto release = tick(470, false);
+    const auto leave = tick(10, false);
+    backend.setSurfaceInputEnabled("player", false);
+    const auto blocked = tick(320, false);
+    ImGui::DestroyContext(context);
+    const bool ok = hover.size() == 1 && hover.front().action == "hoverSeek" && hover.front().number == .25 &&
+        drag.size() == 1 && drag.front().action == "previewSeek" && drag.front().number == .5 &&
+        release.size() == 1 && release.front().action.empty() && release.front().number == .75 &&
+        leave.empty() && blocked.empty();
+    std::printf("PROBE seek-input result=%s\n", ok ? "ok" : "fail");
+    return ok ? 0 : 1;
+}
+
+// Reverse sweeps and a return to zero exercise decoder flush and delayed B frames.
+static int localPreviewProbe(const std::string& media, bool switchModes = false) {
+    const double duration = FluxPlayer::VideoFramePreviewer::probeDuration(media);
+    if (!(duration > 0)) return 2;
+    FluxPlayer::VideoFramePreviewer preview(true);
+    int hardware = 0;
+    const auto start = Clock::now();
+    for (int i = 1; i <= 20; ++i) {
+        // Each adjacent pair requests the same timestamp. Reverse the order every other pair
+        // to exercise both cache hits and a new timestamp after toggling the switch.
+        const bool enabled = !switchModes || (i % 4 == 1 || i % 4 == 0);
+        FluxPlayer::Config::getInstance().set(&FluxPlayer::Config::Settings::hwaccel, enabled);
+        const int sample = switchModes ? (i - 1) / 2 : i;
+        const auto id = preview.request(media, duration * ((sample * 7) % 20) / 20);
+        FluxPlayer::PreviewFrame frame;
+        const auto until = Clock::now() + std::chrono::seconds(5);
+        while (!preview.poll(frame) && Clock::now() < until)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        if (!frame.ok || frame.generation != id || frame.rgba.empty()) return 3;
+        if (frame.hardwareFallback != (enabled && !frame.hardwareDecoded) ||
+            (!enabled && frame.hardwareDecoded)) return 4;
+        hardware += frame.hardwareDecoded;
+        uint32_t hash = 2166136261u;
+        for (auto byte : frame.rgba) hash = (hash ^ byte) * 16777619u;
+        std::printf("PREVIEW sample=%d hash=%08x\n", i, hash);
+    }
+    std::printf("PROBE local previews=20 hardware=%d elapsedMs=%.2f\n", hardware,
+                std::chrono::duration<double, std::milli>(Clock::now() - start).count());
+    return 0;
+}
+
 static int loopProbe(FluxPlayer::Player& player, bool requireVideo) {
     int ends = 0, firstFrames = 0;
     player.setLoopPlayback(true);
@@ -127,6 +207,33 @@ static int loopProbe(FluxPlayer::Player& player, bool requireVideo) {
     return ends == 2 && (!requireVideo || firstFrames == 2) ? 0 : 1;
 }
 
+// 24 fps 测试片，从非关键帧开始截取 18 帧。单独校验视频轨，避免音轨掩盖尾帧时长缺失。
+static int trimProbe(const std::string& media, const std::string& output) {
+    using namespace FluxPlayer;
+    VideoMerger merger;
+    if (merger.start(std::vector<MergeClip>{}, output)) return 1;
+    if (!merger.start(std::vector<MergeClip>{{media, 1.125, 1.875}}, output)) return 2;
+    const auto deadline = Clock::now() + std::chrono::seconds(30);
+    while (merger.isRunning()) {
+        if (Clock::now() >= deadline) { merger.cancel(); return 3; }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    const auto result = merger.status();
+    if (result.state != VideoMerger::State::Done || !result.transcoded || result.clips.size() != 1) {
+        std::fprintf(stderr, "PROBE trim failed: %s\n", result.error.c_str());
+        return 4;
+    }
+    AVFormatContext* fmt = nullptr;
+    if (avformat_open_input(&fmt, result.outputPath.c_str(), nullptr, nullptr) < 0) return 5;
+    const int idx = av_find_best_stream(fmt, AVMEDIA_TYPE_VIDEO, -1, -1, nullptr, 0);
+    const auto* video = idx >= 0 ? fmt->streams[idx] : nullptr;
+    const double seconds = video ? video->duration * av_q2d(video->time_base) : 0;
+    const auto frames = video ? video->nb_frames : 0;
+    avformat_close_input(&fmt);
+    std::printf("PROBE trim frames=%lld seconds=%.3f\n", static_cast<long long>(frames), seconds);
+    return frames == 18 && std::abs(seconds - 0.75) < 0.001 ? 0 : 6;
+}
+
 int main(int argc, char** argv) {
     using FluxPlayer::Player;
     using FluxPlayer::PlayerState;
@@ -138,6 +245,10 @@ int main(int argc, char** argv) {
     }
 
     const std::string media = argv[1];
+    if (argc == 4 && std::string(argv[2]) == "--trim-test") return trimProbe(media, argv[3]);
+    if ((argc == 3 || argc == 4) && std::string(argv[2]) == "--web-preview")
+        return FluxPlayer::PreviewRegressionAccess::run(media, argc == 4 ? argv[3] : "");
+    if (argc == 2 && media == "--seek-input") return seekInputProbe();
 #if defined(__APPLE__) || defined(_WIN32)
     if (argc == 2 && media == "--yt-dlp-warmup") {
         FluxPlayer::Config::getInstance(); // 与 GUI 一样初始化缓存目录。
@@ -148,6 +259,8 @@ int main(int argc, char** argv) {
         return ready ? 0 : 1;
     }
 #endif
+    if (argc == 3 && std::string(argv[2]) == "--preview-switch") return localPreviewProbe(media, true);
+    if (argc == 3 && std::string(argv[2]) == "--preview-local") return localPreviewProbe(media);
     if (argc == 3 && std::string(argv[2]) == "--preview-cache") return previewCacheProbe(media);
     if (argc == 3 && std::string(argv[2]) == "--preview-fill") return previewCacheProbe(media, true);
     if (argc == 3 && std::string(argv[2]) == "--headless") {
@@ -222,6 +335,7 @@ int main(int argc, char** argv) {
     bool paused = false, burst = false, waitEof = false;
     bool audioOnly = false;
     bool webHls = false, appConfig = false;
+    std::string expectedDecode;
     std::string pageUrl;
     std::string dashAudio;
     double sourceDuration = 0.0;
@@ -246,6 +360,7 @@ int main(int argc, char** argv) {
         else if (arg == "--audio-only") audioOnly = true;
         else if (arg == "--web-hls") webHls = true;
         else if (arg == "--app-config") appConfig = true;
+        else if (arg.rfind("--expect-decode=", 0) == 0) expectedDecode = arg.substr(16);
         else if (arg == "--refresh-hls-once") FluxPlayer::Probe::refreshHlsOnce = true;
         else if (arg.rfind("--page-url=", 0) == 0) pageUrl = arg.substr(11);
         else if (arg.rfind("--dash-audio=", 0) == 0) dashAudio = arg.substr(13);
@@ -268,6 +383,12 @@ int main(int argc, char** argv) {
         ((FluxPlayer::Probe::failFlush || FluxPlayer::Probe::stallInput) && targets.size() != 1) ||
         (FluxPlayer::Probe::failFlush && FluxPlayer::Probe::stallInput)) return 64;
     if (appConfig && !FluxPlayer::Config::getInstance().load()) return 3;
+    if (!expectedDecode.empty()) {
+        if (expectedDecode != "hardware" && expectedDecode != "software" && expectedDecode != "fallback") return 64;
+        auto& config = FluxPlayer::Config::getInstance();
+        config.set(&FluxPlayer::Config::Settings::hwaccel, expectedDecode != "software");
+        config.set(&FluxPlayer::Config::Settings::screenshotToast, false);
+    }
     if (muted && glfwInit()) glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
     Window window(960, 540, "FluxPlayerProbe");
     if (!window.init()) {
@@ -329,6 +450,18 @@ int main(int argc, char** argv) {
         std::printf("PROBE result=fail reason=unexpected-open-state state=%s\n",
                     stateName(player.getState()));
         return 4;
+    }
+
+    bool sawDecodeNotice = false;
+    if (!expectedDecode.empty()) {
+        const auto before = player.getStats();
+        if (before.videoFramePresented || before.hardwareFrameActive || before.hardwareDecodeFallback ||
+            player.getToastManager()->hasDecodeFallbackNotice()) return 9;
+        player.setRenderCallback([&] {
+            if (player.getToastManager()->hasDecodeFallbackNotice()) sawDecodeNotice = true;
+        });
+        // The setting after open applies to subsequent playback only.
+        FluxPlayer::Config::getInstance().set(&FluxPlayer::Config::Settings::hwaccel, expectedDecode == "software");
     }
 
     // This scripted probe does not test keyboard shortcuts. Do not let input
@@ -425,6 +558,16 @@ int main(int argc, char** argv) {
     }
     const auto stats = player.getStats();
     std::printf("PROBE hardware=%d zero_copy=%d\n", stats.hardwareFrameActive, stats.zeroCopyActive);
+    if (!expectedDecode.empty()) {
+        const bool hw = expectedDecode == "hardware", fallback = expectedDecode == "fallback";
+        const bool notice = sawDecodeNotice;
+        std::printf("PROBE backend=%s device=%s fallback=%d notice=%d\n",
+                    stats.hardwareBackend.c_str(), stats.hardwareDevice.c_str(), stats.hardwareDecodeFallback, notice);
+        if (!stats.videoFramePresented || stats.hardwareFrameActive != hw || stats.zeroCopyActive != hw ||
+            stats.hardwareDecodeFallback != fallback || notice != fallback ||
+            (!hw && (stats.hardwareBackend != "Software" || stats.hardwareDevice != "CPU" ||
+                     stats.zeroCopyMode != "Disabled"))) return 9;
+    }
     if (trace::checkSeekPixels && !trace::presentedCount.load()) return 8;
     for (unsigned i = 0; i < trace::used && i < 512; ++i) {
         const auto& sample = trace::samples[i];

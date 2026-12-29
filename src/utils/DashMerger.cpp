@@ -63,6 +63,10 @@ struct DashMerger::Cache {
     std::shared_ptr<Mp4CacheData> audioBlocks = std::make_shared<Mp4CacheData>();
 };
 
+std::shared_ptr<const Mp4CacheData> DashMerger::videoCache() const {
+    return cache_ ? cache_->videoBlocks : nullptr;
+}
+
 void DashMerger::prepareSeekCache(const DashMerger* previous) {
     cache_ = previous && previous->cache_ ? previous->cache_ : std::make_shared<Cache>();
 }
@@ -412,6 +416,7 @@ void DashMerger::mergeLoop(const std::string& videoUrl,
 
     LOG_INFO("DashMerger: 并行打开视频/音频流，首选直连");
     const auto openBothStart = std::chrono::steady_clock::now();
+    videoProxy_.clear();
     openBoth(false);
     if (cache_ && !cancelled() && (!videoOk.load() || !audioOk.load())) {
         if (videoCtx) avformat_close_input(&videoCtx);
@@ -427,7 +432,10 @@ void DashMerger::mergeLoop(const std::string& videoUrl,
         // 保留队列和停止状态，仅释放输入上下文；两路一起切换，避免混用路由。
         if (videoCtx) avformat_close_input(&videoCtx);
         if (audioCtx) avformat_close_input(&audioCtx);
-        if (!cancelled()) openBoth(true);
+        if (!cancelled()) {
+            videoProxy_ = proxyUrl;
+            openBoth(true);
+        }
     }
     LOG_INFO("DashMerger: 两路打开阶段耗时 " + std::to_string(
         std::chrono::duration_cast<std::chrono::milliseconds>(

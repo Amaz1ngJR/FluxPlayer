@@ -269,13 +269,24 @@ private:
     uint64_t appliedSkinGeneration_ = 0;
     std::unique_ptr<FluxUI::ImGuiBackend> luaBackend_;
     double pendingLuaSeekProgress_ = -1.0;
+#ifdef FLUX_SEEK_PROBE
+    friend struct PreviewRegressionAccess;
+#endif
     void updateSeekPreview();
     std::unique_ptr<VideoFramePreviewer> seekPreview_;
     unsigned int seekTexture_ = 0;
+    double seekDisplayProgress_ = -1.0;
+    double hoverSeekProgress_ = -1.0;
+    int seekTextureWidth_ = 0, seekTextureHeight_ = 0;
+    bool seekPreviewFallback_ = false;
     double seekPreviewRatio_ = 0.0;
     double seekPreviewTime_ = -1.0;
+    double seekTextureTime_ = -1.0;
     double releasedSeekTarget_ = -1.0; ///< 保留已匹配的缩略图，直到本次目标首帧提交。
-    double seekPreviewRequestedAt_ = 0.0;
+    double seekPreviewRequestedAt_ = -1.0;
+    double seekPreviewCursor_ = -1.0;
+    double seekPreviewEnteredAt_ = 0.0;
+    double seekPreviewMovedAt_ = 0.0;
     uint64_t seekPreviewId_ = 0;
     std::string seekPreviewSource_;
     /// Appearance 子页是否展开
